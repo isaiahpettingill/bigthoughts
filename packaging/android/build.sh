@@ -4,7 +4,7 @@ set -euo pipefail
 sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}
 tools="$sdk/build-tools/35.0.1"
 platform="$sdk/platforms/android-35/android.jar"
-ndk="$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+ndk="$sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
 version_name=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
 version_code=${1:?Pass an Android version code}
 

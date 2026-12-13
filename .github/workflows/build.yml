@@ -128,7 +128,14 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
           rustup default "$RUST_VERSION"
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.1' 'ndk;28.2.13676358'
+          shopt -s nullglob
+          managers=("$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager)
+          if (( ${#managers[@]} == 0 )); then
+            echo 'No Android SDK command-line tools found' >&2
+            exit 1
+          fi
+          "${managers[-1]}" --sdk_root="$ANDROID_HOME" \
+            'platforms;android-35' 'build-tools;35.0.1' 'ndk;29.0.14206865'
       - name: Build APK
         run: bash packaging/android/build.sh "$GITHUB_RUN_NUMBER"
       - name: Sign and verify APK
