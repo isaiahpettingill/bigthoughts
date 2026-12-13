@@ -1,0 +1,160 @@
+name: Build signed packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.95.0'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  linux:
+    name: Linux x86-64 AppImage
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev squashfs-tools desktop-file-utils
+      - name: Build AppImage
+        run: |
+          cargo build --locked --release --bin bigthoughts
+          bash packaging/linux/build.sh
+      - name: Sign and verify AppImage
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+          unset LINUX_GPG_PRIVATE_KEY
+          image=dist/BigThoughts-x86_64.AppImage
+          gpg --batch --armor --detach-sign "$image"
+          gpg --batch --dearmor < packaging/signing/linux.asc > "$GNUPGHOME/verify.gpg"
+          gpgv --keyring "$GNUPGHOME/verify.gpg" "$image.asc" "$image"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BigThoughts-Linux-x86_64
+          path: |
+            dist/BigThoughts-x86_64.AppImage
+            dist/BigThoughts-x86_64.AppImage.asc
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    name: Windows x64 NSIS installer
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
+          choco install nsis --yes --no-progress
+      - name: Build Windows app
+        run: cargo build --locked --release --bin bigthoughts
+      - name: Sign app and build and sign installer
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $signTool = Get-ChildItem "$sdk\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$signTool) { throw 'Windows SDK SignTool not found' }
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          $pfx = Join-Path $env:RUNNER_TEMP 'bigthoughts-signing.pfx'
+          $certPath = (Resolve-Path packaging/signing/windows.cer).Path
+          $publicCert = Get-PfxCertificate -FilePath $certPath
+          $rootPath = "Cert:\CurrentUser\Root\$($publicCert.Thumbprint)"
+          $password = $env:WINDOWS_SIGNING_PASSWORD
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
+            Remove-Item Env:WINDOWS_SIGNING_PFX, Env:WINDOWS_SIGNING_PASSWORD
+            Import-Certificate -FilePath $certPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+            function Sign-Package($path) {
+              & $signTool.FullName sign /fd SHA256 /f $pfx /p $password $path
+              & $signTool.FullName verify /pa $path
+              $signature = Get-AuthenticodeSignature -FilePath $path
+              if ($signature.SignerCertificate.Thumbprint -ne $publicCert.Thumbprint) {
+                throw "Unexpected signing certificate for $path"
+              }
+            }
+            Sign-Package 'target/release/bigthoughts.exe'
+            New-Item -ItemType Directory -Force dist | Out-Null
+            & $makensis /V3 packaging/windows/bigthoughts.nsi
+            Sign-Package 'dist/BigThoughts-x64-Setup.exe'
+          } finally {
+            Remove-Item $pfx, $rootPath -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BigThoughts-Windows-x64
+          path: dist/BigThoughts-x64-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  android:
+    name: Android ARM64 APK
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install build tools
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          rustup default "$RUST_VERSION"
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.1' 'ndk;28.2.13676358'
+      - name: Build APK
+        run: bash packaging/android/build.sh "$GITHUB_RUN_NUMBER"
+      - name: Sign and verify APK
+        env:
+          ANDROID_SIGNING_KEYSTORE: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
+          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          keystore=$(mktemp)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE" | base64 --decode > "$keystore"
+          unset ANDROID_SIGNING_KEYSTORE
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          apk=dist/BigThoughts-android-arm64.apk
+          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias bigthoughts \
+            --ks-pass env:ANDROID_SIGNING_PASSWORD --v4-signing-enabled false \
+            --out "$apk" dist/BigThoughts-android-unsigned.apk
+          unset ANDROID_SIGNING_PASSWORD
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          expected=$(openssl x509 -in packaging/signing/android.pem -outform DER | sha256sum | cut -d ' ' -f 1)
+          verification=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+          printf '%s\n' "$verification"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" <<< "$verification"
+          grep -Fx 'Number of signers: 1' <<< "$verification"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BigThoughts-Android-arm64
+          path: dist/BigThoughts-android-arm64.apk
+          if-no-files-found: error
+          compression-level: 0

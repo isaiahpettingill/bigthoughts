@@ -1,0 +1,346 @@
+use super::*;
+use crate::{export, git, picker};
+use std::sync::mpsc;
+#[derive(Default)]
+pub(super) struct SyncUi {
+    job: Option<mpsc::Receiver<Result<git::State, String>>>,
+    review: Option<git::Review>,
+    pub status: String,
+    remote: Option<String>,
+    versions: Option<Vec<(String, String)>>,
+    preview: Option<Document>,
+}
+impl SyncUi {
+    fn run(
+        &mut self,
+        ctx: egui::Context,
+        job: impl FnOnce() -> Result<git::State, String> + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.job = Some(rx);
+        self.status.clear();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+}
+impl BigThoughts {
+    pub(super) fn export_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Export", |ui| {
+            for (name, ext) in export::FORMATS {
+                if ui.button(format!("{name}…")).clicked() {
+                    ui.close();
+                    self.commit();
+                    if let Some(mut path) = self
+                        .picker
+                        .dialog(&format!("Export {name}"))
+                        .set_file_name(picker::suggested_name(&self.work, ext))
+                        .add_filter(name, &[ext])
+                        .save_file()
+                    {
+                        if path.extension().is_none() {
+                            path.set_extension(ext);
+                            if path.exists() {
+                                self.notice = Some("Select the existing file to replace it".into());
+                                return;
+                            }
+                        }
+                        if !path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+                        {
+                            self.notice = Some(format!("Expected .{ext}"));
+                            return;
+                        }
+                        if let Err(e) = export::save(&self.work, &path, ext) {
+                            self.notice = Some(e);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    pub(super) fn git_menu(&mut self, ui: &mut Ui) {
+        if ui.button("Create Git map…").clicked() {
+            ui.close();
+            self.commit();
+            if let Some(dir) = self
+                .picker
+                .dialog("New Git map · empty folder")
+                .pick_folder()
+            {
+                match git::init(&dir)
+                    .and_then(|_| self.work.create_git_map(&dir))
+                    .and_then(|_| git::commit(&dir))
+                {
+                    Ok(()) => self.sync.status = "Committed".into(),
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+        }
+        if ui.button("Open Git map…").clicked() {
+            ui.close();
+            if let Some(dir) = self.picker.dialog("Open Git map").pick_folder() {
+                self.action(Action::Open(dir.join(crate::project::RECORDS)), ui.ctx());
+            }
+        }
+        let enabled = self.work.destination().ends_with(crate::project::RECORDS)
+            && !self.work.unsaved
+            && self
+                .work
+                .path
+                .parent()
+                .is_some_and(|p| p.join(".git").is_dir());
+        ui.separator();
+        ui.add_enabled_ui(enabled, |ui| {
+            if ui.button("Connect origin…").clicked() {
+                ui.close();
+                self.sync.remote = Some(String::new());
+            }
+            if ui.button("History…").clicked() {
+                ui.close();
+                self.commit();
+                match git::history(self.work.path.parent().unwrap()) {
+                    Ok(rows) => {
+                        self.sync.versions = Some(rows);
+                        self.sync.preview = None;
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            for (label, sync) in [("Commit", false), ("Commit and sync", true)] {
+                if ui.button(label).clicked() {
+                    ui.close();
+                    self.commit();
+                    if let Err(e) = self.work.save() {
+                        self.notice = Some(e);
+                        return;
+                    }
+                    let dir = self.work.path.parent().unwrap().to_path_buf();
+                    self.sync.run(ui.ctx().clone(), move || {
+                        git::commit(&dir)?;
+                        if sync {
+                            git::sync(&dir)
+                        } else {
+                            Ok(git::State::Done("Committed".into()))
+                        }
+                    });
+                }
+            }
+        });
+    }
+    pub(super) fn sync_dialog(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(url) = &mut self.sync.remote {
+            let mut close = false;
+            egui::Modal::new(egui::Id::unique("remote")).show(ctx, |ui| {
+                ui.heading("Git origin");
+                ui.add(egui::TextEdit::singleline(url).desired_width(335.));
+                ui.horizontal(|ui| {
+                    close = ui.button("Cancel").clicked();
+                    if ui.button("Connect").clicked() {
+                        close = true;
+                        if let Err(e) = git::connect(self.work.path.parent().unwrap(), url) {
+                            self.notice = Some(e);
+                        }
+                    }
+                });
+            });
+            if close {
+                self.sync.remote = None;
+            }
+            return true;
+        }
+        if let Some(versions) = &self.sync.versions {
+            let (mut close, mut restore, mut single) = (false, false, false);
+            egui::Modal::new(egui::Id::unique("history")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 40.).clamp(260., 640.));
+                ui.heading("Map history");
+                egui::ScrollArea::vertical()
+                    .id_salt("revisions")
+                    .max_height(160.)
+                    .show(ui, |ui| {
+                        for (rev, label) in versions {
+                            if ui.button(label).clicked() {
+                                match git::revision(self.work.path.parent().unwrap(), rev) {
+                                    Ok(doc) => self.sync.preview = Some(doc),
+                                    Err(e) => {
+                                        close = true;
+                                        self.notice = Some(e);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                ui.separator();
+                if let Some(old) = &self.sync.preview {
+                    let current = &self.work.doc;
+                    let id = current.topics[self.selected].id();
+                    let before = old.topics.iter().find(|t| t.id() == id);
+                    egui::ScrollArea::vertical()
+                        .id_salt("changes")
+                        .max_height(ctx.content_rect().height() * 0.35)
+                        .show(ui, |ui| {
+                            let mut now: std::collections::BTreeMap<_, _> =
+                                current.topics.iter().map(|t| (t.id(), t)).collect();
+                            for t in &old.topics {
+                                match now.remove(t.id()) {
+                                    Some(n) if n == t => {}
+                                    Some(n) => {
+                                        ui.label(format!("{}  →  {}", t.title, n.title));
+                                    }
+                                    None => {
+                                        ui.label(format!("−  {}", t.title));
+                                    }
+                                }
+                            }
+                            for n in now.values() {
+                                ui.label(format!("+  {}", n.title));
+                            }
+                            if current.notes != old.notes {
+                                ui.label("Notes changed");
+                            }
+                            if current.style != old.style {
+                                ui.label("Style changed");
+                            }
+                            if current.links != old.links {
+                                ui.label("Relationships changed");
+                            }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        restore = ui.button("Restore map").clicked();
+                        single = ui
+                            .add_enabled(
+                                before.is_some(),
+                                egui::Button::new("Restore selected topic"),
+                            )
+                            .clicked();
+                    });
+                }
+                close |= ui.button("Close").clicked();
+            });
+            if (restore || single)
+                && let Some(old) = self.sync.preview.take()
+            {
+                self.snapshot();
+                if restore {
+                    self.work.doc = old;
+                    self.focus = 0;
+                    self.selected = 0;
+                    self.link_from = None;
+                    self.view.fit = true;
+                } else {
+                    let t = &mut self.work.doc.topics[self.selected];
+                    let id = t.id().to_owned();
+                    if let Some(previous) = old.topics.iter().find(|n| n.id() == id) {
+                        let depth = t.depth;
+                        *t = previous.clone();
+                        t.depth = depth;
+                        self.work.doc.notes.retain(|n| n.id != id);
+                        self.work
+                            .doc
+                            .notes
+                            .extend(old.notes.into_iter().filter(|n| n.id == id));
+                    }
+                }
+                close = true;
+            }
+            if close {
+                self.sync.versions = None;
+                self.sync.preview = None;
+            }
+            return true;
+        }
+        if let Some(rx) = &self.sync.job {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.sync.job = None;
+                    match result {
+                        Ok(git::State::Review(r)) => self.sync.review = Some(r),
+                        Ok(git::State::Done(s)) => {
+                            self.sync.status = s;
+                            if self.sync.status != "Committed" {
+                                self.reload_git(ctx);
+                            }
+                        }
+                        Err(e) => {
+                            self.reload_git(ctx);
+                            self.notice = Some(e);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.sync.job = None;
+                    self.notice = Some("Git task stopped".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    egui::Modal::new(egui::Id::unique("git-progress")).show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Git");
+                        });
+                    });
+                    return true;
+                }
+            }
+        }
+        if let Some(review) = &mut self.sync.review {
+            let (mut cancel, mut apply) = (false, false);
+            egui::Modal::new(egui::Id::unique("git-review")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 50.).clamp(260., 650.));
+                ui.heading("Resolve changes");
+                if review.rescued > 0 {
+                    ui.label(format!("Reattached topics: {}", review.rescued));
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.6)
+                    .show(ui, |ui| {
+                        for (c, pick) in review.conflicts.iter().zip(&mut review.choices) {
+                            ui.separator();
+                            ui.strong(&c.path);
+                            ui.weak(format!("Base: {}", c.base));
+                            ui.columns(2, |cols| {
+                                for (i, (label, value)) in
+                                    [("Local", &c.local), ("Remote", &c.remote)]
+                                        .into_iter()
+                                        .enumerate()
+                                {
+                                    cols[i].radio_value(pick, Some(i == 1), label);
+                                    cols[i].label(value);
+                                }
+                            });
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    cancel = ui.button("Cancel").clicked();
+                    apply = ui
+                        .add_enabled(
+                            review.choices.iter().all(Option::is_some),
+                            egui::Button::new("Merge and sync"),
+                        )
+                        .clicked();
+                });
+            });
+            if cancel {
+                self.sync.review = None;
+            }
+            if apply {
+                let review = self.sync.review.take().unwrap();
+                self.sync.run(ctx.clone(), move || git::finish(review));
+            }
+            return true;
+        }
+        false
+    }
+    fn reload_git(&mut self, ctx: &egui::Context) {
+        match Workspace::open(&self.work.path) {
+            Ok(w) if w.doc == self.work.doc => {
+                self.work = w;
+                self.graphics.clear();
+            }
+            Ok(_) => self.execute(Action::Open(self.work.path.clone()), ctx),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+}

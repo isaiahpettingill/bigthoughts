@@ -1,0 +1,2538 @@
+use crate::{
+    canvas::{self, GpuCanvas, Layout, View},
+    document::{self, Document, Note},
+    media::{self, Icons},
+    workspace::Workspace,
+};
+use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Style,
+    Vectors,
+    Outline,
+    Notes,
+    Files,
+    Source,
+}
+#[derive(Clone)]
+enum Action {
+    New,
+    Open(PathBuf),
+    #[cfg(target_os = "android")]
+    Browse,
+    Quit,
+}
+struct Draft {
+    index: usize,
+    text: String,
+    begin: bool,
+    created: bool,
+}
+struct Play {
+    start: f64,
+    manual: bool,
+}
+struct Drag {
+    index: usize,
+    start: Pos2,
+    current: Pos2,
+}
+const UV: Rect = Rect {
+    min: Pos2::ZERO,
+    max: pos2(1., 1.),
+};
+fn tone(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(215, 228, 219)
+    } else {
+        Color32::from_rgb(46, 61, 53)
+    }
+}
+fn chrome(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(34, 44, 42)
+    } else {
+        Color32::from_rgb(248, 247, 241)
+    }
+}
+fn accent(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(154, 209, 190)
+    } else {
+        Color32::from_rgb(44, 98, 80)
+    }
+}
+fn paint_icon(icons: &mut Icons, p: &egui::Painter, name: &str, rect: Rect, c: Color32) {
+    if let Some(tex) = icons.texture(p.ctx(), name, c) {
+        p.image(tex.id(), rect, UV, Color32::WHITE);
+    }
+}
+fn tool(ui: &mut Ui, icons: &mut Icons, name: &str, title: &str, active: bool, sz: f32) -> bool {
+    let c = ui.visuals().text_color();
+    let Some(t) = icons.texture(ui.ctx(), name, c) else {
+        return ui.button(title).clicked();
+    };
+    let img = egui::Image::from_texture((t.id(), Vec2::splat(if sz >= 40. { 21. } else { 18. })));
+    ui.add_sized(
+        [sz, sz],
+        egui::Button::image(img)
+            .frame_when_inactive(active)
+            .selected(active),
+    )
+    .on_hover_text(title)
+    .clicked()
+}
+fn tex_index(g: &media::Graphic, elapsed: f64) -> (usize, Option<Duration>) {
+    if g.frames.len() <= 1 {
+        return (0, None);
+    }
+    let total: f64 = g.frames.iter().map(|f| f.delay.as_secs_f64()).sum();
+    if total <= 0. || g.loops.is_some_and(|n| elapsed >= total * n as f64) {
+        return (g.frames.len() - 1, None);
+    }
+    let mut left = elapsed.rem_euclid(total);
+    for (i, f) in g.frames.iter().enumerate() {
+        let wait = f.delay.as_secs_f64();
+        if left < wait {
+            return (i, Some(Duration::from_secs_f64(wait - left)));
+        }
+        left -= wait;
+    }
+    (0, Some(g.frames[0].delay))
+}
+fn title_galley(
+    p: &egui::Painter,
+    text: &str,
+    sz: f32,
+    c: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    job.halign = egui::Align::Center;
+    let (mut bold, mut italic, mut strike, mut link) = (false, false, false, false);
+    for ev in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH) {
+        let (s, mono, math) = match ev {
+            Event::Start(Tag::Strong) => {
+                bold = true;
+                continue;
+            }
+            Event::End(TagEnd::Strong) => {
+                bold = false;
+                continue;
+            }
+            Event::Start(Tag::Emphasis) => {
+                italic = true;
+                continue;
+            }
+            Event::End(TagEnd::Emphasis) => {
+                italic = false;
+                continue;
+            }
+            Event::Start(Tag::Strikethrough) => {
+                strike = true;
+                continue;
+            }
+            Event::End(TagEnd::Strikethrough) => {
+                strike = false;
+                continue;
+            }
+            Event::Start(Tag::Link { .. }) => {
+                link = true;
+                continue;
+            }
+            Event::End(TagEnd::Link) => {
+                link = false;
+                continue;
+            }
+            Event::Code(s) => (s, true, false),
+            Event::InlineMath(s) | Event::DisplayMath(s) => (s, false, true),
+            Event::Text(s) | Event::InlineHtml(s) => (s, false, false),
+            _ => continue,
+        };
+        let mut f = egui::TextFormat {
+            font_id: if mono {
+                FontId::monospace(sz * 0.95)
+            } else {
+                FontId::proportional(if bold { sz * 1.09 } else { sz })
+            },
+            color: c,
+            italics: italic || math,
+            ..Default::default()
+        };
+        if strike {
+            f.strikethrough = Stroke::new(1., c);
+        }
+        if link {
+            f.underline = Stroke::new(1., c);
+        }
+        if mono {
+            f.background = Color32::from_black_alpha(16);
+        }
+        job.append(&s, 0., f);
+    }
+    if job.text.is_empty() {
+        job.append(
+            text,
+            0.,
+            egui::TextFormat::simple(FontId::proportional(sz), c),
+        );
+    }
+    p.layout_job(job)
+}
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(target_os = "android"))]
+mod desktop;
+mod images;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[derive(PartialEq)]
+struct SceneKey {
+    rect: Rect,
+    pan: Vec2,
+    zoom: f32,
+    ppp: f32,
+    dark: bool,
+}
+mod keys;
+mod levels;
+use images::Asset;
+pub struct BigThoughts {
+    #[cfg(target_os = "linux")]
+    wayland: Option<wayland::Receiver>,
+    scene_cache: Option<(SceneKey, egui::TextureId)>,
+    keys: keys::Keys,
+    note_open: bool,
+    note_focus: bool,
+    drop_pos: Option<Pos2>,
+    resize: Option<(usize, f32)>,
+    layout_cache: Option<(usize, std::sync::Arc<Layout>)>,
+    #[cfg(not(target_os = "android"))]
+    sync: desktop::SyncUi,
+    #[cfg(target_os = "android")]
+    saf: android::Saf,
+    #[cfg(target_os = "android")]
+    pub(crate) activity: Option<android_activity::AndroidApp>,
+    work: Workspace,
+    #[cfg(not(target_os = "android"))]
+    picker: crate::picker::Picker,
+    caption: String,
+    selected: usize,
+    focus: usize,
+    view: View,
+    dock: Option<Dock>,
+    dark: bool,
+    gpu: Option<GpuCanvas>,
+    icons: Icons,
+    graphics: images::Cache,
+    playing: HashMap<String, Play>,
+    draft: Option<Draft>,
+    undo: Vec<(Document, usize)>,
+    redo: Vec<(Document, usize)>,
+    notice: Option<String>,
+    pending: Option<Action>,
+    closing: bool,
+    query: String,
+    source: String,
+    files: Vec<(PathBuf, String)>,
+    vectors: HashMap<PathBuf, egui::TextureHandle>,
+    drag: Option<Drag>,
+    pinching: bool,
+    last_touch: f64,
+    link_from: Option<usize>,
+    reduced: bool,
+    style_tab: usize,
+    level: usize,
+    reveal: bool,
+}
+impl BigThoughts {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut notice = None;
+        let gpu = cc
+            .wgpu_render_state
+            .clone()
+            .and_then(|s| match GpuCanvas::new(s) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    notice = Some(e);
+                    None
+                }
+            });
+        let work = std::env::args_os()
+            .nth(1)
+            .and_then(|p| match Workspace::open(Path::new(&p)) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    notice = Some(e);
+                    None
+                }
+            })
+            .unwrap_or_else(|| Workspace::fresh(Document::new()).expect("working folder"));
+        let mut app = Self {
+            work,
+            #[cfg(not(target_os = "android"))]
+            picker: crate::picker::Picker::new(cc),
+            caption: String::new(),
+            #[cfg(not(target_os = "android"))]
+            sync: Default::default(),
+            #[cfg(target_os = "android")]
+            saf: Default::default(),
+            #[cfg(target_os = "android")]
+            activity: None,
+            selected: 0,
+            focus: 0,
+            view: View::default(),
+            dock: None,
+            dark: false,
+            gpu,
+            icons: Icons::new(),
+            graphics: Default::default(),
+            #[cfg(target_os = "linux")]
+            wayland: wayland::Receiver::new(cc),
+            scene_cache: None,
+            keys: keys::Keys::load(),
+            note_open: false,
+            note_focus: false,
+            drop_pos: None,
+            resize: None,
+            layout_cache: None,
+            playing: HashMap::new(),
+            draft: None,
+            undo: vec![],
+            redo: vec![],
+            notice,
+            pending: None,
+            closing: false,
+            query: String::new(),
+            source: String::new(),
+            files: media::vectors(),
+            vectors: HashMap::new(),
+            drag: None,
+            pinching: false,
+            last_touch: -5.,
+            link_from: None,
+            reduced: false,
+            style_tab: 0,
+            level: 1,
+            reveal: false,
+        };
+        if let Some(n) = app.work.notice.take().filter(|s| !s.is_empty()) {
+            app.notice = Some(n);
+        }
+        app.theme(&cc.egui_ctx);
+        app
+    }
+    fn theme(&self, ctx: &egui::Context) {
+        let mut v = if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        v.override_text_color = Some(tone(self.dark));
+        v.panel_fill = chrome(self.dark);
+        v.window_fill = chrome(self.dark);
+        v.selection.bg_fill = if self.dark {
+            Color32::from_rgb(54, 83, 73)
+        } else {
+            Color32::from_rgb(189, 216, 204)
+        };
+        v.selection.stroke = Stroke::new(1., accent(self.dark));
+        v.widgets.inactive.weak_bg_fill = canvas::mix(chrome(self.dark), tone(self.dark), 0.93);
+        v.widgets.hovered.weak_bg_fill = canvas::mix(chrome(self.dark), accent(self.dark), 0.86);
+        v.widgets.hovered.bg_stroke = Stroke::NONE;
+        v.widgets.noninteractive.bg_stroke =
+            Stroke::new(1., canvas::mix(chrome(self.dark), tone(self.dark), 0.82));
+        ctx.set_visuals(v);
+        ctx.global_style_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles.insert(style, FontId::proportional(14.));
+            }
+            s.text_styles
+                .insert(egui::TextStyle::Heading, FontId::proportional(17.));
+            s.spacing.button_padding = vec2(7., 4.);
+            s.spacing.item_spacing = vec2(7., 5.);
+        });
+    }
+    fn snapshot(&mut self) {
+        self.layout_cache = None;
+        // Cap the number of cloned topic records as well as the number of edits.
+        let max_steps = (120_000 / self.work.doc.topics.len().max(1)).clamp(4, 60);
+        while self.undo.len() >= max_steps {
+            self.undo.remove(0);
+        }
+        self.undo.push((self.work.doc.clone(), self.selected));
+        self.redo.clear();
+        self.work.dirty = true;
+        #[cfg(not(target_os = "android"))]
+        self.sync.status.clear();
+    }
+    fn history(&mut self, redo: bool) {
+        self.layout_cache = None;
+        self.note_open = false;
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some((doc, i)) = from.pop() {
+            to.push((std::mem::replace(&mut self.work.doc, doc), self.selected));
+            self.selected = i.min(self.work.doc.topics.len() - 1);
+            self.focus = 0;
+            self.draft = None;
+            self.link_from = None;
+            self.work.dirty = true;
+        }
+    }
+    fn action(&mut self, a: Action, ctx: &egui::Context) {
+        if self.work.dirty || self.draft.is_some() {
+            self.pending = Some(a);
+            return;
+        }
+        self.execute(a, ctx);
+    }
+    fn execute(&mut self, a: Action, ctx: &egui::Context) {
+        let res = match a {
+            Action::New => Workspace::fresh(Document::new()),
+            #[cfg(target_os = "android")]
+            Action::Browse => {
+                self.request_document(1);
+                return;
+            }
+            Action::Open(path) => Workspace::open(&path),
+            Action::Quit => {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+        };
+        match res {
+            Ok(mut work) => {
+                self.notice = work.notice.take().filter(|s| !s.is_empty());
+                self.work = work;
+                self.layout_cache = None;
+                self.note_open = false;
+                #[cfg(not(target_os = "android"))]
+                self.sync.status.clear();
+                self.selected = 0;
+                self.focus = 0;
+                self.dock = None;
+                self.undo.clear();
+                self.redo.clear();
+                self.draft = None;
+                self.view = View::default();
+                self.graphics.clear();
+                self.playing.clear();
+                self.drag = None;
+                self.link_from = None;
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+    fn commit(&mut self) {
+        if self.draft.is_some() {
+            self.layout_cache = None;
+        }
+        if let Some(d) = self.draft.take()
+            && d.index < self.work.doc.topics.len()
+        {
+            if !d.created && self.work.doc.topics[d.index].title != d.text {
+                self.snapshot();
+            }
+            self.work.doc.topics[d.index].title = d.text;
+        }
+    }
+    fn edit(&mut self) {
+        self.commit();
+        self.note_open = false;
+        self.reveal = true;
+        self.draft = Some(Draft {
+            index: self.selected,
+            text: self.work.doc.topics[self.selected].title.clone(),
+            begin: true,
+            created: false,
+        });
+    }
+    fn add(&mut self, child: bool, before: bool) {
+        self.commit();
+        self.note_open = false;
+        self.reveal = true;
+        self.snapshot();
+        let i = self.selected;
+        let t = &mut self.work.doc.topics[i];
+        let child = child || t.depth == 0 || self.focus == i;
+        let depth = t.depth + usize::from(child);
+        if child {
+            t.fields.remove("folded");
+        }
+        let at = if before && !child {
+            i
+        } else {
+            self.work.doc.branch_end(i)
+        };
+        self.selected = self.work.doc.insert(at, depth, "");
+        self.draft = Some(Draft {
+            index: at,
+            text: String::new(),
+            begin: true,
+            created: true,
+        });
+        self.link_from = None;
+    }
+    fn delete(&mut self) {
+        let i = self.selected;
+        if i == 0 {
+            return;
+        }
+        self.snapshot();
+        let end = self.work.doc.branch_end(i);
+        let ids = self
+            .work
+            .doc
+            .topics
+            .drain(i..end)
+            .map(|t| t.id().to_owned())
+            .collect::<HashSet<_>>();
+        self.work.doc.notes.retain(|n| !ids.contains(&n.id));
+        self.work.doc.links.retain(|l| {
+            !["from", "to"]
+                .iter()
+                .any(|k| l[*k].as_str().is_some_and(|id| ids.contains(id)))
+        });
+        self.selected = i - 1;
+        self.focus = 0;
+        self.draft = None;
+        self.link_from = None;
+    }
+    fn fold(&mut self, i: usize) {
+        if self.work.doc.branch_end(i) == i + 1 {
+            return;
+        }
+        self.snapshot();
+        let t = &mut self.work.doc.topics[i];
+        let folded = !t.folded();
+        t.fields.insert("folded".into(), json!(folded));
+        self.selected = i;
+    }
+    fn select(&mut self, i: usize) {
+        if self.selected != i {
+            self.note_open = false;
+        }
+        if self.selected != i {
+            self.commit();
+        }
+        if let Some(start) = self.link_from.take()
+            && start != i
+            && start < self.work.doc.topics.len()
+        {
+            self.snapshot();
+            let t = &self.work.doc.topics;
+            self.work
+                .doc
+                .links
+                .push(json!({"id":format!("r{:016x}",getrandom::u64().unwrap_or(self.work.doc.links.len() as u64)),"from":t[start].id(),"to":t[i].id(),"end":"arrow"}));
+        }
+        self.selected = i;
+    }
+    fn dock(&mut self, d: Dock) {
+        self.commit();
+        self.note_open = false;
+        self.dock = if self.dock == Some(d) { None } else { Some(d) };
+        if d == Dock::Source {
+            self.reload_source();
+        }
+    }
+    fn reload_source(&mut self) {
+        match crate::records::encode_project(&self.work.doc, self.work.manifest.as_ref()) {
+            Ok(s) => self.source = s,
+            Err(e) => self.notice = Some(e),
+        }
+    }
+    fn save(&mut self, as_new: bool) {
+        self.commit();
+        let res = if cfg!(target_os = "android") || as_new || self.work.unsaved {
+            #[cfg(not(target_os = "android"))]
+            {
+                match self.picker.destination(&self.work) {
+                    Ok(Some(dest)) => self.work.save_as(&dest),
+                    Ok(None) => return,
+                    Err(e) => Err(e),
+                }
+            }
+            #[cfg(target_os = "android")]
+            {
+                self.request_document(2);
+                return;
+            }
+        } else {
+            self.work.save()
+        };
+        if let Err(e) = res {
+            self.notice = Some(e);
+        } else {
+            self.graphics.clear();
+        }
+    }
+    fn pick(&mut self, ctx: &egui::Context, folder: bool) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let path = self.picker.open(&self.work, folder);
+            if let Some(p) = path {
+                self.action(Action::Open(p), ctx);
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = folder;
+            self.action(Action::Browse, ctx);
+        }
+    }
+    fn attach(&mut self, path: &Path, graphic: bool) -> Result<(), String> {
+        let b = media::read_file(path, media::MAX_FILE)?;
+        let name = path
+            .file_name()
+            .and_then(|x| x.to_str())
+            .unwrap_or("attachment.bin");
+        let rel = media::copy_into(&self.work.path, name, &b)?;
+        self.snapshot();
+        if graphic {
+            self.work.doc.topics[self.selected]
+                .fields
+                .insert("graphic".into(), json!(rel));
+        } else {
+            self.work.doc.attach(self.selected, rel);
+        }
+        Ok(())
+    }
+    fn pick_attach(&mut self, graphic: bool) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let picker = self.picker.dialog(if graphic {
+                "Insert image"
+            } else {
+                "Attach files"
+            });
+            let picker = if graphic {
+                picker.add_filter("Graphics", &["png", "jpg", "jpeg", "gif", "svg", "webp"])
+            } else {
+                picker
+            };
+            let files = if graphic {
+                picker.pick_file().map(|p| vec![p])
+            } else {
+                picker.pick_files()
+            };
+            for path in files.unwrap_or_default() {
+                if let Err(e) = self.attach(&path, graphic) {
+                    self.notice = Some(e);
+                    break;
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.request_document(if graphic { 4 } else { 3 });
+        }
+    }
+    fn open_attachment(&mut self, relative: &str) {
+        let r: Result<(), String> =
+            document::resolve_media(&self.work.path, relative).and_then(|p| {
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if !matches!(
+                    ext.as_str(),
+                    "csv"
+                        | "txt"
+                        | "pdf"
+                        | "doc"
+                        | "docx"
+                        | "odt"
+                        | "xls"
+                        | "xlsx"
+                        | "ods"
+                        | "ppt"
+                        | "pptx"
+                        | "png"
+                        | "jpg"
+                        | "gif"
+                        | "jpeg"
+                        | "webp"
+                        | "mp3"
+                        | "wav"
+                        | "mp4"
+                        | "md"
+                        | "rtf"
+                        | "epub"
+                        | "zip"
+                ) {
+                    return Err("No safe direct opener for this file type".into());
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    open::that_detached(p).map_err(|e| e.to_string())
+                }
+                #[cfg(target_os = "android")]
+                {
+                    Err("Android external open is not yet available".into())
+                }
+            });
+        if let Err(e) = r {
+            self.notice = Some(e);
+        }
+    }
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some() || self.notice.is_some() {
+            return;
+        }
+        if self.keys.open {
+            return;
+        }
+        if self.draft.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.note_open {
+                self.note_open = false;
+            } else if self.link_from.take().is_none() {
+                self.dock = None;
+                self.focus = 0;
+            }
+            return;
+        }
+        let Some(command) = self.keys.command(ctx) else {
+            if self.draft.is_none()
+                && !ctx.egui_wants_keyboard_input()
+                && !self.note_open
+                && let Some(text) = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|e| {
+                            if let egui::Event::Text(s) = e {
+                                Some(s.as_str())
+                            } else {
+                                None
+                            }
+                        })
+                        .reduce(|_, s| s)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                })
+            {
+                self.edit();
+                if let Some(d) = &mut self.draft {
+                    d.text = text;
+                }
+            }
+            return;
+        };
+        if self.draft.is_some()
+            && command == "Child"
+            && ctx.input(|i| i.key_pressed(Key::Tab) || i.modifiers.command)
+        {
+            self.add(true, false);
+            return;
+        }
+        if self.draft.is_some()
+            && command == "Sibling before"
+            && ctx.input(|i| i.key_pressed(Key::Enter))
+        {
+            self.add(false, true);
+            return;
+        }
+        let typing = self.draft.is_some() || ctx.egui_wants_keyboard_input();
+        if typing
+            && !(ctx.input(|i| i.modifiers.command)
+                && matches!(command, "Save" | "Save as" | "Topic note"))
+        {
+            return;
+        }
+        let key = match command {
+            "Save" => return self.save(false),
+            "Save as" => return self.save(true),
+            "New" => return self.action(Action::New, ctx),
+            "Open" => return self.pick(ctx, false),
+            "Outline" => return self.dock(Dock::Outline),
+            "Undo" => return self.history(false),
+            "Redo" | "Redo alternate" => return self.history(true),
+            "Fit map" => {
+                self.view.fit = true;
+                return;
+            }
+            "Topic note" => return self.toggle_note(),
+            "Notes pane" => return self.dock(Dock::Notes),
+            "Link topics" => {
+                self.link_from = Some(self.selected);
+                return;
+            }
+            "Child" => return self.add(true, false),
+            "Sibling before" => return self.add(false, true),
+            "Sibling after" => return self.add(false, false),
+            "Edit" => return self.edit(),
+            "Delete branch" => return self.delete(),
+            "Fold / unfold" => return self.fold(self.selected),
+            "Shortcuts" => {
+                self.keys.open = true;
+                return;
+            }
+            "Move left" => Key::ArrowLeft,
+            "Move right" => Key::ArrowRight,
+            "Move up" => Key::ArrowUp,
+            "Move down" => Key::ArrowDown,
+            _ => return,
+        };
+        {
+            let l = self
+                .layout_cache
+                .as_ref()
+                .filter(|(f, _)| *f == self.focus)
+                .map(|(_, l)| l.clone())
+                .unwrap_or_else(|| std::sync::Arc::new(Layout::build(&self.work.doc, self.focus)));
+            if let Some(n) = l.nodes.iter().find(|n| n.i == self.selected) {
+                let dir = match key {
+                    Key::ArrowLeft => vec2(-1., 0.),
+                    Key::ArrowRight => vec2(1., 0.),
+                    Key::ArrowUp => vec2(0., -1.),
+                    _ => vec2(0., 1.),
+                };
+                let origin = n.rect.center();
+                if let Some((_, i)) = l
+                    .nodes
+                    .iter()
+                    .filter_map(|n| {
+                        let d = n.rect.center() - origin;
+                        let proj = d.dot(dir);
+                        (proj > 1.).then_some((d.length() + 2. * (d - dir * proj).length(), n.i))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                {
+                    self.select(i);
+                    self.reveal = true;
+                }
+            }
+        }
+    }
+    fn top(&mut self, ui: &mut Ui, compact: bool) {
+        let ctx = ui.ctx().clone();
+        let h = if compact { 50. } else { 76. };
+        egui::Panel::top("tools")
+            .exact_size(h)
+            .resizable(false)
+            .show(ui, |ui| {
+                if !compact {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        ui.menu_button("File", |ui| self.file_menu(ui));
+                        ui.menu_button("Edit", |ui| {
+                            if ui.button("Undo").clicked() {
+                                ui.close();
+                                self.history(false);
+                            }
+                            if ui.button("Redo").clicked() {
+                                ui.close();
+                                self.history(true);
+                            }
+                        });
+                        ui.menu_button("Topic", |ui| self.topic_menu(ui));
+                        ui.menu_button("View", |ui| self.view_menu(ui));
+                        #[cfg(not(target_os = "android"))]
+                        ui.menu_button("Git", |ui| self.git_menu(ui));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&self.work.doc.topics[0].title)
+                                        .color(accent(self.dark)),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                    ui.add_space(1.);
+                }
+                ui.horizontal(|ui| {
+                    let sz = if compact {
+                        ((ui.available_width() - 72.) / 7.).clamp(30., 43.)
+                    } else {
+                        33.
+                    };
+                    ui.spacing_mut().item_spacing.x = if compact { 0. } else { 4. };
+                    if compact {
+                        ui.menu_button("☰", |ui| {
+                            self.file_menu(ui);
+                            #[cfg(not(target_os = "android"))]
+                            ui.menu_button("Git", |ui| self.git_menu(ui));
+                            ui.separator();
+                            self.topic_menu(ui);
+                            ui.separator();
+                            self.view_menu(ui);
+                        });
+                    } else {
+                        if tool(ui, &mut self.icons, "folder-open", "Open", false, sz) {
+                            self.pick(&ctx, false);
+                        }
+                        if tool(ui, &mut self.icons, "save", "Save", false, sz) {
+                            self.save(false);
+                        }
+                        ui.separator();
+                    }
+                    if tool(ui, &mut self.icons, "undo-2", "Undo", false, sz) {
+                        self.history(false);
+                    }
+                    if !compact && tool(ui, &mut self.icons, "redo-2", "Redo", false, sz) {
+                        self.history(true);
+                    }
+                    ui.separator();
+                    if tool(
+                        ui,
+                        &mut self.icons,
+                        "corner-down-right",
+                        "New child",
+                        false,
+                        sz,
+                    ) {
+                        self.add(true, false);
+                    }
+                    if tool(ui, &mut self.icons, "list-plus", "New sibling", false, sz) {
+                        self.add(false, false);
+                    }
+                    if !compact {
+                        if tool(
+                            ui,
+                            &mut self.icons,
+                            "share-2",
+                            "Link topics",
+                            self.link_from.is_some(),
+                            sz,
+                        ) {
+                            self.link_from = if self.link_from.is_none() {
+                                Some(self.selected)
+                            } else {
+                                None
+                            };
+                        }
+                        if tool(
+                            ui,
+                            &mut self.icons,
+                            "paperclip",
+                            "Attachments",
+                            self.dock == Some(Dock::Files),
+                            sz,
+                        ) {
+                            self.dock(Dock::Files);
+                        }
+                    }
+                    if tool(
+                        ui,
+                        &mut self.icons,
+                        "message-square",
+                        "Notes",
+                        self.note_open,
+                        sz,
+                    ) {
+                        self.toggle_note();
+                    }
+                    ui.separator();
+                    if tool(
+                        ui,
+                        &mut self.icons,
+                        "paintbrush",
+                        "Style",
+                        self.dock == Some(Dock::Style),
+                        sz,
+                    ) {
+                        self.dock(Dock::Style);
+                    }
+                    if tool(
+                        ui,
+                        &mut self.icons,
+                        "shapes",
+                        "Vectors",
+                        self.dock == Some(Dock::Vectors),
+                        sz,
+                    ) {
+                        self.dock(Dock::Vectors);
+                    }
+                    if !compact && tool(ui, &mut self.icons, "image", "Insert image", false, sz) {
+                        self.pick_attach(true);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tool(
+                            ui,
+                            &mut self.icons,
+                            "list-tree",
+                            "Outline",
+                            self.dock == Some(Dock::Outline),
+                            sz,
+                        ) {
+                            self.dock(Dock::Outline);
+                        }
+                        if !compact {
+                            if tool(
+                                ui,
+                                &mut self.icons,
+                                "code-xml",
+                                "Source",
+                                self.dock == Some(Dock::Source),
+                                sz,
+                            ) {
+                                self.dock(Dock::Source);
+                            }
+                            if tool(ui, &mut self.icons, "scan", "Fit map", false, sz) {
+                                self.view.fit = true;
+                            }
+                        }
+                    });
+                });
+            });
+    }
+    fn file_menu(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if ui
+            .add(egui::Button::new("New").shortcut_text(self.keys.label("New")))
+            .clicked()
+        {
+            ui.close();
+            self.action(Action::New, &ctx);
+        }
+        if ui
+            .add(egui::Button::new("Open…").shortcut_text(self.keys.label("Open")))
+            .clicked()
+        {
+            ui.close();
+            self.pick(&ctx, false);
+        }
+        #[cfg(not(target_os = "android"))]
+        if ui.button("Open folder…").clicked() {
+            ui.close();
+            self.pick(&ctx, true);
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("Save").shortcut_text(self.keys.label("Save")))
+            .clicked()
+        {
+            ui.close();
+            self.save(false);
+        }
+        if ui
+            .add(egui::Button::new("Save as…").shortcut_text(self.keys.label("Save as")))
+            .clicked()
+        {
+            ui.close();
+            self.save(true);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            ui.separator();
+            self.export_menu(ui);
+        }
+    }
+    fn toggle_note(&mut self) {
+        self.commit();
+        if self.dock == Some(Dock::Notes) {
+            self.dock = None;
+        }
+        self.note_open = !self.note_open;
+        self.note_focus = self.note_open;
+    }
+    fn note_popup(&mut self, ctx: &egui::Context, r: Rect, rc: Rect) {
+        let w = (r.width() - 28.).clamp(150., 320.);
+        let h = (r.height() - 38.).clamp(94., 210.);
+        let x = if rc.right() + w + 30. < r.right() {
+            rc.right() + 14.
+        } else if rc.left() - w - 30. > r.left() {
+            rc.left() - w - 26.
+        } else {
+            rc.center().x - w / 2.
+        };
+        let y = if x < rc.right() && x + w > rc.left() {
+            if rc.bottom() + h + 32. < r.bottom() {
+                rc.bottom() + 12.
+            } else {
+                rc.top() - h - 26.
+            }
+        } else {
+            rc.center().y - 34.
+        };
+        let pos = pos2(
+            x.clamp(r.left() + 4., (r.right() - w - 20.).max(r.left() + 4.)),
+            y.clamp(r.top() + 4., (r.bottom() - h - 24.).max(r.top() + 4.)),
+        );
+        let area = egui::Area::new(egui::Id::unique("topic-note"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .movable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.set_max_height(h);
+                    self.panel(ui, Dock::Notes);
+                });
+            });
+        if area.response.clicked_elsewhere() && ctx.input(|i| i.pointer.any_pressed()) {
+            self.note_open = false;
+        }
+    }
+    fn topic_menu(&mut self, ui: &mut Ui) {
+        if ui
+            .add(egui::Button::new("Topic note").shortcut_text(self.keys.label("Topic note")))
+            .clicked()
+        {
+            self.toggle_note();
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Link topics").shortcut_text(self.keys.label("Link topics")))
+            .clicked()
+        {
+            self.link_from = Some(self.selected);
+            ui.close();
+        }
+        if self.work.doc.topics[self.selected].depth == 1 {
+            ui.menu_button("Branch side", |ui| self.branch_side(ui));
+        }
+        ui.separator();
+        for (label, child, before) in [
+            ("Child", true, false),
+            ("Sibling after", false, false),
+            ("Sibling before", false, true),
+        ] {
+            if ui
+                .add(egui::Button::new(label).shortcut_text(self.keys.label(label)))
+                .clicked()
+            {
+                ui.close();
+                self.add(child, before);
+            }
+        }
+        if ui.button("Edit").clicked() {
+            ui.close();
+            self.edit();
+        }
+        if ui.button("Fold / unfold").clicked() {
+            ui.close();
+            self.fold(self.selected);
+        }
+        if ui.button("Task").clicked() {
+            ui.close();
+            self.snapshot();
+            let t = &mut self.work.doc.topics[self.selected];
+            if t.depth > 0 {
+                t.checked = match t.checked {
+                    None => Some(false),
+                    Some(false) => Some(true),
+                    Some(true) => None,
+                };
+            }
+        }
+        if ui.button("Attach file…").clicked() {
+            ui.close();
+            self.pick_attach(false);
+        }
+        if ui.button("Insert image…").clicked() {
+            ui.close();
+            self.pick_attach(true);
+        }
+        if ui.button("Delete branch").clicked() {
+            ui.close();
+            self.delete();
+        }
+    }
+    fn align_levels(&mut self, ui: &mut Ui) {
+        let mut align = self
+            .work
+            .doc
+            .style
+            .get("layout")
+            .is_some_and(|v| v["alignLevels"] == true);
+        if ui.checkbox(&mut align, "Align levels").changed() {
+            self.set_map_style("layout", "alignLevels", json!(align));
+            self.view.fit = true;
+        }
+    }
+    fn view_menu(&mut self, ui: &mut Ui) {
+        self.align_levels(ui);
+        ui.menu_button("Show levels", |ui| {
+            for (label, depth) in [
+                ("Central topic", 0),
+                ("Main branches", 1),
+                ("Through level 2", 2),
+                ("Through level 3", 3),
+                ("Through level 4", 4),
+                ("All levels", usize::MAX),
+            ] {
+                if ui.button(label).clicked() {
+                    ui.close();
+                    self.show_depth(depth);
+                }
+            }
+        });
+        if ui
+            .add(
+                egui::Button::new("Keyboard shortcuts…")
+                    .shortcut_text(self.keys.label("Shortcuts")),
+            )
+            .clicked()
+        {
+            self.keys.open = true;
+            ui.close();
+        }
+        ui.separator();
+        for (label, d) in [
+            ("Style", Dock::Style),
+            ("Outline", Dock::Outline),
+            ("Notes pane", Dock::Notes),
+            ("Vectors", Dock::Vectors),
+            ("Attachments", Dock::Files),
+            ("Source", Dock::Source),
+        ] {
+            if ui.selectable_label(self.dock == Some(d), label).clicked() {
+                ui.close();
+                self.dock(d);
+            }
+        }
+        if ui.checkbox(&mut self.dark, "Dark appearance").changed() {
+            self.theme(ui.ctx());
+        }
+        ui.checkbox(&mut self.reduced, "Reduce motion");
+    }
+    fn bottom(&mut self, ui: &mut Ui, compact: bool) {
+        egui::Panel::bottom("status")
+            .exact_size(if compact { 44. } else { 38. })
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let size = if compact { 34. } else { 28. };
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    if tool(ui, &mut self.icons, "minus", "Zoom out", false, size) {
+                        self.view.fit = false;
+                        self.view.zoom = (self.view.zoom / 1.15).max(0.05);
+                    }
+                    ui.label(format!("{:.0}%", self.view.zoom * 100.));
+                    if tool(ui, &mut self.icons, "plus", "Zoom in", false, size) {
+                        self.view.fit = false;
+                        self.view.zoom = (self.view.zoom * 1.15).min(4.);
+                    }
+                    if ui.selectable_label(self.view.fit, "Fit").clicked() {
+                        self.view.fit = true;
+                    }
+                    ui.separator();
+                    if ui.selectable_label(self.focus != 0, "Focus").clicked() {
+                        self.focus = if self.focus == 0 { self.selected } else { 0 };
+                        self.view.fit = true;
+                    }
+                    if !compact {
+                        ui.add_space(18.);
+                        ui.weak(format!(
+                            "{} topic{}   ·   {} link{}",
+                            self.work.doc.topics.len(),
+                            if self.work.doc.topics.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            },
+                            self.work.doc.links.len(),
+                            if self.work.doc.links.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        ));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let s = if self.work.dirty || self.work.unsaved {
+                            "Unsaved"
+                        } else {
+                            "Saved"
+                        };
+                        ui.label(egui::RichText::new(s).size(13.).color(accent(self.dark)));
+                        #[cfg(not(target_os = "android"))]
+                        if !compact
+                            && !self.work.dirty
+                            && self.work.destination().ends_with("map.records")
+                            && !self.sync.status.is_empty()
+                        {
+                            ui.weak(&self.sync.status);
+                        }
+                        if self.link_from.is_some() && ui.button("Cancel link").clicked() {
+                            self.link_from = None;
+                        }
+                    });
+                });
+            });
+    }
+    fn panel(&mut self, ui: &mut Ui, which: Dock) {
+        ui.horizontal(|ui| {
+            ui.heading(match which {
+                Dock::Style => "Style",
+                Dock::Outline => "Outline",
+                Dock::Notes => "Notes",
+                Dock::Vectors => "Vectors",
+                Dock::Files => "Attachments",
+                Dock::Source => "Source",
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tool(ui, &mut self.icons, "x", "Close", false, 28.) {
+                    if which == Dock::Notes && self.note_open {
+                        self.note_open = false;
+                    } else {
+                        self.dock = None;
+                    }
+                }
+            });
+        });
+        ui.separator();
+        match which {
+            Dock::Outline => {
+                let mut pick = None;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (i, t) in self.work.doc.topics.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(t.depth.min(12) as f32 * 13.);
+                            if ui.selectable_label(self.selected == i, &t.title).clicked() {
+                                pick = Some(i);
+                            }
+                        });
+                    }
+                });
+                if let Some(i) = pick {
+                    self.select(i);
+                    self.focus = 0;
+                    self.view.fit = true;
+                }
+            }
+            Dock::Style => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.style_ui(ui));
+            }
+            Dock::Vectors => self.vector_ui(ui),
+            Dock::Notes => {
+                let topic = &self.work.doc.topics[self.selected];
+                let id = topic.id().to_owned();
+                let title = topic.title.clone();
+                ui.strong(&title);
+                let index = self.work.doc.notes.iter().position(|n| n.id == id);
+                let mut text = index
+                    .map(|i| self.work.doc.notes[i].body.clone())
+                    .unwrap_or_default();
+                let mut links = vec![];
+                for ev in pulldown_cmark::Parser::new(&text) {
+                    if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link {
+                        dest_url,
+                        ..
+                    }) = ev
+                    {
+                        links.push(dest_url.to_string());
+                    }
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let response = ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .desired_width(f32::INFINITY)
+                            .id_salt(("notes", &id, self.note_open))
+                            .desired_rows(if self.note_open { 6 } else { 15 }),
+                    );
+                    if self.note_focus {
+                        response.request_focus();
+                        self.note_focus = false;
+                    }
+                    if response.changed() {
+                        self.snapshot();
+                        if let Some(i) = index {
+                            self.work.doc.notes[i].body = text;
+                        } else {
+                            self.work.doc.notes.push(Note {
+                                id,
+                                title,
+                                body: text,
+                            });
+                        }
+                    }
+                    for link in links {
+                        if ui.link(&link).clicked() {
+                            self.follow_link(&link);
+                        }
+                    }
+                });
+            }
+            Dock::Files => {
+                if ui.button("Attach file…").clicked() {
+                    self.pick_attach(false);
+                }
+                ui.separator();
+                let paths = self.work.doc.topics[self.selected]
+                    .attachments()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                for path in paths {
+                    let name = path.rsplit('/').next().unwrap_or(&path);
+                    if ui.link(name).clicked() {
+                        self.open_attachment(&path);
+                    }
+                    if ui.small_button("Copy link").clicked() {
+                        ui.ctx()
+                            .copy_text(format!("[{name}]({})", path.replace(' ', "%20")));
+                    }
+                    ui.separator();
+                }
+            }
+            Dock::Source => {
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        match crate::records::parse(&self.source) {
+                            Ok(doc) => {
+                                self.snapshot();
+                                self.work.doc = doc;
+                                self.selected = 0;
+                                self.focus = 0;
+                                self.view.fit = true;
+                                self.link_from = None;
+                            }
+                            Err(e) => self.notice = Some(e),
+                        }
+                    }
+                    if ui.button("Reload").clicked() {
+                        self.reload_source();
+                    }
+                });
+                egui::ScrollArea::both().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.source)
+                            .code_editor()
+                            .desired_width(900.)
+                            .desired_rows(40),
+                    );
+                });
+            }
+        }
+    }
+    fn follow_link(&mut self, link: &str) {
+        if let Some(id) = link.strip_prefix('#') {
+            if let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == id) {
+                self.select(i);
+                self.focus = 0;
+            }
+        } else if link.starts_with("https://") || link.starts_with("http://") {
+            #[cfg(not(target_os = "android"))]
+            if let Err(e) = open::that_detached(link) {
+                self.notice = Some(e.to_string());
+            }
+        } else {
+            self.open_attachment(&link.replace("%20", " "));
+        }
+    }
+    fn set_map_style(&mut self, group: &str, key: &str, value: Value) {
+        if self
+            .work
+            .doc
+            .style
+            .get(group)
+            .is_some_and(|v| !v.is_object())
+        {
+            self.notice = Some(format!("Expected an object for style.{group}"));
+            return;
+        }
+        self.snapshot();
+        self.work
+            .doc
+            .style
+            .entry(group)
+            .or_insert_with(|| json!({}))[key] = value;
+    }
+    fn branch_side(&mut self, ui: &mut Ui) {
+        let i = self.selected;
+        let topic = &self.work.doc.topics[i];
+        let side = topic
+            .string("side")
+            .filter(|_| topic.fields.get("sideLocked").is_some_and(|v| v == true))
+            .unwrap_or("auto")
+            .to_owned();
+        for (key, label) in [("auto", "Auto"), ("left", "Left"), ("right", "Right")] {
+            if ui.selectable_label(side == key, label).clicked() {
+                self.snapshot();
+                let f = &mut self.work.doc.topics[i].fields;
+                f.remove("pinned");
+                f.remove("pos");
+                if key == "auto" {
+                    f.remove("side");
+                    f.remove("sideLocked");
+                } else {
+                    f.insert("side".into(), json!(key));
+                    f.insert("sideLocked".into(), true.into());
+                }
+                if let Some(v) = self
+                    .work
+                    .doc
+                    .style
+                    .get_mut("layout")
+                    .and_then(Value::as_object_mut)
+                {
+                    v.insert("direction".into(), json!("balanced"));
+                }
+                self.view.fit = true;
+            }
+        }
+    }
+    fn style_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.style_tab, 0, "Map");
+            ui.selectable_value(&mut self.style_tab, 1, "Topic");
+            if ui
+                .selectable_value(&mut self.style_tab, 2, "Levels")
+                .clicked()
+            {
+                self.level = self.work.doc.topics[self.selected].depth.min(9);
+            }
+        });
+        ui.add_space(12.);
+        if self.style_tab == 2 {
+            return self.levels(ui);
+        }
+        if self.style_tab == 0 {
+            ui.strong("Branch layout");
+            let mode = self
+                .work
+                .doc
+                .style
+                .get("layout")
+                .and_then(|v| v["direction"].as_str())
+                .unwrap_or("balanced")
+                .to_owned();
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in [
+                    ("balanced", "Both sides"),
+                    ("left", "Left"),
+                    ("right", "Right"),
+                ] {
+                    if ui.selectable_label(mode == key, label).clicked() {
+                        self.set_map_style("layout", "direction", json!(key));
+                        self.view.fit = true;
+                    }
+                }
+            });
+            let mut balanced = self
+                .work
+                .doc
+                .style
+                .get("layout")
+                .and_then(|v| v["balanced"].as_bool())
+                .unwrap_or(true);
+            if ui
+                .add_enabled(
+                    mode == "balanced",
+                    egui::Checkbox::new(&mut balanced, "Auto-balance branches"),
+                )
+                .changed()
+            {
+                let current = (!balanced).then(|| Layout::build(&self.work.doc, 0));
+                self.set_map_style("layout", "balanced", json!(balanced));
+                if let Some(layout) = current {
+                    for n in layout.nodes.iter().filter(|n| n.parent == Some(0)) {
+                        let topic = &mut self.work.doc.topics[n.i];
+                        if !topic.fields.get("sideLocked").is_some_and(|v| v == true)
+                            && !topic.fields.contains_key("pinned")
+                            && !matches!(topic.string("kind"), Some("floating" | "callout"))
+                        {
+                            topic.fields.insert(
+                                "side".into(),
+                                json!(if n.side < 0. { "left" } else { "right" }),
+                            );
+                        }
+                    }
+                }
+                self.view.fit = true;
+            }
+            self.align_levels(ui);
+            ui.separator();
+            ui.strong("Connectors");
+            let mut w = self
+                .work
+                .doc
+                .style
+                .get("connectors")
+                .and_then(|v| v["width"].as_f64())
+                .unwrap_or(1.5);
+            if ui
+                .add(egui::Slider::new(&mut w, 0.5..=6.).text("Width"))
+                .changed()
+            {
+                self.set_map_style("connectors", "width", json!(w));
+            }
+            ui.separator();
+            ui.strong("Branch colors");
+            let mut palette = self
+                .work
+                .doc
+                .style
+                .get("palette")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_else(|| canvas::PALETTE.iter().map(|s| json!(s)).collect());
+            ui.horizontal_wrapped(|ui| {
+                let mut changed = false;
+                for v in palette.iter_mut().take(18) {
+                    let mut c = canvas::color(v, Color32::GRAY);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        *v = json!(canvas::hex(c));
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.snapshot();
+                    self.work.doc.style.insert("palette".into(), json!(palette));
+                }
+            });
+            ui.add_space(10.);
+            ui.separator();
+            ui.strong("Canvas");
+            let mut bg = canvas::background(&self.work.doc, false);
+            ui.horizontal(|ui| {
+                if ui.color_edit_button_srgba(&mut bg).changed() {
+                    self.set_map_style("canvas", "fill", json!(canvas::hex(bg)));
+                }
+                ui.monospace(canvas::hex(bg));
+            });
+            let mut dots = self
+                .work
+                .doc
+                .style
+                .get("canvas")
+                .is_some_and(|v| v["pattern"] == "dots");
+            if ui.checkbox(&mut dots, "Dot grid").changed() {
+                self.set_map_style(
+                    "canvas",
+                    "pattern",
+                    json!(if dots { "dots" } else { "none" }),
+                );
+            }
+            if ui.checkbox(&mut self.dark, "Dark appearance").changed() {
+                self.theme(ui.ctx());
+            }
+        } else {
+            if self.work.doc.topics[self.selected].depth == 1 {
+                ui.strong("Branch side");
+                ui.horizontal(|ui| self.branch_side(ui));
+                ui.separator();
+            }
+            if self.work.doc.topics[self.selected]
+                .string("graphic")
+                .is_some()
+            {
+                ui.strong("Image");
+                let mut width = canvas::image_size(&self.work.doc.topics[self.selected]).x;
+                if ui
+                    .add(egui::Slider::new(&mut width, 32.0..=960.).text("Width"))
+                    .changed()
+                {
+                    self.snapshot();
+                    self.work.doc.topics[self.selected]
+                        .fields
+                        .insert("imageWidth".into(), json!(width));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for key in ["top", "left", "right", "bottom"] {
+                        if ui
+                            .selectable_label(
+                                self.work.doc.topics[self.selected]
+                                    .string("imagePosition")
+                                    .unwrap_or("top")
+                                    == key,
+                                key,
+                            )
+                            .clicked()
+                        {
+                            self.snapshot();
+                            self.work.doc.topics[self.selected]
+                                .fields
+                                .insert("imagePosition".into(), json!(key));
+                        }
+                    }
+                });
+                if ui.button("Remove image").clicked() {
+                    self.snapshot();
+                    let fields = &mut self.work.doc.topics[self.selected].fields;
+                    for k in ["graphic", "imagePosition", "imageWidth", "imageRatio"] {
+                        fields.remove(k);
+                    }
+                }
+                ui.separator();
+            }
+            let t = &self.work.doc.topics[self.selected];
+            ui.strong(&t.title);
+            let mut style = t
+                .fields
+                .get("style")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let mut changed = false;
+            let mut size = canvas::text_size(&self.work.doc, t);
+            if ui
+                .add(egui::Slider::new(&mut size, 9.0..=44.0).text("Font size"))
+                .changed()
+            {
+                style.insert("fontSize".into(), json!(size));
+                changed = true;
+            }
+            ui.add_space(6.);
+            ui.strong("Shape");
+            ui.horizontal_wrapped(|ui| {
+                for (shape, label) in [
+                    ("rounded", "Rounded"),
+                    ("rectangle", "Rectangle"),
+                    ("pill", "Pill"),
+                    ("underline", "Underline"),
+                    ("none", "None"),
+                ] {
+                    if ui
+                        .selectable_label(style.get("shape").is_some_and(|v| v == shape), label)
+                        .clicked()
+                    {
+                        style.insert("shape".into(), json!(shape));
+                        changed = true;
+                    }
+                }
+            });
+            ui.separator();
+            ui.strong("Colors");
+            for (key, label) in [
+                ("fill", "Fill"),
+                ("textColor", "Text"),
+                ("stroke", "Branch"),
+            ] {
+                let mut c = style
+                    .get(key)
+                    .map(|v| canvas::color(v, Color32::GRAY))
+                    .unwrap_or(Color32::GRAY);
+                ui.horizontal(|ui| {
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        style.insert(key.into(), json!(canvas::hex(c)));
+                        changed = true;
+                    }
+                    ui.label(label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if style.contains_key(key) {
+                            ui.monospace(canvas::hex(c));
+                        } else {
+                            ui.weak("Inherited");
+                        }
+                    });
+                });
+            }
+            ui.add_space(8.);
+            if ui.button("Reset overrides").clicked() {
+                style.clear();
+                changed = true;
+            }
+            if changed {
+                self.snapshot();
+                self.work.doc.topics[self.selected]
+                    .fields
+                    .insert("style".into(), Value::Object(style));
+            }
+        }
+    }
+    fn vector_ui(&mut self, ui: &mut Ui) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search vectors")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(6.);
+        #[cfg(target_os = "android")]
+        if ui.button("Import SVG…").clicked() {
+            self.request_document(5);
+        }
+        #[cfg(not(target_os = "android"))]
+        if ui.button("Import SVG…").clicked()
+            && let Some(p) = self
+                .picker
+                .dialog("Import SVG")
+                .add_filter("SVG", &["svg"])
+                .pick_file()
+        {
+            match media::import_svg(&p) {
+                Ok(_) => self.files = media::vectors(),
+                Err(e) => self.notice = Some(e),
+            }
+        }
+        let query = self.query.to_lowercase();
+        let ctx = ui.ctx().clone();
+        let c = tone(self.dark);
+        let mut chosen = None;
+        for (p, name) in self
+            .files
+            .iter()
+            .filter(|(_, n)| n.to_lowercase().contains(&query))
+            .take(20)
+        {
+            if !self.vectors.contains_key(p)
+                && let Ok(b) = media::read_file(p, 4 * 1024 * 1024)
+                && let Ok(tex) = media::svg_texture(&ctx, name, &b, 72)
+            {
+                self.vectors.insert(p.clone(), tex);
+            }
+            ui.horizontal(|ui| {
+                if let Some(t) = self.vectors.get(p) {
+                    let resp = ui.add(
+                        egui::Image::from_texture((t.id(), vec2(30., 30.)))
+                            .sense(Sense::click_and_drag()),
+                    );
+                    if resp.clicked() {
+                        chosen = Some(p.clone());
+                    }
+                    images::tile(ui, resp, Asset::File(p.clone()));
+                }
+                let resp = ui.add(egui::Button::new(name).sense(Sense::click_and_drag()));
+                if resp.clicked() {
+                    chosen = Some(p.clone());
+                }
+                images::tile(ui, resp, Asset::File(p.clone()));
+            });
+        }
+        if let Some(p) = chosen
+            && let Err(e) = self.attach(&p, true)
+        {
+            self.notice = Some(e);
+        }
+        ui.separator();
+        ui.strong("Lucide");
+        let names: Vec<_> = self
+            .icons
+            .names()
+            .filter(|s| s.contains(&query))
+            .map(str::to_owned)
+            .collect();
+        let cols = (ui.available_width() / 51.).floor().max(1.) as usize;
+        egui::ScrollArea::vertical().show_rows(ui, 44., names.len().div_ceil(cols), |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    for n in names.iter().skip(row * cols).take(cols) {
+                        if let Some(t) = self.icons.texture(&ctx, n, c) {
+                            let im = egui::Image::from_texture((t.id(), vec2(23., 23.)));
+                            let resp = ui
+                                .add_sized(
+                                    [42., 42.],
+                                    egui::Button::image(im)
+                                        .sense(Sense::click_and_drag())
+                                        .frame_when_inactive(false),
+                                )
+                                .on_hover_text(n);
+                            let clicked = resp.clicked();
+                            images::tile(ui, resp, Asset::Icon(n.clone()));
+                            if clicked {
+                                self.snapshot();
+                                self.work.doc.topics[self.selected]
+                                    .fields
+                                    .insert("icon".into(), json!(format!("lucide:{n}")));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+    fn graphic(
+        &mut self,
+        p: &egui::Painter,
+        t: &document::Topic,
+        area: Rect,
+        hover: bool,
+        tap: bool,
+        now: f64,
+    ) -> bool {
+        let Some(file) = t.string("graphic") else {
+            return false;
+        };
+        let key = t.id().to_owned();
+        let ctx = p.ctx();
+        if area.width() < 6. {
+            return false;
+        }
+        let edge = (area.width().max(area.height()) * ctx.pixels_per_point()).ceil() as u32;
+        let resolution = edge.clamp(32, 1024).next_power_of_two();
+        let Some(entry) = self.graphics.get(ctx, &self.work.path, file, resolution) else {
+            return false;
+        };
+        let Ok(g) = entry else {
+            paint_icon(
+                &mut self.icons,
+                p,
+                "image-off",
+                Rect::from_center_size(area.center(), vec2(18., 18.)),
+                Color32::GRAY,
+            );
+            return false;
+        };
+        let animated = g.frames.len() > 1;
+        if animated {
+            if tap {
+                if self.playing.contains_key(&key) {
+                    self.playing.remove(&key);
+                } else {
+                    self.playing.insert(
+                        key.clone(),
+                        Play {
+                            start: now,
+                            manual: true,
+                        },
+                    );
+                }
+            } else if hover && !self.reduced {
+                self.playing.entry(key.clone()).or_insert(Play {
+                    start: now,
+                    manual: false,
+                });
+            } else if self.playing.get(&key).is_some_and(|pl| !pl.manual) {
+                self.playing.remove(&key);
+            }
+        }
+        let (idx, wait) = self
+            .playing
+            .get(&key)
+            .map(|pl| tex_index(g, now - pl.start))
+            .unwrap_or((0, None));
+        if let Some(d) = wait {
+            ctx.request_repaint_after(d);
+        }
+        let tex = &g.frames[idx].tex;
+        let size = tex.resolution_vec2();
+        let scale = (area.width() / size.x).min(area.height() / size.y);
+        p.image(
+            tex.id(),
+            Rect::from_center_size(area.center(), size * scale),
+            UV,
+            Color32::WHITE,
+        );
+        animated
+    }
+    fn canvas(&mut self, ui: &mut Ui) {
+        let r = ui.available_rect_before_wrap();
+        if r.width() < 2. || r.height() < 2. {
+            return;
+        }
+        let response = ui.allocate_rect(r, Sense::click_and_drag());
+        let p = ui.painter_at(r);
+        let ctx = ui.ctx().clone();
+        self.graphics.begin();
+        if self
+            .layout_cache
+            .as_ref()
+            .is_none_or(|(f, _)| *f != self.focus)
+        {
+            self.scene_cache = None;
+            self.layout_cache = Some((
+                self.focus,
+                std::sync::Arc::new(Layout::build(&self.work.doc, self.focus)),
+            ));
+        }
+        let layout = self.layout_cache.as_ref().unwrap().1.clone();
+        if self.view.fit {
+            self.view.frame(r, layout.bounds);
+        }
+        if self.reveal
+            && let Some(node) = layout.nodes.iter().find(|n| n.i == self.selected)
+        {
+            self.reveal = false;
+            let body = self.view.rect(r, node.rect);
+            if self.draft.is_some() && self.view.zoom < 0.62 {
+                self.view.fit = false;
+                self.view.zoom = 0.85;
+                self.view.pan = -node.rect.center().to_vec2() * self.view.zoom;
+            } else if !r.shrink(12.).contains_rect(body) {
+                let inset = r.shrink(22.);
+                let delta = vec2(
+                    (inset.left() - body.left()).max(0.) + (inset.right() - body.right()).min(0.),
+                    (inset.top() - body.top()).max(0.) + (inset.bottom() - body.bottom()).min(0.),
+                );
+                self.view.pan += delta;
+                self.view.fit = false;
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        let touch = ctx.input(|i| {
+            i.any_touches()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Touch { .. }))
+        });
+        if touch {
+            self.last_touch = now;
+        }
+        let is_touch = now - self.last_touch < 0.65;
+        if let Some(m) = ctx.input(|i| i.multi_touch())
+            && r.contains(m.center_pos)
+        {
+            self.pinching = true;
+            self.drag = None;
+            self.resize = None;
+            self.view.zoom_at(r, m.center_pos, m.zoom_delta);
+            self.view.pan += m.translation_delta;
+        }
+        if !touch && !ctx.input(|i| i.pointer.any_down()) {
+            self.pinching = false;
+        }
+        let pointer = response
+            .interact_pointer_pos()
+            .or_else(|| response.hover_pos());
+        let hover = response.hovered();
+        if hover
+            && !is_touch
+            && let Some(pos) = pointer
+        {
+            let (zoom, scroll) = ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            if zoom != 1. {
+                self.view.zoom_at(r, pos, zoom);
+            } else if scroll != Vec2::ZERO {
+                self.view.fit = false;
+                self.view.pan += scroll;
+            }
+        }
+        let mut hit = None;
+        if let Some(pos) = pointer {
+            hit = layout
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| self.view.rect(r, n.rect).contains(pos))
+                .map(|n| n.i);
+        }
+        if response.drag_started() && !self.pinching {
+            let start = ctx
+                .input(|i| i.pointer.press_origin())
+                .unwrap_or(r.center());
+            self.drag = layout
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| {
+                    self.view.rect(r, n.rect).contains(start)
+                        && n.parent.is_some()
+                        && (!is_touch || n.i == self.selected)
+                })
+                .map(|n| Drag {
+                    index: n.i,
+                    start,
+                    current: start,
+                });
+        }
+        if response.dragged() && !self.pinching {
+            if let Some(d) = &mut self.drag {
+                if let Some(pos) = pointer {
+                    d.current = pos;
+                }
+            } else {
+                self.view.fit = false;
+                self.view.pan += response.drag_delta();
+            }
+        }
+        if response.drag_stopped()
+            && let Some(d) = self.drag.take()
+            && !self.pinching
+            && (d.current - d.start).length() > 4.
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
+            && let Some(parent) = n.parent
+        {
+            let pos = n.rect.center() - layout.nodes[parent].rect.center()
+                + (d.current - d.start) / self.view.zoom;
+            self.snapshot();
+            let t = &mut self.work.doc.topics[d.index];
+            t.fields.insert("pos".into(), json!([pos.x, pos.y]));
+            t.fields.insert("pinned".into(), true.into());
+            self.selected = d.index;
+            self.view.fit = false;
+        }
+        let bg = canvas::background(&self.work.doc, self.dark);
+        p.rect_filled(r, 0., bg);
+        let ppp = ctx.pixels_per_point();
+        let size = [
+            (r.width() * ppp).ceil() as u32,
+            (r.height() * ppp).ceil() as u32,
+        ];
+        let key = SceneKey {
+            rect: r,
+            pan: self.view.pan,
+            zoom: self.view.zoom,
+            ppp,
+            dark: self.dark,
+        };
+        if let Some((previous, id)) = &self.scene_cache
+            && previous == &key
+        {
+            p.image(*id, r, UV, Color32::WHITE);
+        } else if let Some(gpu) = &mut self.gpu {
+            let scene = canvas::scene(&self.work.doc, &layout, self.view, r, ppp, self.dark);
+            match gpu.render(&scene, size, bg) {
+                Ok(id) => {
+                    self.scene_cache = Some((key, id));
+                    p.image(id, r, UV, Color32::WHITE);
+                }
+                Err(e) => {
+                    self.notice = Some(e);
+                    self.gpu = None;
+                }
+            }
+        }
+        let clicked = response.clicked() && !self.pinching;
+        let z = self.view.zoom;
+        let mut taken = false;
+        let mut fold = None;
+        let mut open_files = None;
+        let mut live = HashSet::new();
+        let mut edit_rect = None;
+        let mut note_hit = None;
+        let notes: HashSet<String> = self
+            .work
+            .doc
+            .notes
+            .iter()
+            .filter(|n| !n.body.trim().is_empty())
+            .map(|n| n.id.clone())
+            .collect();
+        let ink = tone(self.dark);
+        let by_id: HashMap<_, _> = if self.work.doc.links.is_empty() {
+            HashMap::new()
+        } else {
+            layout
+                .nodes
+                .iter()
+                .map(|n| (self.work.doc.topics[n.i].id(), n))
+                .collect()
+        };
+        for l in &self.work.doc.links {
+            let find = |key: &str| l[key].as_str().and_then(|id| by_id.get(id));
+            if let (Some(a), Some(b), Some(label)) = (
+                find("from"),
+                find("to"),
+                l["label"].as_str().filter(|s| !s.is_empty()),
+            ) {
+                let mid = self
+                    .view
+                    .pos(r, a.rect.center_bottom().lerp(b.rect.center_top(), 0.5));
+                if z < 0.35 || !r.expand(64.).contains(mid) {
+                    continue;
+                }
+                let gal = p.layout_no_wrap(label.into(), FontId::proportional(11. * z), ink);
+                p.rect_filled(
+                    Rect::from_center_size(mid, gal.size() + vec2(7., 2.)),
+                    2.,
+                    bg,
+                );
+                p.galley(mid - gal.size() / 2., gal, ink);
+            }
+        }
+        for n in &layout.nodes {
+            let rc = self.view.rect(r, n.rect);
+            if !rc.intersects(r) {
+                continue;
+            }
+            let sel = n.i == self.selected;
+            if rc.height() < 7. && !sel {
+                continue;
+            }
+            if !sel
+                && canvas::text_size(&self.work.doc, &self.work.doc.topics[n.i]) * z < 3.5
+                && self.work.doc.topics[n.i].string("graphic").is_none()
+            {
+                continue;
+            }
+            let t = self.work.doc.topics[n.i].clone();
+            let editing = self.draft.as_ref().is_some_and(|d| d.index == n.i);
+            let c = if self.dark {
+                canvas::mix(n.color, Color32::WHITE, 0.55)
+            } else {
+                canvas::mix(n.color, Color32::BLACK, 0.70)
+            };
+            if editing {
+                p.rect_stroke(
+                    rc,
+                    if n.parent.is_none() { 16. } else { 8. },
+                    Stroke::new(1.5, accent(self.dark)),
+                    egui::StrokeKind::Inside,
+                );
+            } else if sel {
+                p.rect_stroke(
+                    rc.expand(4.),
+                    7.,
+                    Stroke::new(1.5, Color32::from_rgb(81, 132, 169)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            let mut body = rc.shrink(7. * z);
+            if t.string("graphic").is_some() {
+                let img = canvas::image_rect(&t, &mut body, z);
+                let over = pointer.is_some_and(|pos| img.contains(pos));
+                let tap = clicked && over && (is_touch || self.reduced);
+                let animated = self.graphic(&p, &t, img, over && hover && !is_touch, tap, now);
+                if animated {
+                    live.insert(t.id().to_owned());
+                    if over && clicked {
+                        taken = true;
+                    }
+                }
+                if sel && !editing {
+                    let c = accent(self.dark);
+                    p.rect_stroke(img, 2., Stroke::new(1., c), egui::StrokeKind::Outside);
+                    let handle = Rect::from_center_size(
+                        img.right_bottom(),
+                        Vec2::splat(if is_touch { 30. } else { 17. }),
+                    );
+                    p.rect_filled(
+                        Rect::from_center_size(handle.center(), Vec2::splat(9.)),
+                        2.,
+                        c,
+                    );
+                    let resize = ui
+                        .interact(
+                            handle,
+                            ui.scope_id().with(("image-resize", t.id())),
+                            Sense::drag(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                    if resize.drag_started() {
+                        self.snapshot();
+                        self.resize = Some((n.i, canvas::image_size(&t).x));
+                        self.view.fit = false;
+                    }
+                    if resize.dragged()
+                        && let Some((idx, w)) = self.resize
+                        && idx == n.i
+                    {
+                        let delta = resize.drag_motion().x;
+                        let width = (w + delta / z).clamp(32., 960.);
+                        self.resize = Some((idx, width));
+                        self.work.doc.topics[idx]
+                            .fields
+                            .insert("imageWidth".into(), json!(width));
+                        self.layout_cache = None;
+                    }
+                    if resize.drag_stopped() {
+                        self.resize = None;
+                    }
+                }
+            }
+            if let Some(ic) = t.string("icon").and_then(|s| s.strip_prefix("lucide:")) {
+                paint_icon(
+                    &mut self.icons,
+                    &p,
+                    ic,
+                    Rect::from_center_size(
+                        pos2(body.left() + 11. * z, body.center().y),
+                        Vec2::splat(18. * z),
+                    ),
+                    c,
+                );
+                body.min.x += 24. * z;
+            }
+            if let Some(done) = t.checked {
+                paint_icon(
+                    &mut self.icons,
+                    &p,
+                    if done { "square-check" } else { "square" },
+                    Rect::from_center_size(
+                        pos2(body.right() - 7. * z, body.center().y),
+                        Vec2::splat(15. * z),
+                    ),
+                    c,
+                );
+                body.max.x -= 19. * z;
+            }
+            if t.attachments().next().is_some() {
+                let b = Rect::from_center_size(
+                    pos2(body.right() - 9. * z, body.center().y),
+                    Vec2::splat(19. * z),
+                );
+                paint_icon(&mut self.icons, &p, "paperclip", b, c);
+                body.max.x -= 22. * z;
+                if clicked && pointer.is_some_and(|pos| b.expand(4.).contains(pos)) {
+                    open_files = Some(n.i);
+                    taken = true;
+                }
+            }
+            if notes.contains(t.id()) {
+                let b = Rect::from_center_size(rc.right_top() + vec2(-5., 3.), Vec2::splat(19.));
+                p.circle_filled(b.center(), 10., chrome(self.dark));
+                paint_icon(&mut self.icons, &p, "message-square", b.shrink(2.), c);
+                if clicked && pointer.is_some_and(|pos| b.expand(4.).contains(pos)) {
+                    note_hit = Some(n.i);
+                    taken = true;
+                }
+            }
+            if editing {
+                edit_rect = Some((n.i, body));
+            } else {
+                let color = canvas::style(&self.work.doc, &t, "textColor")
+                    .map(|v| canvas::color(v, ink))
+                    .unwrap_or(if t.depth == 1 { c } else { ink });
+                let gal = title_galley(
+                    &p,
+                    &t.title,
+                    canvas::text_size(&self.work.doc, &t) * z,
+                    color,
+                    body.width().max(10.),
+                );
+                let origin = body.center() - vec2(0., gal.size().y / 2.);
+                p.galley(origin, gal, color);
+            }
+            if n.children {
+                let center = self.view.pos(r, n.fold_center());
+                let radius = (5.5 * z).clamp(4., 10.);
+                p.circle_filled(center, radius, bg);
+                p.circle_stroke(center, radius, Stroke::new(1., n.color));
+                p.line_segment(
+                    [center - vec2(2.5, 0.), center + vec2(2.5, 0.)],
+                    Stroke::new(1., n.color),
+                );
+                if t.folded() {
+                    p.line_segment(
+                        [center - vec2(0., 2.5), center + vec2(0., 2.5)],
+                        Stroke::new(1., n.color),
+                    );
+                }
+                if clicked
+                    && pointer
+                        .is_some_and(|pos| pos.distance(center) < if is_touch { 16. } else { 9. })
+                {
+                    fold = Some(n.i);
+                    taken = true;
+                }
+            }
+        }
+        self.playing.retain(|id, _| live.contains(id));
+        if let Some(i) = note_hit {
+            self.select(i);
+            self.toggle_note();
+        }
+        if let Some(from) = self.link_from
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == from)
+            && let Some(to) = pointer
+        {
+            let start = self.view.rect(r, n.rect).center();
+            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            let stroke = Stroke::new(1.7, accent(self.dark));
+            p.extend(egui::Shape::dashed_line(&[start, to], stroke, 6., 4.));
+            if let Some(target) =
+                hit.and_then(|i| layout.nodes.iter().find(|n| n.i == i && i != from))
+            {
+                p.rect_stroke(
+                    self.view.rect(r, target.rect).expand(4.),
+                    8.,
+                    stroke,
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        if self.note_open
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == self.selected)
+        {
+            self.note_popup(&ctx, r, self.view.rect(r, n.rect));
+        }
+        self.drops(&ctx, &p, &layout, r);
+        if let Some(d) = &self.drag
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
+        {
+            let ghost = self.view.rect(r, n.rect).translate(d.current - d.start);
+            p.rect_filled(ghost, 7., Color32::from_rgba_unmultiplied(66, 131, 118, 70));
+            p.rect_stroke(
+                ghost,
+                7.,
+                Stroke::new(1., accent(self.dark)),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if let Some(i) = fold {
+            self.fold(i);
+        }
+        if let Some(i) = open_files {
+            self.select(i);
+            self.dock(Dock::Files);
+        }
+        if clicked && !taken {
+            if let Some(i) = hit {
+                self.select(i);
+                if response.double_clicked() {
+                    self.edit();
+                }
+            } else {
+                self.commit();
+                self.note_open = false;
+                self.link_from = None;
+                if response.double_clicked()
+                    && let Some(pos) = pointer
+                {
+                    self.selected = 0;
+                    self.add(true, false);
+                    let t = &mut self.work.doc.topics[self.selected];
+                    t.fields.insert("kind".into(), json!("floating"));
+                    let off = (pos - r.center() - self.view.pan) / z;
+                    t.fields.insert("pos".into(), json!([off.x, off.y]));
+                }
+            }
+        }
+        if (response.secondary_clicked() || response.long_touched())
+            && let Some(i) = hit
+        {
+            self.select(i);
+        }
+        response.context_menu(|ui| self.topic_menu(ui));
+        if let Some(d) = &mut self.draft
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
+        {
+            let node = self.view.rect(r, n.rect);
+            let body = edit_rect
+                .filter(|(i, _)| *i == d.index)
+                .map(|(_, b)| b)
+                .unwrap_or_else(|| node.shrink(6. * z));
+            let width = body.width().max(1.);
+            let font = (canvas::text_size(&self.work.doc, &self.work.doc.topics[d.index]) * z)
+                .clamp(10., 42.);
+            let box_rect = Rect::from_center_size(body.center(), vec2(width, font * 1.4));
+            let edit = ui.put(
+                box_rect,
+                egui::TextEdit::singleline(&mut d.text)
+                    .id_salt(("topic title", self.work.doc.topics[d.index].id()))
+                    .frame(egui::Frame::NONE)
+                    .margin(0)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .text_color(ink)
+                    .font(FontId::proportional(font))
+                    .desired_width(width),
+            );
+            if d.begin {
+                edit.request_focus();
+                d.begin = false;
+            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                let created = d.created;
+                self.draft = None;
+                if created {
+                    self.history(false);
+                }
+            } else if edit.lost_focus() || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                if d.created && d.text.trim().is_empty() && ctx.input(|i| i.key_pressed(Key::Enter))
+                {
+                    self.draft = None;
+                    self.history(false);
+                } else {
+                    self.commit();
+                }
+            }
+        }
+    }
+}
+impl eframe::App for BigThoughts {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        #[cfg(not(target_os = "android"))]
+        if self.sync_dialog(&ctx) {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if self.poll_document(&ctx) {
+            return;
+        }
+        let compact = ui.available_width() < 700.;
+        let caption = format!(
+            "{}{} — BigThoughts",
+            self.work.label(),
+            if self.work.dirty { " •" } else { "" }
+        );
+        if caption != self.caption {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(caption.clone()));
+            self.caption = caption;
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.closing
+            && (self.work.dirty || self.draft.is_some())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Action::Quit);
+        }
+        self.shortcuts(&ctx);
+        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())) {
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if p.is_dir()
+                || matches!(
+                    ext.as_str(),
+                    "md" | "itmz"
+                        | "bigthoughts"
+                        | "zip"
+                        | "mm"
+                        | "opml"
+                        | "xmind"
+                        | "json"
+                        | "jsonl"
+                        | "canvas"
+                )
+            {
+                self.action(Action::Open(p), &ctx);
+                ctx.input_mut(|i| i.raw.dropped_files.clear());
+            }
+        }
+        self.top(ui, compact);
+        self.bottom(ui, compact);
+        if let Some(which) = self.dock {
+            if compact {
+                egui::Panel::bottom("sheet")
+                    .resizable(true)
+                    .default_size(310.)
+                    .min_size(180.)
+                    .show(ui, |ui| self.panel(ui, which));
+            } else {
+                egui::Panel::right("inspector")
+                    .resizable(true)
+                    .default_size(318.)
+                    .min_size(235.)
+                    .show(ui, |ui| self.panel(ui, which));
+            }
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.canvas(ui));
+        if self.keys.open {
+            self.keys.dialog(&ctx);
+        } else if let Some(msg) = self.notice.clone() {
+            egui::Modal::new(egui::Id::unique("notice")).show(&ctx, |ui| {
+                ui.set_max_width(400.);
+                ui.label(msg);
+                if ui.button("OK").clicked() {
+                    self.notice = None;
+                }
+            });
+        } else if let Some(action) = self.pending.clone() {
+            egui::Modal::new(egui::Id::unique("unsaved")).show(&ctx, |ui| {
+                ui.heading("Save changes?");
+                ui.label(self.work.label());
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.pending = None;
+                    }
+                    if ui.button("Discard").clicked() {
+                        self.pending = None;
+                        self.execute(action.clone(), &ctx);
+                    }
+                    if ui.button("Save").clicked() {
+                        self.save(false);
+                        if !cfg!(target_os = "android") && !self.work.dirty && !self.work.unsaved {
+                            self.pending = None;
+                            self.execute(action, &ctx);
+                        }
+                    }
+                });
+            });
+        }
+    }
+}

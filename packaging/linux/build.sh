@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+fetch() {
+    local url=$1 checksum=$2 output=$3
+    curl --fail --silent --show-error --location --retry 3 "$url" -o "$output"
+    printf '%s  %s\n' "$checksum" "$output" | sha256sum --check --strict
+}
+
+fetch https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+    ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 "$work/appimagetool"
+fetch https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+    2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d "$work/runtime"
+chmod +x "$work/appimagetool"
+
+appdir="$work/BigThoughts.AppDir"
+install -Dm755 target/release/bigthoughts "$appdir/usr/bin/bigthoughts"
+install -Dm644 packaging/linux/bigthoughts.desktop "$appdir/bigthoughts.desktop"
+install -Dm644 assets/bigthoughts.png "$appdir/bigthoughts.png"
+install -Dm644 LICENSE "$appdir/usr/share/doc/bigthoughts/LICENSE"
+install -Dm644 assets/LUCIDE-LICENSE.txt "$appdir/usr/share/doc/bigthoughts/LUCIDE-LICENSE.txt"
+ln -s usr/bin/bigthoughts "$appdir/AppRun"
+
+mkdir -p dist
+ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run --runtime-file "$work/runtime" \
+    "$appdir" dist/BigThoughts-x86_64.AppImage

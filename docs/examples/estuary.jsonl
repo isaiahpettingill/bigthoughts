@@ -1,0 +1,26 @@
+{"t":"map","bigthoughts":1,"root":"estuary","style":{"canvas":{"fill":"#F4F2E9","pattern":"dots"},"layout":{"mode":"horizontal","auto":"full","balanced":true},"palette":["#A36E47","#726C91","#637E68","#4E817C","#547C9E","#A67663"],"connectors":{"root":"tapered-curve","branch":"s-bend","width":1.5},"levels":{"0":{"shape":"rounded"},"1":{"shape":"rounded"},"2":{"shape":"underline"}}},"project":{"format":"bigthoughts","version":1,"metadata":{},"projectId":"c3f424fefcb02c977b250fd8fcbbfeb5","lastEditor":"0.1.0"}}
+{"t":"node","id":"baseline","parentId":"reporting","children":[],"text":"Baseline","checked":null,"fields":{}}
+{"t":"node","id":"delivery","parentId":"estuary","children":["phase-1","low-tide","materials"],"text":"Delivery","checked":null,"fields":{"icon":"lucide:calendar-days","side":"left"}}
+{"t":"node","id":"estuary","parentId":null,"children":["habitat","permits","delivery","fieldwork","monitoring","reporting"],"text":"Estuary restoration","checked":null,"fields":{"graphic":"estuary.media/estuary-section.svg"}}
+{"t":"node","id":"fieldwork","parentId":"estuary","children":["transects","sediment-cores","photo-stations"],"text":"Fieldwork","checked":null,"fields":{"icon":"lucide:footprints","side":"right"}}
+{"t":"node","id":"habitat","parentId":"estuary","children":["salt-marsh","mudflat","reed-beds"],"text":"Habitat","checked":null,"fields":{"icon":"lucide:leaf","side":"left"}}
+{"t":"node","id":"low-tide","parentId":"delivery","children":[],"text":"Low-tide window","checked":null,"fields":{}}
+{"t":"node","id":"materials","parentId":"delivery","children":[],"text":"Materials","checked":null,"fields":{}}
+{"t":"node","id":"monitoring","parentId":"estuary","children":["weekly-surveys","water-level","species-log"],"text":"Monitoring","checked":null,"fields":{"icon":"lucide:activity","side":"right"}}
+{"t":"node","id":"mudflat","parentId":"habitat","children":[],"text":"Mudflat margin","checked":null,"fields":{}}
+{"t":"node","id":"permits","parentId":"estuary","children":["water-consent","site-access"],"text":"Permits","checked":null,"fields":{"icon":"lucide:stamp","side":"left"}}
+{"t":"node","id":"phase-1","parentId":"delivery","children":[],"text":"Phase 1","checked":null,"fields":{}}
+{"t":"node","id":"photo-stations","parentId":"fieldwork","children":[],"text":"Photo stations","checked":null,"fields":{}}
+{"t":"node","id":"reed-beds","parentId":"habitat","children":[],"text":"Reed beds","checked":null,"fields":{}}
+{"t":"node","id":"reporting","parentId":"estuary","children":["baseline","review-notes"],"text":"Reporting","checked":null,"fields":{"icon":"lucide:clipboard-list","side":"right"}}
+{"t":"node","id":"review-notes","parentId":"reporting","children":[],"text":"Review notes","checked":null,"fields":{"attachments":["estuary.media/survey-log.csv"]}}
+{"t":"node","id":"salt-marsh","parentId":"habitat","children":[],"text":"Salt marsh","checked":null,"fields":{}}
+{"t":"node","id":"sediment-cores","parentId":"fieldwork","children":[],"text":"Sediment cores","checked":null,"fields":{}}
+{"t":"node","id":"site-access","parentId":"permits","children":[],"text":"Site access","checked":null,"fields":{}}
+{"t":"node","id":"species-log","parentId":"monitoring","children":[],"text":"Species log","checked":null,"fields":{}}
+{"t":"node","id":"transects","parentId":"fieldwork","children":[],"text":"Transects","checked":null,"fields":{}}
+{"t":"node","id":"water-consent","parentId":"permits","children":[],"text":"Water consent","checked":null,"fields":{}}
+{"t":"node","id":"water-level","parentId":"monitoring","children":[],"text":"Water level","checked":null,"fields":{}}
+{"t":"node","id":"weekly-surveys","parentId":"monitoring","children":[],"text":"Weekly surveys","checked":true,"fields":{}}
+{"t":"note","id":"review-notes","title":"Review notes","body":"\nCompare **repeatable** observations with the [baseline](#baseline). Log each `transect_id` before matching photos. Report the tidal range as $h_{max}-h_{min}$. Open the [survey log](estuary.media/survey-log.csv) for the field records.\n"}
+{"t":"rel","id":"\"monitoring\":\"baseline\"","link":{"from":"monitoring","to":"baseline","label":"feeds","stroke":"dashed","end":"arrow"}}

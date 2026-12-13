@@ -1,0 +1,87 @@
+use super::*;
+use jni::{JValue, JavaVM, jni_sig, jni_str, objects::JObject};
+use tempfile::TempDir;
+#[derive(Default)]
+pub(super) struct Saf {
+    request: Option<(i32, TempDir)>,
+    opened: Option<TempDir>,
+}
+impl BigThoughts {
+    pub(super) fn request_document(&mut self, op: i32) {
+        let start = || -> Result<TempDir, String> {
+            let dir = crate::project::scratch().map_err(|e| e.to_string())?;
+            if op == 2 {
+                self.work.copy_as(&dir.path().join("out.bigthoughts"))?;
+            }
+            let title = crate::picker::suggested_name(&self.work, "bigthoughts");
+            let app = self.activity.as_ref().ok_or("No active Android window")?;
+            // AndroidApp owns the VM and activity global ref for the duration of android_main.
+            let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+            vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+                let folder = env.new_string(dir.path().to_string_lossy())?;
+                let name = env.new_string(title)?;
+                env.call_method(
+                    &activity,
+                    jni_str!("pickDocument"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Int(op),
+                        JValue::Object(&folder),
+                        JValue::Object(&name),
+                    ],
+                )?;
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+            Ok(dir)
+        };
+        match start() {
+            Ok(dir) => self.saf.request = Some((op, dir)),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+    pub(super) fn poll_document(&mut self, ctx: &egui::Context) -> bool {
+        let Some((_, dir)) = &self.saf.request else {
+            return false;
+        };
+        let Ok(result) = std::fs::read_to_string(dir.path().join("result")) else {
+            ctx.request_repaint_after(Duration::from_millis(150));
+            egui::Modal::new(egui::Id::unique("saf")).show(ctx, |ui| {
+                ui.spinner();
+            });
+            return true;
+        };
+        let (op, dir) = self.saf.request.take().unwrap();
+        if let Some(name) = result.strip_prefix("ok:") {
+            let file = dir.path().join("input").join(name);
+            match op {
+                1 => {
+                    self.execute(Action::Open(file), ctx);
+                    if self.notice.is_none() || self.work.unsaved {
+                        self.saf.opened = Some(dir);
+                    }
+                }
+                2 => {
+                    self.work.dirty = false;
+                    self.work.unsaved = false;
+                    if let Some(action) = self.pending.take() {
+                        self.execute(action, ctx);
+                    }
+                }
+                5 => match media::import_svg(&file) {
+                    Ok(_) => self.files = media::vectors(),
+                    Err(e) => self.notice = Some(e),
+                },
+                _ => {
+                    if let Err(e) = self.attach(&file, op == 4) {
+                        self.notice = Some(e);
+                    }
+                }
+            }
+        } else if result != "cancel" {
+            self.notice = Some(result);
+        }
+        false
+    }
+}

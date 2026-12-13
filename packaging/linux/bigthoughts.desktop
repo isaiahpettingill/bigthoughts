@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=BigThoughts
+Exec=bigthoughts
+Icon=bigthoughts
+Categories=Office;
+Terminal=false

@@ -1,0 +1,12 @@
+/target/
+/false/
+/dist/
+/.idea/
+/.vscode/
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key

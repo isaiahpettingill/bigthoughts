@@ -1,0 +1,66 @@
+mod app;
+mod canvas;
+mod document;
+#[cfg(not(target_os = "android"))]
+mod export;
+#[cfg(not(target_os = "android"))]
+mod git;
+mod import;
+mod itmz;
+mod media;
+mod picker;
+mod project;
+mod records;
+mod workspace;
+
+pub fn run_desktop() -> eframe::Result {
+    eframe::run_native(
+        "BigThoughts",
+        options(),
+        Box::new(|cc| Ok(Box::new(app::BigThoughts::new(cc)))),
+    )
+}
+fn options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/bigthoughts.png"))
+                    .expect("embedded application icon"),
+            )
+            .with_inner_size([1440., 900.])
+            .with_min_inner_size([360., 500.]),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    }
+}
+#[cfg(target_os = "android")]
+static DATA: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+fn android_data() -> std::path::PathBuf {
+    DATA.get().expect("Android app storage").clone()
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(activity: android_activity::AndroidApp) {
+    let Some(path) = activity.internal_data_path() else {
+        return;
+    };
+    if std::fs::create_dir_all(&path).is_err() {
+        return;
+    }
+    let _ = DATA.set(path);
+    let opts = eframe::NativeOptions {
+        android_app: Some(activity.clone()),
+        ..options()
+    };
+    let _ = eframe::run_native(
+        "BigThoughts",
+        opts,
+        Box::new(move |cc| {
+            let mut editor = app::BigThoughts::new(cc);
+            editor.activity = Some(activity);
+            Ok(Box::new(editor))
+        }),
+    );
+}

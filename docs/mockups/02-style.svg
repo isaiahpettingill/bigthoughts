@@ -1,0 +1,237 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
+<rect x="0" y="0" width="1440" height="900" rx="0" fill="#f4f2e9" stroke="none" stroke-width="1"/>
+<rect x="0" y="0" width="1440" height="111" rx="0" fill="#f6f5ef" stroke="none" stroke-width="1"/>
+<g transform="translate(18 12) scale(0.7083333333333334)" fill="none" stroke="#315e52" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></g>
+<text x="42" y="26" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="14" font-weight="700" fill="#242d29" letter-spacing="0">BigThoughts</text>
+<text x="720" y="26" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="500" fill="#59645d" letter-spacing="0">estuary.md</text>
+<g transform="translate(1335 13) scale(0.625)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></g>
+<g transform="translate(1371 13) scale(0.625)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></g>
+<g transform="translate(1407 13) scale(0.625)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>
+<path d="M0 40L1440 40" stroke="#d8dbd1" stroke-width="1"/>
+<text x="18" y="58" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">File</text>
+<text x="60" y="58" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">Edit</text>
+<text x="105" y="58" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">Topic</text>
+<text x="160" y="58" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">Format</text>
+<text x="225" y="58" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">View</text>
+<text x="276" y="58" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">Help</text>
+<path d="M0 68L1440 68" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(20 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></g>
+<g transform="translate(60 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></g>
+<g transform="translate(90 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></g>
+<g transform="translate(140 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></g>
+<g transform="translate(174 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11 12H3"/><path d="M16 6H3"/><path d="M16 18H3"/><path d="M18 9v6"/><path d="M21 12h-6"/></g>
+<g transform="translate(208 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></g>
+<g transform="translate(242 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></g>
+<g transform="translate(276 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></g>
+<rect x="322" y="75" width="30" height="29" rx="5" fill="#e8ede4" stroke="none" stroke-width="1"/>
+<g transform="translate(328 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m14.622 17.897-10.68-2.913"/><path d="M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z"/><path d="M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15"/></g>
+<g transform="translate(362 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/></g>
+<g transform="translate(396 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></g>
+<g transform="translate(452 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></g>
+<g transform="translate(486 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></g>
+<path d="M49 80L49 99" stroke="#d8dbd1" stroke-width="1"/>
+<path d="M126 80L126 99" stroke="#d8dbd1" stroke-width="1"/>
+<path d="M314 80L314 99" stroke="#d8dbd1" stroke-width="1"/>
+<path d="M438 80L438 99" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(1300 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></g>
+<g transform="translate(1335 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></g>
+<g transform="translate(1370 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></g>
+<rect x="1399" y="75" width="30" height="29" rx="5" fill="#e8ede4" stroke="none" stroke-width="1"/>
+<g transform="translate(1405 80) scale(0.7916666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></g>
+<path d="M0 111L1440 111" stroke="#d8dbd1" stroke-width="1"/>
+<rect x="0" y="861" width="1440" height="39" rx="0" fill="#f6f5ef" stroke="none" stroke-width="1"/>
+<path d="M0 861L1440 861" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(16 873) scale(0.625)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></g>
+<text x="42" y="885" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="600" fill="#242d29" letter-spacing="0">84%</text>
+<g transform="translate(88 873) scale(0.625)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></g>
+<path d="M116 872L116 889" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(129 872) scale(0.7083333333333334)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></g>
+<text x="159" y="885" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="400" fill="#59645d" letter-spacing="0">Fit</text>
+<path d="M198 872L198 889" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(211 872) scale(0.7083333333333334)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></g>
+<text x="237" y="885" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="400" fill="#59645d" letter-spacing="0">Focus</text>
+<text x="720" y="885" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="400" fill="#6c766e" letter-spacing="0">23 topics  /  1 relationship</text>
+<circle cx="1349" cy="880" r="3" fill="#315e52" stroke="none" stroke-width="1"/>
+<text x="1360" y="885" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="400" fill="#59645d" letter-spacing="0">Saved</text>
+<g transform="translate(1411 872) scale(0.6666666666666666)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></g>
+<defs><pattern id="paper-grid" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx=".8" cy=".8" r=".66" fill="#c9c8bc" opacity=".62"/></pattern><clipPath id="canvas-clip"><rect x="0" y="112" width="1110" height="748"/></clipPath></defs>
+<rect x="0" y="112" width="1110" height="748" rx="0" fill="url(#paper-grid)" stroke="none" stroke-width="1"/>
+<g clip-path="url(#canvas-clip)">
+<g transform="translate(38.39999999999998 225) scale(0.84)">
+<path d="M865 330 C933 356 919 418 969 468" fill="none" stroke="#7f909e" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M961 467 L970 469 L968 461" fill="none" stroke="#7f909e" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="911" y="397" width="61" height="21" rx="3" fill="#f4f2e9" stroke="none" stroke-width="1"/>
+<text x="941" y="412" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="11" font-weight="500" fill="#59645d" letter-spacing="0">feeds</text>
+<path d="M515 304 C438 304 415 108 347 110 L347 114 C415 116 438 312 515 312Z" fill="#a36e47" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M347 112L272 112" stroke="#a36e47" stroke-width="1.55"/>
+<path d="M281 112 C250 112 274 65.0 253 65.0" fill="none" stroke="#a36e47" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 65.0L253 65.0" stroke="#a36e47" stroke-width="1.1"/>
+<text x="245" y="57.0" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Salt marsh</text>
+<path d="M281 112 C250 112 274 112.0 253 112.0" fill="none" stroke="#a36e47" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 112.0L253 112.0" stroke="#a36e47" stroke-width="1.1"/>
+<text x="245" y="104.0" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Mudflat margin</text>
+<path d="M281 112 C250 112 274 159.0 253 159.0" fill="none" stroke="#a36e47" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 159.0L253 159.0" stroke="#a36e47" stroke-width="1.1"/>
+<text x="245" y="151.0" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Reed beds</text>
+<rect x="282" y="91" width="130" height="42" rx="8" fill="#efe0d1" stroke="none" stroke-width="1"/>
+<g transform="translate(295 103) scale(0.75)" fill="none" stroke="#664324" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></g>
+<text x="320" y="117" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="650" fill="#664324" letter-spacing="0">Habitat</text>
+<circle cx="275" cy="112" r="5.4" fill="#f4f2e9" stroke="#a36e47" stroke-width="1.2"/>
+<path d="M272.7 112L277.3 112" stroke="#a36e47" stroke-width="1.1"/>
+<path d="M515 304 C438 304 415 306 347 308 L347 312 C415 314 438 312 515 312Z" fill="#726c91" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M347 310L272 310" stroke="#726c91" stroke-width="1.55"/>
+<path d="M281 310 C250 310 274 286.5 253 286.5" fill="none" stroke="#726c91" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 286.5L253 286.5" stroke="#726c91" stroke-width="1.1"/>
+<text x="245" y="278.5" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Water consent</text>
+<path d="M281 310 C250 310 274 333.5 253 333.5" fill="none" stroke="#726c91" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 333.5L253 333.5" stroke="#726c91" stroke-width="1.1"/>
+<text x="245" y="325.5" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Site access</text>
+<rect x="282" y="289" width="130" height="42" rx="8" fill="#e8e4ee" stroke="none" stroke-width="1"/>
+<g transform="translate(295 301) scale(0.75)" fill="none" stroke="#524a73" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14"/><path d="M19.27 13.73A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.66-.26-1.3-.73-1.77Z"/><path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-3-3c-1.66 0-3 1-3 3s1 2 1 3.5V13"/></g>
+<text x="320" y="315" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="650" fill="#524a73" letter-spacing="0">Permits</text>
+<circle cx="275" cy="310" r="5.4" fill="#f4f2e9" stroke="#726c91" stroke-width="1.2"/>
+<path d="M272.7 310L277.3 310" stroke="#726c91" stroke-width="1.1"/>
+<path d="M515 304 C438 304 415 506 347 508 L347 512 C415 514 438 312 515 312Z" fill="#637e68" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M347 510L272 510" stroke="#637e68" stroke-width="1.55"/>
+<path d="M281 510 C250 510 274 463.0 253 463.0" fill="none" stroke="#637e68" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 463.0L253 463.0" stroke="#637e68" stroke-width="1.1"/>
+<text x="245" y="455.0" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Phase 1</text>
+<path d="M281 510 C250 510 274 510.0 253 510.0" fill="none" stroke="#637e68" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 510.0L253 510.0" stroke="#637e68" stroke-width="1.1"/>
+<text x="245" y="502.0" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Low-tide window</text>
+<path d="M281 510 C250 510 274 557.0 253 557.0" fill="none" stroke="#637e68" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M113 557.0L253 557.0" stroke="#637e68" stroke-width="1.1"/>
+<text x="245" y="549.0" text-anchor="end" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Materials</text>
+<rect x="282" y="489" width="130" height="42" rx="8" fill="#e1e9dc" stroke="none" stroke-width="1"/>
+<g transform="translate(295 501) scale(0.75)" fill="none" stroke="#3d604b" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/></g>
+<text x="320" y="515" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="650" fill="#3d604b" letter-spacing="0">Delivery</text>
+<circle cx="275" cy="510" r="5.4" fill="#f4f2e9" stroke="#637e68" stroke-width="1.2"/>
+<path d="M272.7 510L277.3 510" stroke="#637e68" stroke-width="1.1"/>
+<path d="M701 304 C778 304 806 108 874 110 L874 114 C806 116 778 312 701 312Z" fill="#4e817c" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M874 112L949 112" stroke="#4e817c" stroke-width="1.55"/>
+<path d="M940 112 C971 112 950 65.0 971 65.0" fill="none" stroke="#4e817c" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 65.0L1120 65.0" stroke="#4e817c" stroke-width="1.1"/>
+<text x="979" y="57.0" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Transects</text>
+<path d="M940 112 C971 112 950 112.0 971 112.0" fill="none" stroke="#4e817c" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 112.0L1120 112.0" stroke="#4e817c" stroke-width="1.1"/>
+<text x="979" y="104.0" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Sediment cores</text>
+<path d="M940 112 C971 112 950 159.0 971 159.0" fill="none" stroke="#4e817c" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 159.0L1120 159.0" stroke="#4e817c" stroke-width="1.1"/>
+<text x="979" y="151.0" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Photo stations</text>
+<rect x="809" y="91" width="130" height="42" rx="8" fill="#dcebe4" stroke="none" stroke-width="1"/>
+<g transform="translate(822 103) scale(0.75)" fill="none" stroke="#305f55" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"/><path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"/><path d="M16 17h4"/><path d="M4 13h4"/></g>
+<text x="847" y="117" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="650" fill="#305f55" letter-spacing="0">Fieldwork</text>
+<circle cx="946" cy="112" r="5.4" fill="#f4f2e9" stroke="#4e817c" stroke-width="1.2"/>
+<path d="M943.7 112L948.3 112" stroke="#4e817c" stroke-width="1.1"/>
+<path d="M701 304 C778 304 806 306 874 308 L874 312 C806 314 778 312 701 312Z" fill="#547c9e" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M874 310L949 310" stroke="#547c9e" stroke-width="1.55"/>
+<path d="M940 310 C971 310 950 263.0 971 263.0" fill="none" stroke="#547c9e" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 263.0L1120 263.0" stroke="#547c9e" stroke-width="1.1"/>
+<text x="979" y="255.0" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Weekly surveys</text>
+<g transform="translate(1096 239.0) scale(0.625)" fill="none" stroke="#547c9e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></g>
+<path d="M940 310 C971 310 950 310.0 971 310.0" fill="none" stroke="#547c9e" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 310.0L1120 310.0" stroke="#547c9e" stroke-width="1.1"/>
+<text x="979" y="302.0" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Water level</text>
+<path d="M940 310 C971 310 950 357.0 971 357.0" fill="none" stroke="#547c9e" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 357.0L1120 357.0" stroke="#547c9e" stroke-width="1.1"/>
+<text x="979" y="349.0" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Species log</text>
+<rect x="809" y="289" width="130" height="42" rx="8" fill="#deebf2" stroke="none" stroke-width="1"/>
+<g transform="translate(822 301) scale(0.75)" fill="none" stroke="#365a7a" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></g>
+<text x="847" y="315" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="650" fill="#365a7a" letter-spacing="0">Monitoring</text>
+<circle cx="946" cy="310" r="5.4" fill="#f4f2e9" stroke="#547c9e" stroke-width="1.2"/>
+<path d="M943.7 310L948.3 310" stroke="#547c9e" stroke-width="1.1"/>
+<rect x="804" y="284" width="140" height="52" rx="10" fill="none" stroke="#386a8c" stroke-width="1.6"/>
+<rect x="941" y="333" width="6" height="6" rx="1" fill="#fffdf7" stroke="#386a8c" stroke-width="1.2"/>
+<path d="M701 304 C778 304 806 506 874 508 L874 512 C806 514 778 312 701 312Z" fill="#a67663" stroke="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M874 510L949 510" stroke="#a67663" stroke-width="1.55"/>
+<path d="M940 510 C971 510 950 486.5 971 486.5" fill="none" stroke="#a67663" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 486.5L1120 486.5" stroke="#a67663" stroke-width="1.1"/>
+<text x="979" y="478.5" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Baseline</text>
+<path d="M940 510 C971 510 950 533.5 971 533.5" fill="none" stroke="#a67663" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M971 533.5L1120 533.5" stroke="#a67663" stroke-width="1.1"/>
+<text x="979" y="525.5" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="500" fill="#242d29" letter-spacing="0">Review notes</text>
+<g transform="translate(1077 509.5) scale(0.625)" fill="none" stroke="#a67663" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13.234 20.252 21 12.3"/><path d="m16 6-8.414 8.586a2 2 0 0 0 0 2.828 2 2 0 0 0 2.828 0l8.414-8.586a4 4 0 0 0 0-5.656 4 4 0 0 0-5.656 0l-8.415 8.585a6 6 0 1 0 8.486 8.486"/></g>
+<g transform="translate(1096 509.5) scale(0.625)" fill="none" stroke="#a67663" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"/><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/></g>
+<rect x="809" y="489" width="130" height="42" rx="8" fill="#f1e3db" stroke="none" stroke-width="1"/>
+<g transform="translate(822 501) scale(0.75)" fill="none" stroke="#754e3c" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></g>
+<text x="847" y="515" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="650" fill="#754e3c" letter-spacing="0">Reporting</text>
+<circle cx="946" cy="510" r="5.4" fill="#f4f2e9" stroke="#a67663" stroke-width="1.2"/>
+<path d="M943.7 510L948.3 510" stroke="#a67663" stroke-width="1.1"/>
+<rect x="514" y="240" width="188" height="136" rx="17" fill="#e7eee3" stroke="#9eb6a5" stroke-width="1.2"/>
+<g transform="translate(550 253) scale(.98)" fill="none"><path fill="#ACCCCB" fill-opacity=".48" d="M10 30h100v5c-12 0-18 5-26 5H35c-8 0-15-5-25-5z"/>
+  <path fill="#CFA266" fill-opacity=".38" d="M10 33c10 1 22 11 36 11h29c15 0 24-9 35-11v8c-12 3-19 6-33 6H43c-13 0-23-4-33-6z"/>
+  <path stroke="#42746D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 33h7l9-8 11 9c4 4 9 5 16 5h17c6 0 12-1 16-5l10-9 11 8h7M44 29h13m7 0h13M47 34h24M20 25V14m0 6-5-3m5 2 5-4M25 22v-6m74 13V15m0 7-5-4m5 1 5-3"/>
+  <circle cx="61" cy="16" r="4" fill="#CC9858"/></g>
+<text x="608" y="329" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="24" font-weight="700" fill="#242d29" letter-spacing="0">Estuary</text>
+<text x="608" y="354" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="24" font-weight="700" fill="#242d29" letter-spacing="0">restoration</text>
+</g></g>
+<rect x="1110" y="112" width="330" height="749" rx="0" fill="#fbfaf6" stroke="none" stroke-width="1"/>
+<path d="M1110 111L1110 861" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(1128 127) scale(0.75)" fill="none" stroke="#315e52" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m14.622 17.897-10.68-2.913"/><path d="M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z"/><path d="M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15"/></g>
+<text x="1155" y="142" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="15" font-weight="700" fill="#242d29" letter-spacing="0">Style</text>
+<g transform="translate(1401 128) scale(0.625)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>
+<path d="M1110 158L1440 158" stroke="#d8dbd1" stroke-width="1"/>
+<rect x="1130" y="173" width="290" height="31" rx="5" fill="#f1f1ea" stroke="none" stroke-width="1"/>
+<rect x="1132" y="175" width="91" height="27" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1177" y="193" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="650" fill="#242d29" letter-spacing="0">Map</text>
+<text x="1273" y="193" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="500" fill="#59645d" letter-spacing="0">Levels</text>
+<text x="1370" y="193" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="500" fill="#59645d" letter-spacing="0">Rules</text>
+<text x="1132" y="232" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="11" font-weight="700" fill="#6c766e" letter-spacing="1.2">ARRANGEMENT</text>
+<text x="1132" y="263" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Layout</text>
+<rect x="1252" y="244" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<g transform="translate(1263 251) scale(0.625)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></g>
+<text x="1286" y="263" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">Horizontal</text>
+<g transform="translate(1394 252) scale(0.5833333333333334)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<text x="1132" y="300" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Auto align</text>
+<rect x="1252" y="281" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1263" y="300" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">Full</text>
+<g transform="translate(1394 289) scale(0.5833333333333334)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<text x="1132" y="337" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Density</text>
+<rect x="1252" y="318" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1263" y="337" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">Standard</text>
+<g transform="translate(1394 326) scale(0.5833333333333334)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<rect x="1132" y="365" width="15" height="15" rx="3" fill="#315e52" stroke="#315e52" stroke-width="1"/>
+<g transform="translate(1134 367) scale(0.4583333333333333)" fill="none" stroke="#fffdf7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></g>
+<text x="1154" y="377" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="400" fill="#59645d" letter-spacing="0">Balanced</text>
+<rect x="1272" y="365" width="15" height="15" rx="3" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1294" y="377" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="400" fill="#59645d" letter-spacing="0">Align levels</text>
+<path d="M1132 399L1417 399" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1132" y="424" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="11" font-weight="700" fill="#6c766e" letter-spacing="1.2">CONNECTORS</text>
+<text x="1132" y="455" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">First level</text>
+<rect x="1252" y="436" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1263" y="455" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">Tapered curve</text>
+<g transform="translate(1394 444) scale(0.5833333333333334)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<text x="1132" y="492" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Deeper levels</text>
+<rect x="1252" y="473" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1263" y="492" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">S-bend</text>
+<g transform="translate(1394 481) scale(0.5833333333333334)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<text x="1132" y="529" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Width</text>
+<rect x="1252" y="510" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1263" y="529" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">1.5 px</text>
+<path d="M1132 558L1417 558" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1132" y="584" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="11" font-weight="700" fill="#6c766e" letter-spacing="1.2">PALETTE</text>
+<text x="1132" y="617" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Color mode</text>
+<rect x="1252" y="598" width="164" height="29" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1263" y="617" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="500" fill="#242d29" letter-spacing="0">Branch</text>
+<g transform="translate(1394 606) scale(0.5833333333333334)" fill="none" stroke="#6c766e" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<text x="1132" y="656" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Branch colors</text>
+<rect x="1254" y="641" width="21" height="21" rx="4" fill="#a36e47" stroke="none" stroke-width="1"/>
+<rect x="1280" y="641" width="21" height="21" rx="4" fill="#726c91" stroke="none" stroke-width="1"/>
+<rect x="1306" y="641" width="21" height="21" rx="4" fill="#637e68" stroke="none" stroke-width="1"/>
+<rect x="1332" y="641" width="21" height="21" rx="4" fill="#4e817c" stroke="none" stroke-width="1"/>
+<rect x="1358" y="641" width="21" height="21" rx="4" fill="#547c9e" stroke="none" stroke-width="1"/>
+<rect x="1384" y="641" width="21" height="21" rx="4" fill="#a67663" stroke="none" stroke-width="1"/>
+<text x="1132" y="696" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#59645d" letter-spacing="0">Canvas</text>
+<rect x="1254" y="679" width="162" height="27" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<rect x="1261" y="685" width="15" height="15" rx="3" fill="#f4f2e9" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1284" y="697" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12.5" font-weight="400" fill="#242d29" letter-spacing="0">#F4F2E9</text>
+<g transform="translate(1395 686) scale(0.5833333333333334)" fill="none" stroke="#59645d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+<path d="M1132 724L1417 724" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1132" y="749" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="11" font-weight="700" fill="#6c766e" letter-spacing="1.2">SELECTION</text>
+<g transform="translate(1133 762) scale(0.6666666666666666)" fill="none" stroke="#315e52" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></g>
+<text x="1157" y="775" text-anchor="start" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="13" font-weight="600" fill="#242d29" letter-spacing="0">Monitoring</text>
+<rect x="1132" y="809" width="118" height="30" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1191" y="828" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="600" fill="#59645d" letter-spacing="0">Save preset…</text>
+<rect x="1261" y="809" width="155" height="30" rx="4" fill="#fffdf7" stroke="#d8dbd1" stroke-width="1"/>
+<text x="1338" y="828" text-anchor="middle" font-family="Adwaita Sans, Liberation Sans, sans-serif" font-size="12" font-weight="500" fill="#59645d" letter-spacing="0">Reset map overrides</text>
+</svg>

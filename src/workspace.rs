@@ -1,0 +1,355 @@
+use crate::{
+    document::{self, Document, Result},
+    itmz, media, project, records,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+const LIMIT: u64 = 16 * 1024 * 1024;
+pub struct Workspace {
+    pub doc: Document,
+    pub path: PathBuf,
+    pub manifest: Option<Value>,
+    pub dirty: bool,
+    pub unsaved: bool,
+    pub notice: Option<String>,
+    _scratch: Option<TempDir>,
+    archive: Option<PathBuf>,
+    source_hash: Option<[u8; 32]>,
+}
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn native(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("bigthoughts"))
+}
+fn fingerprint(path: &Path) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut hash = Sha256::new();
+    let mut file = fs::File::open(path).map_err(err)?;
+    let mut buf = [0; 32768];
+    loop {
+        let n = file.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().into())
+}
+fn metadata(previous: Option<Value>) -> Value {
+    let mut v = previous
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({"format":"bigthoughts","version":1,"metadata":{}}));
+    if v.get("projectId").is_none() {
+        v["projectId"] = json!(format!(
+            "{:016x}{:016x}",
+            getrandom::u64().unwrap_or_default(),
+            getrandom::u64().unwrap_or_default()
+        ));
+    }
+    // Legacy archives duplicated the filename and root title in the manifest.
+    if let Some(m) = v.as_object_mut() {
+        m.shift_remove("document");
+        m.shift_remove("title");
+    }
+    v["lastEditor"] = json!(env!("CARGO_PKG_VERSION"));
+    v
+}
+impl Workspace {
+    pub fn fresh(doc: Document) -> Result<Self> {
+        let dir = project::scratch().map_err(err)?;
+        Ok(Self {
+            doc,
+            path: dir.path().join(project::RECORDS),
+            archive: None,
+            manifest: Some(metadata(None)),
+            dirty: false,
+            unsaved: true,
+            notice: None,
+            _scratch: Some(dir),
+            source_hash: None,
+        })
+    }
+    pub fn open(path: &Path) -> Result<Self> {
+        let ext = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "itmz" {
+            let imported = itmz::read(path)?;
+            let mut w = Self::fresh(imported.doc)?;
+            for (rel, b) in imported.media {
+                let p = w.path.parent().unwrap().join(rel);
+                fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
+                media::write_asset(&p, &b)?;
+            }
+            w.notice = Some(imported.warnings.join("\n"));
+            w.dirty = true;
+            return Ok(w);
+        }
+        let (file, manifest, scratch) =
+            if path.is_dir() || path.file_name().is_some_and(|n| n == project::MANIFEST) {
+                let root = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().unwrap()
+                };
+                let v = project::manifest(root)?;
+                let file = root.join(project::doc_name(&v)?);
+                if file.is_symlink() {
+                    return Err("Project document may not be a symlink".into());
+                }
+                (file, Some(v), None)
+            } else if matches!(ext.as_str(), "zip" | "bigthoughts") {
+                let (dir, file, v) = project::unpack(path)?;
+                (file, Some(v), Some(dir))
+            } else {
+                (path.to_path_buf(), None, None)
+            };
+        let data = media::read_file(
+            &file,
+            if ext == "xmind" {
+                media::MAX_FILE
+            } else {
+                LIMIT
+            },
+        )?;
+        let text = std::str::from_utf8(&data)
+            .ok()
+            .map(|s| s.trim_start_matches('\u{feff}'))
+            .unwrap_or("");
+        if (ext == "jsonl" || file.ends_with(project::RECORDS))
+            && let Some(header) = text
+                .lines()
+                .find(|s| !s.trim().is_empty())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .filter(|v| v.get("bigthoughts").is_some())
+        {
+            let doc = records::parse(text)?;
+            let project_meta = Some(metadata(header.get("project").cloned()));
+            let packaged = native(path) && scratch.is_some();
+            let git = path.ends_with(project::RECORDS)
+                && path.parent().is_some_and(|p| p.join(".git").is_dir());
+            if !packaged && !git {
+                let mut w = Self::fresh(doc)?;
+                project::copy_assets(&file, &w.path)?;
+                rewrite_media(&mut w.doc, &file, &w.path);
+                w.manifest = project_meta;
+                w.dirty = true;
+                return Ok(w);
+            }
+            return Ok(Self {
+                doc,
+                path: file,
+                manifest: project_meta,
+                dirty: false,
+                unsaved: false,
+                notice: None,
+                _scratch: scratch,
+                archive: packaged.then(|| path.to_owned()),
+                source_hash: Some(fingerprint(path)?),
+            });
+        }
+        if manifest.is_some() || text.starts_with("<!-- bigthoughts:") {
+            let doc = Document::parse(text)?;
+            let mut w = Self::fresh(doc)?;
+            project::copy_assets(&file, &w.path)?;
+            rewrite_media(&mut w.doc, &file, &w.path);
+            w.manifest = Some(metadata(manifest));
+            w.dirty = true;
+            drop(scratch);
+            return Ok(w);
+        }
+        let name = file
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Imported map");
+        let mut w = Self::fresh(crate::import::decode(&ext, name, &data)?)?;
+        w.dirty = true;
+        Ok(w)
+    }
+    pub fn destination(&self) -> &Path {
+        self.archive.as_deref().unwrap_or(&self.path)
+    }
+    pub fn label(&self) -> String {
+        if self.unsaved {
+            return "Untitled".into();
+        }
+        self.destination()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into()
+    }
+    pub fn save(&mut self) -> Result<()> {
+        if self.unsaved {
+            return Err("Choose a BigThoughts destination first".into());
+        }
+        if let Some(old) = &self.source_hash
+            && fingerprint(self.destination()).as_ref() != Ok(old)
+        {
+            return Err(
+                "The file changed outside BigThoughts. Save As to keep both copies.".into(),
+            );
+        }
+        let text = records::encode_project(&self.doc, self.manifest.as_ref())?;
+        if text.len() as u64 > LIMIT {
+            return Err("Document exceeds 16 MiB".into());
+        }
+        document::save(&self.path, &text).map_err(err)?;
+        if let Some(out) = &self.archive {
+            project::pack(
+                &self.path,
+                &json!({"format":"bigthoughts","version":2,"document":project::RECORDS}),
+                out,
+            )?;
+        }
+        self.source_hash = Some(fingerprint(self.destination())?);
+        self.dirty = false;
+        Ok(())
+    }
+    #[cfg(any(not(target_os = "android"), test))]
+    pub fn save_as(&mut self, dest: &Path) -> Result<()> {
+        if !self.unsaved && dest == self.destination() {
+            return self.save();
+        }
+        *self = self.copy_as(dest)?;
+        Ok(())
+    }
+    pub fn copy_as(&self, dest: &Path) -> Result<Self> {
+        if !native(dest) {
+            return Err("Choose a .bigthoughts filename".into());
+        }
+        let mut next = Self::fresh(self.doc.clone())?;
+        project::copy_assets(&self.path, &next.path)?;
+        next.manifest = self.manifest.clone();
+        next.unsaved = false;
+        next.archive = Some(dest.to_owned());
+        next.save()?;
+        Ok(next)
+    }
+    #[cfg(not(target_os = "android"))]
+    pub fn create_git_map(&mut self, dir: &Path) -> Result<()> {
+        let dest = dir.join(project::RECORDS);
+        project::copy_assets(&self.path, &dest)?;
+        let mut next = Self {
+            doc: self.doc.clone(),
+            path: dest,
+            manifest: self.manifest.clone(),
+            dirty: true,
+            unsaved: false,
+            notice: None,
+            _scratch: None,
+            archive: None,
+            source_hash: None,
+        };
+        next.save()?;
+        *self = next;
+        Ok(())
+    }
+}
+fn rewrite_media(doc: &mut Document, src: &Path, dest: &Path) {
+    let old = format!("{}/", document::media_name(src));
+    let new = format!("{}/", document::media_name(dest));
+    if old == new {
+        return;
+    }
+    fn change(v: &mut Value, old: &str, new: &str) {
+        match v {
+            Value::String(s) => {
+                if let Some(suffix) = s.strip_prefix(old) {
+                    *s = format!("{new}{suffix}")
+                }
+            }
+            Value::Array(a) => {
+                for v in a {
+                    change(v, old, new)
+                }
+            }
+            Value::Object(o) => {
+                for v in o.values_mut() {
+                    change(v, old, new)
+                }
+            }
+            _ => {}
+        }
+    }
+    let links = |s: &str| {
+        let mut text = s.to_owned();
+        for prefix in ["](", "]: "] {
+            text = text
+                .replace(
+                    &format!("{prefix}{old}"),
+                    &format!("{prefix}{}", new.replace(' ', "%20")),
+                )
+                .replace(
+                    &format!("{prefix}{}", old.replace(' ', "%20")),
+                    &format!("{prefix}{}", new.replace(' ', "%20")),
+                );
+        }
+        text
+    };
+    for t in &mut doc.topics {
+        for (k, v) in &mut t.fields {
+            if matches!(
+                k.as_str(),
+                "graphic" | "icon" | "link" | "attachments" | "attachment"
+            ) {
+                change(v, &old, &new);
+            }
+        }
+        t.title = links(&t.title);
+    }
+    for n in &mut doc.notes {
+        n.body = links(&n.body);
+    }
+    if let Some(canvas) = doc.style.get_mut("canvas") {
+        change(canvas, &old, &new);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imports_are_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["estuary.md", "estuary.zip", "estuary.jsonl"] {
+            let mut w = Workspace::open(&Path::new("docs/examples").join(name)).unwrap();
+            assert!(w.unsaved);
+            assert!(w.save().is_err());
+            assert!(w.save_as(&dir.path().join(name)).is_err());
+            let dest = dir.path().join(format!("{name}.bigthoughts"));
+            let id = w.manifest.as_ref().unwrap()["projectId"].clone();
+            w.save_as(&dest).unwrap();
+            let mut w = Workspace::open(&dest).unwrap();
+            assert_eq!(w.manifest.as_ref().unwrap()["projectId"], id);
+            assert_eq!(w.doc.topics.len(), 23);
+            assert!(
+                document::resolve_media(&w.path, w.doc.topics[0].string("graphic").unwrap())
+                    .is_ok()
+            );
+            w.doc
+                .style
+                .insert("layout".into(), json!({"alignLevels":true}));
+            w.save().unwrap();
+            let reopened = Workspace::open(&dest).unwrap();
+            assert_eq!(reopened.doc.style["layout"]["alignLevels"], true);
+            assert!(
+                reopened
+                    .path
+                    .with_extension("media")
+                    .join("survey-log.csv")
+                    .is_file()
+            );
+            fs::write(&dest, "external").unwrap();
+            assert!(w.save().is_err());
+        }
+    }
+}
