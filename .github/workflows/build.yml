@@ -71,6 +71,7 @@ jobs:
       - name: Build Windows app
         run: cargo build --locked --release --bin bigthoughts
       - name: Sign app and build and sign installer
+        timeout-minutes: 5
         env:
           WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
           WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
@@ -84,12 +85,12 @@ jobs:
           $pfx = Join-Path $env:RUNNER_TEMP 'bigthoughts-signing.pfx'
           $certPath = (Resolve-Path packaging/signing/windows.cer).Path
           $publicCert = Get-PfxCertificate -FilePath $certPath
-          $rootPath = "Cert:\CurrentUser\Root\$($publicCert.Thumbprint)"
+          $rootPath = "Cert:\LocalMachine\Root\$($publicCert.Thumbprint)"
           $password = $env:WINDOWS_SIGNING_PASSWORD
           try {
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
             Remove-Item Env:WINDOWS_SIGNING_PFX, Env:WINDOWS_SIGNING_PASSWORD
-            Import-Certificate -FilePath $certPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+            Import-Certificate -FilePath $certPath -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
             function Sign-Package($path) {
               & $signTool.FullName sign /fd SHA256 /f $pfx /p $password $path
               & $signTool.FullName verify /pa $path
