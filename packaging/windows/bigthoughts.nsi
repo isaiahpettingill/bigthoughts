@@ -8,6 +8,8 @@ RequestExecutionLevel user
 !include "x64.nsh"
 !include "MUI2.nsh"
 !define MUI_ABORTWARNING
+!define MUI_ICON "..\..\assets\bigthoughts.ico"
+!define MUI_UNICON "..\..\assets\bigthoughts.ico"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -24,7 +26,7 @@ FunctionEnd
 
 Section "BigThoughts"
     SetOutPath "$INSTDIR"
-    File "..\..\target\release\bigthoughts.exe"
+    File /oname=bigthoughts.exe "..\..\dist\BigThoughts-x64.exe"
     File "..\..\LICENSE"
     File "..\..\assets\LUCIDE-LICENSE.txt"
     File "..\..\assets\STIX-OFL.txt"

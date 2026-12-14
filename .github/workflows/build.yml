@@ -81,10 +81,11 @@ jobs:
           compression-level: 0
 
   windows:
-    name: Windows x64 NSIS installer
+    name: Windows x64 exe and NSIS installer
     needs: version
     env:
       BIGTHOUGHTS_VERSION: ${{ needs.version.outputs.version }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,7 +98,7 @@ jobs:
           rustup default $env:RUST_VERSION
           choco install nsis --yes --no-progress
       - name: Build Windows app
-        run: cargo build --locked --release --bin bigthoughts
+        run: cargo build --locked --release --bin bigthoughts --target x86_64-pc-windows-msvc
       - name: Sign app and build and sign installer
         timeout-minutes: 5
         env:
@@ -127,8 +128,9 @@ jobs:
                 throw "Unexpected signing certificate for $path"
               }
             }
-            Sign-Package 'target/release/bigthoughts.exe'
             New-Item -ItemType Directory -Force dist | Out-Null
+            Copy-Item 'target/x86_64-pc-windows-msvc/release/bigthoughts.exe' 'dist/BigThoughts-x64.exe'
+            Sign-Package 'dist/BigThoughts-x64.exe'
             & $makensis /V3 packaging/windows/bigthoughts.nsi
             Sign-Package 'dist/BigThoughts-x64-Setup.exe'
           } finally {
@@ -137,7 +139,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: BigThoughts-Windows-x64
-          path: dist/BigThoughts-x64-Setup.exe
+          path: |
+            dist/BigThoughts-x64.exe
+            dist/BigThoughts-x64-Setup.exe
           if-no-files-found: error
           compression-level: 0
 
@@ -235,4 +239,4 @@ jobs:
           fi
           gh release create "$TAG" --target "$GITHUB_SHA" --title "BigThoughts $TAG" --generate-notes "${flags[@]}" \
             dist/BigThoughts-x86_64.AppImage dist/BigThoughts-x86_64.AppImage.asc \
-            dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk
+            dist/BigThoughts-x64.exe dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk

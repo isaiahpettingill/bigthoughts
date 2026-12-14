@@ -8,11 +8,11 @@ use crate::{
 };
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 const MAP: &str = crate::project::RECORDS;
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let o = Command::new("git")
+    let o = crate::background_command("git")
         .current_dir(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")

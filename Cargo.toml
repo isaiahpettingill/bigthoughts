@@ -29,6 +29,9 @@ egui_commonmark = { version="0.27", default-features=false, features=["pulldown_
 latex-rust = "=2.1.1"
 semver = "1"
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.17"
 open = "5"

@@ -18,6 +18,20 @@ const VERSION: &str = match option_env!("BIGTHOUGHTS_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+#[cfg(not(target_os = "android"))]
+fn background_command(program: &str) -> std::process::Command {
+    let command = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 pub fn run_desktop() -> eframe::Result {
     eframe::run_native(
         "BigThoughts",

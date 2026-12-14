@@ -182,7 +182,7 @@ fn install(r: Release, target: PathBuf) -> Result<()> {
             $id=[BitConverter]::ToString($sha.ComputeHash($s.SignerCertificate.RawData)).Replace('-','')
             if ($s.Status -ne 'Valid' -or $id -ne $env:BT_SIGNER) {exit 1}
         "#;
-        let status = Command::new("powershell.exe")
+        let status = crate::background_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", verify])
             .env("BT_INSTALLER", &path)
             .env("BT_SIGNER", pinned)
