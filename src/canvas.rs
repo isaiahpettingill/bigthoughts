@@ -12,6 +12,9 @@ use vello::{
     peniko::Fill,
 };
 
+mod geometry;
+pub use geometry::{boundary, connector, content, outline, shape};
+
 pub const PALETTE: [&str; 6] = [
     "#A36E47", "#726C91", "#637E68", "#4E817C", "#547C9E", "#A67663",
 ];
@@ -108,6 +111,25 @@ pub fn image_rect(t: &Topic, body: &mut Rect, z: f32) -> Rect {
     };
     Rect::from_center_size(center, s)
 }
+fn document_heading(body: &str) -> Option<String> {
+    use pulldown_cmark::{Event, Parser};
+    let line = body.lines().find(|s| !s.trim().is_empty())?;
+    let mut text = String::new();
+    for e in Parser::new(line) {
+        if let Event::Text(s) | Event::Code(s) = e {
+            text.push_str(&s);
+        }
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut chars = text.trim().chars();
+    let mut title: String = chars.by_ref().take(48).collect();
+    if chars.next().is_some() {
+        title.push('…');
+    }
+    Some(title)
+}
 fn size(doc: &Document, t: &Topic, title: &str) -> Vec2 {
     let image = image_size(t);
     let root = t.depth == 0;
@@ -168,6 +190,7 @@ pub struct Node {
     pub side: f32,
     pub color: Color32,
     pub children: bool,
+    pub preview: Option<String>,
 }
 impl Node {
     pub fn fold_center(&self) -> Pos2 {
@@ -205,6 +228,11 @@ impl Layout {
         let mut children: Vec<Vec<usize>> = vec![];
         let mut span = vec![];
         let palette = doc.style.get("palette").and_then(|v| v.as_array());
+        let notes: HashMap<_, _> = doc
+            .notes
+            .iter()
+            .map(|note| (note.id.as_str(), note.body.as_str()))
+            .collect();
         for i in root..end {
             let t = &doc.topics[i];
             let d = t.depth - doc.topics[root].depth;
@@ -247,10 +275,15 @@ impl Layout {
                 }
             };
             let color = style(doc, t, "stroke").map(|v| color(v, c)).unwrap_or(c);
+            let preview = if t.title.trim().is_empty() {
+                notes.get(t.id()).and_then(|body| document_heading(body))
+            } else {
+                None
+            };
             let title = draft
                 .filter(|(index, _)| *index == i)
-                .map_or(t.title.as_str(), |(_, s)| s);
-            let size = size(doc, t, title);
+                .map_or(preview.as_deref().unwrap_or(&t.title), |(_, s)| s);
+            let size = geometry::outer(size(doc, t, title), shape(doc, t, parent.is_none()));
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -260,6 +293,7 @@ impl Layout {
                 side,
                 color,
                 children: has,
+                preview,
             });
             if let Some(parent) = parent {
                 children[parent].push(idx);
@@ -350,6 +384,12 @@ impl Layout {
             .get("layout")
             .is_some_and(|v| v["alignLevels"] == true);
         let mut columns = vec![[nodes[0].rect.width(); 2]];
+        let mut gaps = vec![[0_f32; 2]];
+        let note_width = |t: &Topic| {
+            t.string("connectorNote")
+                .filter(|s| !s.is_empty())
+                .map_or(0., |s| s.chars().take(32).count() as f32 * 7. + 34.)
+        };
         let mut grid = vec![align; nodes.len()];
         if align {
             for i in 1..nodes.len() {
@@ -365,7 +405,10 @@ impl Layout {
                     let depth = t.depth - doc.topics[root].depth;
                     if depth == columns.len() {
                         columns.push([0.; 2]);
+                        gaps.push([0.; 2]);
                     }
+                    let gap = &mut gaps[depth][usize::from(nodes[i].side > 0.)];
+                    *gap = gap.max(note_width(t));
                     let width = &mut columns[depth][usize::from(nodes[i].side > 0.)];
                     *width = width.max(nodes[i].rect.width());
                 }
@@ -390,7 +433,12 @@ impl Layout {
                     if n.side != side {
                         continue;
                     }
-                    let gap = if i == 0 { 112. } else { 50. };
+                    let label_space = if grid[j] {
+                        gaps[doc.topics[n.i].depth - doc.topics[root].depth][usize::from(side > 0.)]
+                    } else {
+                        note_width(&doc.topics[n.i])
+                    };
+                    let gap = label_space.max(if i == 0 { 112. } else { 50. });
                     let widths = if grid[j] {
                         let d = doc.topics[n.i].depth - doc.topics[root].depth;
                         let s = usize::from(side > 0.);
@@ -508,12 +556,6 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             }
         }
     }
-    let width = doc
-        .style
-        .get("connectors")
-        .and_then(|v| v["width"].as_f64())
-        .unwrap_or(1.5)
-        .clamp(0.5, 8.);
     for n in &layout.nodes {
         let Some(parent) = n.parent else { continue };
         if doc.topics[n.i].string("kind") == Some("floating") {
@@ -523,37 +565,22 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         if !view.rect(r, p.union(n.rect)).expand(8.).intersects(r) {
             continue;
         }
-        let a = pos2(p.center().x + n.side * p.width() / 2., p.center().y);
-        let b = pos2(
-            n.rect.center().x - n.side * n.rect.width() / 2.,
-            if parent == 0 {
-                n.rect.center().y
+        let Some(edge) = connector(doc, layout, n) else {
+            continue;
+        };
+        if edge.filled {
+            let paint = if edge.tail {
+                node_fill(doc, n, dark)
             } else {
-                n.rect.bottom()
-            },
-        );
-        let mid = (a.x + b.x) / 2.;
-        let mut path = BezPath::new();
-        if parent == 0 {
-            let w = width as f32 * 2.1;
-            path.move_to(pt(a - vec2(0., w)));
-            path.curve_to(
-                pt(pos2(mid, a.y - w)),
-                pt(pos2(mid, b.y - 1.5)),
-                pt(b - vec2(0., 1.5)),
-            );
-            path.line_to(pt(b + vec2(0., 1.5)));
-            path.curve_to(
-                pt(pos2(mid, b.y + 1.5)),
-                pt(pos2(mid, a.y + w)),
-                pt(a + vec2(0., w)),
-            );
-            path.close_path();
-            scene.fill(Fill::NonZero, tr, vc(n.color), None, &path);
+                n.color
+            };
+            scene.fill(Fill::NonZero, tr, vc(paint), None, &edge.path);
         } else {
-            path.move_to(pt(a));
-            path.curve_to(pt(pos2(mid, a.y)), pt(pos2(mid, b.y)), pt(b));
-            scene.stroke(&Stroke::new(width), tr, vc(n.color), None, &path);
+            let mut stroke = Stroke::new(edge.width);
+            if edge.dashed {
+                stroke = stroke.with_dashes(0., [5., 4.]);
+            }
+            scene.stroke(&stroke, tr, vc(n.color), None, &edge.path);
         }
     }
     let lookup: HashMap<_, _> = layout
@@ -604,45 +631,16 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             continue;
         }
         let root = n.parent.is_none();
-        let shape = style(doc, t, "shape").and_then(|v| v.as_str());
-        if shape == Some("none") {
+        let k = shape(doc, t, root);
+        if k == "none" {
             continue;
         }
-        if (t.depth > 1 && shape.is_none() && !root && t.string("graphic").is_none())
-            || shape == Some("underline")
-        {
-            scene.stroke(
-                &Stroke::new(1.2),
-                tr,
-                vc(n.color),
-                None,
-                &Line::new(pt(rc.left_bottom()), pt(rc.right_bottom())),
-            );
+        let (body, filled) = outline(k, rc, root);
+        if !filled {
+            scene.stroke(&Stroke::new(1.2), tr, vc(n.color), None, &body);
             continue;
         }
-        let radius = match shape {
-            Some("rectangle") => 0.,
-            Some("pill") => rc.height() as f64 / 2.,
-            _ if root => 16.,
-            _ => 8.,
-        };
-        let body = RoundedRect::new(
-            rc.left() as f64,
-            rc.top() as f64,
-            rc.right() as f64,
-            rc.bottom() as f64,
-            radius,
-        );
-        let default_fill = if dark {
-            mix(n.color, Color32::from_rgb(22, 29, 28), 0.25)
-        } else if root {
-            Color32::from_rgb(229, 238, 226)
-        } else {
-            mix(n.color, Color32::from_rgb(255, 254, 250), 0.21)
-        };
-        let fill = style(doc, t, "fill")
-            .map(|v| color(v, default_fill))
-            .unwrap_or(default_fill);
+        let fill = node_fill(doc, n, dark);
         scene.fill(Fill::NonZero, tr, vc(fill), None, &body);
         if root {
             scene.stroke(
@@ -655,6 +653,16 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         }
     }
     scene
+}
+pub fn node_fill(doc: &Document, n: &Node, dark: bool) -> Color32 {
+    let default = if dark {
+        mix(n.color, Color32::from_rgb(22, 29, 28), 0.25)
+    } else if n.parent.is_none() {
+        Color32::from_rgb(229, 238, 226)
+    } else {
+        mix(n.color, Color32::from_rgb(255, 254, 250), 0.21)
+    };
+    style(doc, &doc.topics[n.i], "fill").map_or(default, |v| color(v, default))
 }
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 * t + y as f32 * (1. - t)) as u8;
@@ -745,6 +753,44 @@ impl Drop for GpuCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn callout_tail_and_document_survive_round_trip() {
+        use serde_json::json;
+        let mut d = Document::new();
+        d.insert(1, 1, "");
+        d.insert(2, 2, "Fresh water");
+        d.topics[1].fields.insert(
+            "style".into(),
+            json!({"shape":"diamond","connector":"elbow"}),
+        );
+        d.topics[1]
+            .fields
+            .insert("connectorNote".into(), json!("contains"));
+        d.topics[2].fields.insert("kind".into(), json!("callout"));
+        d.topics[2]
+            .fields
+            .insert("style".into(), json!({"shape":"pill","fill":"#F6E6AA"}));
+        d.notes.push(crate::document::Note {
+            id: d.topics[1].id().to_string(),
+            title: String::new(),
+            body: "# **Fish**\n\n$$x^2$$".into(),
+        });
+        let mut d = crate::records::parse(&crate::records::encode(&d).unwrap()).unwrap();
+        assert_eq!(d.topics[1].string("connectorNote"), Some("contains"));
+        for pos in [[180, -120], [-180, 120], [0, 160], [220, 0]] {
+            d.topics[2].fields.insert("pos".into(), json!(pos));
+            let l = Layout::build(&d, 0);
+            assert_eq!(l.nodes[1].preview.as_deref(), Some("Fish"));
+            let main = connector(&d, &l, &l.nodes[1]).unwrap();
+            assert!(!main.filled && !main.dashed);
+            let edge = connector(&d, &l, &l.nodes[2]).unwrap();
+            assert!(edge.tail && edge.filled && !edge.dashed);
+            assert_eq!(edge.path.elements().len(), 4);
+            assert_eq!(hex(node_fill(&d, &l.nodes[2], false)), "#F6E6AA");
+            assert!(!l.nodes[1].rect.contains(edge.label));
+            assert!(!l.nodes[2].rect.contains(edge.label));
+        }
+    }
     #[test]
     fn multiline_draft_reserves_blank_and_trailing_lines() {
         let mut d = Document::new();

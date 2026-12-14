@@ -121,22 +121,37 @@ fn svg(w: &Workspace) -> Result<String> {
     let mut ids = HashMap::new();
     for n in &l.nodes {
         ids.insert(d.topics[n.i].id(), n.rect);
-        if let Some(i) = n.parent {
-            let a = l.nodes[i].rect.center();
-            let b = n.rect.center();
-            let mid = (a.x + b.x) * 0.5;
+        if let Some(edge) = canvas::connector(d, &l, n) {
+            let color = canvas::hex(if edge.tail {
+                canvas::node_fill(d, n, false)
+            } else {
+                n.color
+            });
+            let (stroke, fill) = if edge.filled {
+                ("none", color.as_str())
+            } else {
+                (color.as_str(), "none")
+            };
+            let dash = if edge.dashed { "5 4" } else { "none" };
             let _ = write!(
                 s,
-                r#"<path d="M{} {} C{mid} {} {mid} {} {} {}" stroke="{}" stroke-width="{}" fill="none"/>"#,
-                a.x,
-                a.y,
-                a.y,
-                b.y,
-                b.x,
-                b.y,
-                canvas::hex(n.color),
-                if i == 0 { 3. } else { 1.5 }
+                r#"<path d="{}" stroke="{stroke}" stroke-width="{}" fill="{fill}" stroke-dasharray="{dash}"/>"#,
+                edge.path.to_svg(),
+                edge.width
             );
+            if let Some(label) = d.topics[n.i]
+                .string("connectorNote")
+                .filter(|s| !s.is_empty())
+            {
+                let _ = write!(
+                    s,
+                    r##"<text x="{}" y="{}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#263b33" stroke="{}" stroke-width="4" paint-order="stroke">{}</text>"##,
+                    edge.label.x,
+                    edge.label.y + 4.,
+                    canvas::hex(canvas::background(d, false)),
+                    esc(label)
+                );
+            }
         }
     }
     for r in &d.links {
@@ -162,34 +177,26 @@ fn svg(w: &Workspace) -> Result<String> {
     for n in &l.nodes {
         let t = &d.topics[n.i];
         let r = n.rect;
-        let mut body = r.shrink(7.);
+        let k = canvas::shape(d, t, n.parent.is_none());
+        let mut body = canvas::content(r, k, 1.);
         let stroke = canvas::hex(n.color);
-        let fill = canvas::style(d, t, "fill")
-            .and_then(|v| v.as_str())
-            .and_then(canvas::parse_color)
-            .unwrap_or_else(|| {
-                if t.depth < 2 {
-                    canvas::mix(n.color, canvas::background(d, false), 0.16)
-                } else {
-                    canvas::background(d, false)
-                }
-            });
-        let _ = write!(
-            s,
-            r#"<rect x="{}" y="{}" width="{}" height="{}" rx="9" fill="{}"/>"#,
-            r.left(),
-            r.top(),
-            r.width(),
-            r.height(),
-            canvas::hex(fill)
-        );
-        if t.depth > 1 {
+        let fill = canvas::node_fill(d, n, false);
+        if k != "none" {
+            let (path, filled) = canvas::outline(k, r, n.parent.is_none());
+            let fill = if filled {
+                canvas::hex(fill)
+            } else {
+                "none".into()
+            };
+            let stroke = if filled && n.parent.is_some() {
+                "none"
+            } else {
+                &stroke
+            };
             let _ = write!(
                 s,
-                r#"<path d="M{} {} h{}" stroke="{stroke}"/>"#,
-                r.left(),
-                r.bottom(),
-                r.width()
+                r#"<path d="{}" stroke="{stroke}" fill="{fill}"/>"#,
+                path.to_svg()
             );
         }
         if let Some(file) = t.string("graphic") {
@@ -234,7 +241,13 @@ fn svg(w: &Workspace) -> Result<String> {
                 Some(false) => "[ ] ",
                 None => "",
             },
-            t.title
+            n.preview.as_deref().unwrap_or(&t.title)
+        );
+        let text_color = canvas::hex(
+            canvas::style(d, t, "textColor")
+                .and_then(|v| v.as_str())
+                .and_then(canvas::parse_color)
+                .unwrap_or(eframe::egui::Color32::from_rgb(38, 59, 51)),
         );
         let capacity = (body.width() / (font * 0.56)).max(1.) as usize;
         let lines = label.split('\n').map(|s| s.chars().collect::<Vec<_>>());
@@ -250,7 +263,7 @@ fn svg(w: &Workspace) -> Result<String> {
             for chunk in line.chunks(capacity) {
                 let _ = write!(
                     s,
-                    r##"<text x="{x}" y="{baseline}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="#263b33">{}</text>"##,
+                    r##"<text x="{x}" y="{baseline}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="{text_color}">{}</text>"##,
                     esc(&chunk.iter().collect::<String>())
                 );
                 baseline += font * 1.2;

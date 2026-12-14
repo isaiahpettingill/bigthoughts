@@ -25,7 +25,7 @@ The [desktop toolbar](docs/screens/manual-layout.png) and Layout menu offer **Le
 
 ## Editing
 
-**Ctrl+Enter** opens the [topic document editor](docs/screens/document.png). The heading is the topic title and the body is its existing Markdown note. Click a block to edit its source; leaving the block renders it. The editor supports headings, emphasis, strikethrough, code, quotes, task lists, tables, links, and inline `$…$` and display `$$…$$` TeX. Source edits the whole note. Done or Escape applies the edits as one map change. Ctrl+S applies and saves. Math is typeset locally with STIX Two Math, without a browser or JavaScript.
+**Ctrl+Enter** opens the [topic document editor](docs/screens/document.png). The heading is the topic title and the body is its existing Markdown note. A blank topic shows the first nonempty line of its document, and the document icon opens the full text. Click a line to edit it; Enter renders the completed line. Lists, fenced code, tables and display math stay together. The editor supports headings, emphasis, strikethrough, code, quotes, task lists, tables, links, and inline `$…$` and display `$$…$$` TeX. Source edits the whole note. Done or Escape applies the edits as one map change. Ctrl+S saves without closing the editor. Math is typeset locally with STIX Two Math, without a browser or JavaScript.
 
 | Action | Keys |
 | --- | --- |
@@ -38,10 +38,12 @@ The [desktop toolbar](docs/screens/manual-layout.png) and Layout menu offer **Le
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Commands, find, export, inspector | Ctrl+K/F/E/I |
 | Fit, actual size, zoom | Ctrl+0, Ctrl+1, Ctrl++/− |
-| Focus, outline, note, notes pane | Ctrl+., Ctrl+Shift+O, Ctrl+T, Ctrl+Shift+T |
+| Focus, outline, callout, notes pane | Ctrl+., Ctrl+Shift+O, Ctrl+T, Ctrl+Shift+T |
 | Present by topic or branch | F5, Shift+F5; arrows or Space to step, F for full screen, Esc to end |
 | Quick capture in the active map | Alt+Shift+Space |
 | Shortcut reference and remapping | F1, Ctrl+/, or ? |
+
+Right-click a topic or use Style → Topic to change its shape or incoming connector and add a connector note. Click a connector note to edit it. Style → Levels sets depth defaults. **Ctrl+T** adds a [draggable callout](docs/screens/callout.png) with a triangular tail pointing to its owner. Callouts are separate from Markdown documents.
 
 In Outline, double-click or type to edit, Enter creates a sibling, Tab/Shift+Tab indent/outdent, and Backspace removes an empty leaf. Double-click empty canvas for a floating idea, or Shift+double-click for a sticky note. View → Tasks and tags edits due dates, resources, progress, priority and tags. Find includes notes and task metadata.
 

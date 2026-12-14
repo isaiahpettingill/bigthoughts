@@ -21,17 +21,39 @@ fn blocks(source: &str) -> Vec<String> {
         if depth == 0 && r.start > 0 && source[..r.start].ends_with('\n') {
             starts.push(r.start);
         }
+        if depth == 1 && matches!(ev, Event::SoftBreak | Event::HardBreak) && r.end < source.len() {
+            starts.push(r.end);
+        }
         match ev {
             Event::Start(_) => depth += 1,
             Event::End(_) => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
+    starts.dedup();
     starts.push(source.len());
     starts
         .windows(2)
         .map(|w| source[w[0]..w[1]].to_string())
         .collect()
+}
+fn end_of_text(s: &str) -> usize {
+    s.trim_end_matches(['\n', '\r']).chars().count()
+}
+fn can_split(s: &str) -> bool {
+    let s = s.trim_start();
+    if s.starts_with("```") || s.starts_with("~~~") {
+        return s.lines().count() > 1 && s.trim_end().ends_with(&s[..3]);
+    }
+    if s.matches("$$").count() % 2 == 1 {
+        return false;
+    }
+    s.ends_with("\n\n")
+        || !(s.starts_with(['|', '>'])
+            || s.starts_with("- ")
+            || s.starts_with("* ")
+            || s.trim_start_matches(|c: char| c.is_ascii_digit())
+                .starts_with(". "))
 }
 fn formula(tex: &str, inline: bool) -> Option<(String, Vec2)> {
     if tex.len() > 2048 || tex.matches('\\').count() > 128 || tex.matches('{').count() > 128 {
@@ -42,7 +64,22 @@ fn formula(tex: &str, inline: bool) -> Option<(String, Vec2)> {
         font_size_pt: latex_rust::Dim::from_i64(if inline { 13 } else { 17 }),
         color: latex_rust::Color::rgb(255, 255, 255),
     };
-    let svg = latex_rust::latex_to_svg(tex, &MathFont::stix_two_math().ok()?, &options).ok()?;
+    // A common calculus shorthand, not a built-in TeX command. Expand only
+    // the standalone token when rendering, never commands such as \delta.
+    let mut expanded = String::new();
+    let mut rest = tex;
+    while let Some((prefix, tail)) = rest.split_once(r"\d") {
+        expanded.push_str(prefix);
+        expanded.push_str(if tail.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            r"\d"
+        } else {
+            r"\mathrm{d}"
+        });
+        rest = tail;
+    }
+    expanded.push_str(rest);
+    let svg =
+        latex_rust::latex_to_svg(&expanded, &MathFont::stix_two_math().ok()?, &options).ok()?;
     let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).ok()?;
     let size = vec2(tree.size().width(), tree.size().height());
     Some((svg, size))
@@ -141,6 +178,9 @@ pub(super) struct Writer {
     title: String,
     parts: Vec<String>,
     active: Option<usize>,
+    // Only the pre-existing separator belongs outside the active TextEdit.
+    // Newlines typed inside lists, display math and fences stay editable.
+    separator: usize,
     last_edit: Option<usize>,
     focus: bool,
     cache: CommonMarkCache,
@@ -153,9 +193,94 @@ impl Writer {
         self.parts.concat()
     }
     fn activate(&mut self, i: usize) {
+        if self.active != Some(i) {
+            self.separator =
+                self.parts[i].len() - self.parts[i].trim_end_matches(['\n', '\r']).len();
+        }
         self.active = Some(i);
         self.last_edit = Some(i);
         self.focus = true;
+    }
+    fn caret(&mut self, ctx: &egui::Context, i: usize, at: usize) {
+        let id = self.field(i);
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(at),
+            )));
+        state.store(ctx, id);
+        self.activate(i);
+        ctx.memory_mut(|m| m.request_focus(id));
+        ctx.request_repaint();
+    }
+    fn navigate(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.active else { return };
+        if self.source || !ctx.memory(|m| m.has_focus(self.field(i))) {
+            return;
+        }
+        let Some(range) = egui::text_edit::TextEditState::load(ctx, self.field(i))
+            .and_then(|s| s.cursor.char_range())
+        else {
+            return;
+        };
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::A)) {
+            let body = self.body();
+            let end = body.chars().count();
+            self.parts = vec![body];
+            self.session += 1;
+            self.caret(ctx, 0, end);
+            self.separator = 0;
+            let id = self.field(0);
+            let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(end),
+                )));
+            state.store(ctx, id);
+            return;
+        }
+        if !range.is_empty() {
+            return;
+        }
+        let at = range.primary.index.0;
+        let s = &self.parts[i];
+        let end = end_of_text(s);
+        let key = |key| {
+            ctx.input_mut(|input| {
+                input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, key)
+            })
+        };
+        if i > 0 && at == 0 && key(Key::Backspace) {
+            let text = self.parts.remove(i);
+            let prev = &mut self.parts[i - 1];
+            if prev.ends_with('\n') {
+                prev.pop();
+                if prev.ends_with('\r') {
+                    prev.pop();
+                }
+            }
+            let at = prev.chars().count();
+            prev.push_str(&text);
+            self.session += 1;
+            self.caret(ctx, i - 1, at);
+        } else if i > 0
+            && ((at == 0 && key(Key::ArrowLeft))
+                || (at <= s.lines().next().unwrap_or_default().chars().count()
+                    && key(Key::ArrowUp)))
+        {
+            self.caret(ctx, i - 1, end_of_text(&self.parts[i - 1]));
+        } else if i + 1 < self.parts.len()
+            && ((at >= end && key(Key::ArrowRight))
+                || (at
+                    >= end
+                        .saturating_sub(s.lines().next_back().unwrap_or_default().chars().count())
+                    && key(Key::ArrowDown)))
+        {
+            self.caret(ctx, i + 1, 0);
+        }
     }
     fn field(&self, i: usize) -> egui::Id {
         egui::Id::unique(("writer", self.session, i))
@@ -228,23 +353,29 @@ impl Writer {
                         .is_some_and(|p| response.rect.contains(p))
             })
         {
-            let end = self.parts[i].trim_end_matches(['\n', '\r']).chars().count();
-            let mut state =
-                egui::text_edit::TextEditState::load(ui.ctx(), self.field(i)).unwrap_or_default();
-            state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(
-                    egui::text::CCursor::new(end),
-                )));
-            state.store(ui.ctx(), self.field(i));
-            self.activate(i);
-            ui.ctx().request_repaint();
+            let source = &self.parts[i];
+            let end = end_of_text(source);
+            let at = ui
+                .input(|input| input.pointer.interact_pos())
+                .map_or(end, |pos| {
+                    let mut offset = pos - response.rect.min;
+                    let layout = styled(ui, source, ui.available_width());
+                    let prefix = source.chars().take_while(|c| *c == '#').count();
+                    if prefix > 0 && source[prefix..].starts_with(' ') {
+                        offset.x += layout
+                            .pos_from_cursor(egui::text::CCursor::new(prefix + 1))
+                            .left();
+                    }
+                    layout.cursor_from_pos(offset).index.0.min(end)
+                });
+            self.caret(ui.ctx(), i, at);
         }
         link
     }
     fn show(&mut self, ctx: &egui::Context, icons: &mut Icons) -> (bool, bool, Option<String>) {
         let mut done = ctx.input(|i| i.key_pressed(Key::Escape));
-        let mut save = false;
+        let save = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
+        self.navigate(ctx);
         let mut link = None;
         let width = (ctx.content_rect().width() - 48.).clamp(180., 800.);
         let height = (ctx.content_rect().height() - 145.).clamp(80., 780.);
@@ -276,6 +407,7 @@ impl Writer {
                         blocks(&body)
                     };
                     self.active = self.source.then_some(0);
+                    self.separator = 0;
                     self.last_edit = None;
                     self.focus = self.source;
                     self.session += 1;
@@ -299,8 +431,16 @@ impl Writer {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    let title_id = egui::Id::unique(("writer title", &self.id));
+                    if ctx.memory(|m| m.has_focus(title_id))
+                        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+                    {
+                        self.caret(ctx, 0, 0);
+                    }
                     ui.add(
                         egui::TextEdit::multiline(&mut self.title)
+                            .id(title_id)
+                            .hint_text("Title")
                             .font(egui::TextStyle::Heading)
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
@@ -312,6 +452,15 @@ impl Writer {
                         if self.active == Some(i) {
                             let id = self.field(i);
                             let mut layout = styled;
+                            let suffix = if self.source {
+                                String::new()
+                            } else {
+                                let len = self.parts[i].len();
+                                let hidden = self
+                                    .separator
+                                    .min(len - self.parts[i].trim_end_matches(['\n', '\r']).len());
+                                self.parts[i].split_off(len - hidden)
+                            };
                             let mut editor = egui::TextEdit::multiline(&mut self.parts[i])
                                 .id(id)
                                 .desired_rows(if self.source { 12 } else { 1 })
@@ -321,6 +470,14 @@ impl Writer {
                                 editor = editor.layouter(&mut layout);
                             }
                             let out = editor.show(ui);
+                            let entered_line = out.response.changed()
+                                && !self.source
+                                && self.parts[i].ends_with('\n')
+                                && out.cursor_range.is_some_and(|r| {
+                                    r.primary.index.0 == self.parts[i].chars().count()
+                                })
+                                && can_split(&self.parts[i]);
+                            self.parts[i].push_str(&suffix);
                             let entering = self.focus;
                             if entering {
                                 out.response.request_focus();
@@ -328,16 +485,8 @@ impl Writer {
                                 self.focus = ctx.cumulative_frame_nr() == self.session;
                                 ctx.request_repaint();
                             }
-                            if out.response.changed()
-                                && !self.source
-                                && self.parts[i].ends_with("\n\n")
-                                && out.cursor_range.is_some_and(|r| {
-                                    r.primary.index.0 == self.parts[i].chars().count()
-                                })
-                                && !self.parts[i].trim().is_empty()
-                                && !self.parts[i].trim_start().starts_with("```")
-                            {
-                                split = Some(i);
+                            if entered_line {
+                                split = Some((i, suffix));
                             }
                             if !self.source && self.parts[i].contains('$') {
                                 for event in Parser::new_ext(&self.parts[i], Options::ENABLE_MATH) {
@@ -362,14 +511,14 @@ impl Writer {
                         }
                         ui.add_space(5.);
                     }
-                    if let Some(i) = split {
+                    if let Some((i, suffix)) = split {
                         self.session += 1;
-                        let mut completed = blocks(&self.parts[i]);
+                        let end = self.parts[i].len() - suffix.len();
+                        let mut completed = blocks(&self.parts[i][..end]);
                         let next = i + completed.len();
-                        completed.push(String::new());
+                        completed.push(suffix);
                         self.parts.splice(i..=i, completed);
-                        self.activate(next);
-                        ctx.request_repaint();
+                        self.caret(ctx, next, 0);
                     }
                     let blank = ui.allocate_response(
                         vec2(ui.available_width(), ui.available_height().max(64.)),
@@ -377,21 +526,19 @@ impl Writer {
                     );
                     if blank.clicked() {
                         let last = self.parts.len() - 1;
-                        self.activate(last);
+                        self.caret(ctx, last, end_of_text(&self.parts[last]));
                     }
                 });
         });
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S)) {
-            save = true;
-            done = true;
-        }
         (done, save, link)
     }
 }
 impl BigThoughts {
     pub(super) fn open_writer(&mut self, ctx: &egui::Context) {
         self.commit();
-        self.note_open = false;
+        if self.dock == Some(Dock::Notes) {
+            self.dock = None;
+        }
         let t = &self.work.doc.topics[self.selected];
         let body = self
             .work
@@ -406,6 +553,7 @@ impl BigThoughts {
             title: t.title.clone(),
             parts: blocks(body),
             active: body.is_empty().then_some(0),
+            separator: 0,
             last_edit: None,
             focus: body.is_empty(),
             source: false,
@@ -416,7 +564,11 @@ impl BigThoughts {
         ctx.request_repaint();
     }
     pub(super) fn finish_writer(&mut self) {
-        let Some(w) = self.writer.take() else { return };
+        if let Some(w) = self.writer.take() {
+            self.apply_writer(&w);
+        }
+    }
+    fn apply_writer(&mut self, w: &Writer) {
         let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == w.id) else {
             return;
         };
@@ -434,11 +586,11 @@ impl BigThoughts {
             doc.notes.retain(|n| n.id != w.id);
         } else if let Some(n) = doc.notes.iter_mut().find(|n| n.id == w.id) {
             n.body = body;
-            n.title = w.title;
+            n.title = w.title.clone();
         } else {
             doc.notes.push(Note {
-                id: w.id,
-                title: w.title,
+                id: w.id.clone(),
+                title: w.title.clone(),
                 body,
             });
         }
@@ -451,6 +603,10 @@ impl BigThoughts {
                 ctx.request_repaint();
             }
             if save {
+                if let Some(w) = self.writer.take() {
+                    self.apply_writer(&w);
+                    self.writer = Some(w);
+                }
                 self.save(false);
             }
             if let Some(url) = link {
@@ -470,7 +626,23 @@ mod tests {
         assert!(parts.iter().any(|s| s.contains("[ ] a\n- [x] b")));
     }
     #[test]
+    fn live_lines_preserve_tables_lists_code_math_and_unicode() {
+        let source = "魚\nnext\n\n```rs\nfoo\n\nbar\n```\n\n$$\na+b\n$$\n\n|A|B|\n|-|-|\n|x|y|\n";
+        let parts = blocks(source);
+        assert_eq!(parts.concat(), source);
+        assert_eq!(parts[0], "魚\n");
+        assert_eq!(end_of_text(&parts[0]), 1);
+        for s in ["foo\n\nbar", "$$\na+b\n$$", "|A|B|\n|-|-|\n|x|y|"] {
+            assert!(parts.iter().any(|p| p.contains(s)));
+        }
+        assert!(!can_split("$$\n"));
+        assert!(!can_split("```rs\n\n"));
+        assert!(can_split("```rs\nfoo\n```\n"));
+        assert!(can_split("# Fish\n"));
+    }
+    #[test]
     fn native_tex() {
+        assert!(formula(r"\frac{1}{2} \int_a^b r^2 \d\theta", false).is_some());
         let (s, size) = formula(r"\frac{\alpha}{\sqrt{x^2+1}}", true).unwrap();
         assert!(size.x > 3. && size.y > 10.);
         media::svg_check(s.as_bytes()).unwrap();

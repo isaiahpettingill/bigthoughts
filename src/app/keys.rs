@@ -46,7 +46,7 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Delete branch", Key::Delete, 0),
     ("Fold / unfold", Key::Space, 0),
     ("Link topics", Key::L, 1),
-    ("Topic note", Key::T, 1),
+    ("Callout", Key::T, 1),
     ("Notes pane", Key::T, 3),
     ("Outline", Key::O, 3),
     ("Fit map", Key::Num0, 1),
@@ -121,8 +121,13 @@ impl Keys {
                 if old_redo && matches!(*name, "Redo" | "Redo alternate") {
                     continue;
                 }
-                if let Some(key) = data[*name][0].as_str().and_then(Key::from_name)
-                    && let Some(flags @ 0..=7) = data[*name][1].as_u64()
+                let binding = if *name == "Callout" && data.get(*name).is_none() {
+                    &data["Topic note"]
+                } else {
+                    &data[*name]
+                };
+                if let Some(key) = binding[0].as_str().and_then(Key::from_name)
+                    && let Some(flags @ 0..=7) = binding[1].as_u64()
                 {
                     k.bindings[i] = Chord {
                         key,

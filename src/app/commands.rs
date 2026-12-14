@@ -21,7 +21,6 @@ pub(super) struct Show {
 impl BigThoughts {
     pub(super) fn popup(&mut self, kind: Panel) {
         self.commit();
-        self.note_open = false;
         self.overlay = Some(Overlay {
             kind,
             query: String::new(),
@@ -195,7 +194,6 @@ impl BigThoughts {
     pub(super) fn present(&mut self, branch: bool) {
         self.commit();
         self.link_from = None;
-        self.note_open = false;
         let mut steps = vec![1];
         let doc = &self.work.doc;
         let mut i = 1;

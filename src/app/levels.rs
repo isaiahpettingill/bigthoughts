@@ -1,12 +1,75 @@
 use super::*;
 use serde_json::Map;
-const SHAPES: [(&str, &str); 5] = [
+pub(super) const SHAPES: &[(&str, &str)] = &[
+    ("square", "Square"),
+    ("oval", "Oval"),
+    ("circle", "Circle"),
+    ("diamond", "Diamond"),
+    ("triangle", "Triangle"),
+    ("parallelogram", "Parallelogram"),
+    ("bracket", "Square brackets"),
+    ("curvedBracket", "Curved brackets"),
     ("rounded", "Rounded"),
     ("rectangle", "Rectangle"),
     ("pill", "Pill"),
     ("underline", "Underline"),
     ("none", "None"),
 ];
+pub(super) const CONNECTORS: &[(&str, &str)] = &[
+    ("straight", "Straight"),
+    ("elbow", "Right angle"),
+    ("s-bend", "S bend"),
+    ("curved", "Curved"),
+    ("kinked", "Kinked"),
+    ("tapered-curve", "Taper"),
+    ("reverseTaper", "Reverse taper"),
+    ("dashed", "Dashed"),
+    ("triangle", "Callout tail"),
+];
+pub(super) fn choose(
+    ui: &mut Ui,
+    label: &str,
+    items: &[(&str, &str)],
+    current: &str,
+) -> Option<String> {
+    let mut value = current;
+    egui::ComboBox::from_label(label)
+        .selected_text(
+            items
+                .iter()
+                .find(|(k, _)| *k == current)
+                .map_or("Auto", |(_, s)| *s),
+        )
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut value, "", "Auto");
+            for &(k, s) in items {
+                ui.selectable_value(&mut value, k, s);
+            }
+        });
+    (current != value).then(|| value.to_string())
+}
+pub(super) fn picker(
+    ui: &mut Ui,
+    row: &mut Map<String, Value>,
+    key: &str,
+    label: &str,
+    items: &[(&str, &str)],
+) -> bool {
+    let Some(v) = choose(
+        ui,
+        label,
+        items,
+        row.get(key).and_then(Value::as_str).unwrap_or_default(),
+    ) else {
+        return false;
+    };
+    if v.is_empty() {
+        row.remove(key);
+    } else {
+        row.insert(key.into(), json!(v));
+    }
+    true
+}
 const PRESETS: [(&str, [u8; 4], [&str; 4]); 3] = [
     (
         "Branch",
@@ -25,6 +88,73 @@ const PRESETS: [(&str, [u8; 4], [&str; 4]); 3] = [
     ),
 ];
 impl BigThoughts {
+    pub(super) fn geometry_menu(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        key: &str,
+        items: &[(&str, &str)],
+    ) {
+        ui.menu_button(label, |ui| {
+            let mut style = self.work.doc.topics[self.selected]
+                .fields
+                .get("style")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for &(k, name) in std::iter::once(&("", "Auto")).chain(items) {
+                if ui
+                    .selectable_label(
+                        style.get(key).and_then(Value::as_str).unwrap_or_default() == k,
+                        name,
+                    )
+                    .clicked()
+                {
+                    self.commit();
+                    self.snapshot();
+                    if k.is_empty() {
+                        style.remove(key);
+                    } else {
+                        style.insert(key.into(), json!(k));
+                    }
+                    self.work.doc.topics[self.selected]
+                        .fields
+                        .insert("style".into(), Value::Object(style));
+                    ui.close();
+                    break;
+                }
+            }
+        });
+    }
+    pub(super) fn link_notes(&mut self, ui: &mut Ui) {
+        for i in 0..self.work.doc.links.len() {
+            let link = &self.work.doc.links[i];
+            let id = self.work.doc.topics[self.selected].id();
+            let other = if link["from"] == id {
+                &link["to"]
+            } else if link["to"] == id {
+                &link["from"]
+            } else {
+                continue;
+            };
+            let Some(t) = self.work.doc.topics.iter().find(|t| other == t.id()) else {
+                continue;
+            };
+            ui.label(format!("Link · {}", t.title));
+            let mut text = link["label"].as_str().unwrap_or_default().to_owned();
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut text)
+                        .id_salt(("link note", i))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                self.snapshot();
+                self.work.doc.links[i]["label"] = json!(text);
+            }
+        }
+    }
     pub(super) fn levels(&mut self, ui: &mut Ui) {
         let mut levels = self
             .work
@@ -78,17 +208,10 @@ impl BigThoughts {
             row.insert("fontSize".into(), json!(size));
             changed = true;
         }
-        ui.horizontal_wrapped(|ui| {
-            for (k, label) in SHAPES {
-                if ui
-                    .selectable_label(row.get("shape").is_some_and(|s| s == k), label)
-                    .clicked()
-                {
-                    row.insert("shape".into(), json!(k));
-                    changed = true;
-                }
-            }
-        });
+        changed |= picker(ui, &mut row, "shape", "Shape", SHAPES);
+        if self.level != 0 {
+            changed |= picker(ui, &mut row, "connector", "Connector", CONNECTORS);
+        }
         for (key, label) in [
             ("fill", "Fill"),
             ("textColor", "Text"),
