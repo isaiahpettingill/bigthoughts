@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tempfile::TempDir;
 const LIMIT: u64 = 16 * 1024 * 1024;
+#[derive(Clone)]
 pub struct Workspace {
     pub doc: Document,
     pub path: PathBuf,
@@ -16,7 +18,7 @@ pub struct Workspace {
     pub dirty: bool,
     pub unsaved: bool,
     pub notice: Option<String>,
-    _scratch: Option<TempDir>,
+    _scratch: Option<Arc<TempDir>>,
     archive: Option<PathBuf>,
     pub password: Option<age::secrecy::SecretString>,
     source_hash: Option<[u8; 32]>,
@@ -76,7 +78,7 @@ impl Workspace {
             dirty: false,
             unsaved: true,
             notice: None,
-            _scratch: Some(dir),
+            _scratch: Some(Arc::new(dir)),
             source_hash: None,
         })
     }
@@ -181,7 +183,7 @@ impl Workspace {
                 dirty: false,
                 unsaved: false,
                 notice: None,
-                _scratch: scratch,
+                _scratch: scratch.map(Arc::new),
                 archive: packaged.then(|| path.to_owned()),
                 password: None,
                 source_hash: Some(fingerprint(path)?),
@@ -263,6 +265,14 @@ impl Workspace {
         self.source_hash = Some(fingerprint(self.destination())?);
         self.dirty = false;
         Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn accept_autosave(&mut self, saved: &Self, unchanged: bool) {
+        debug_assert_eq!(self.destination(), saved.destination());
+        self.source_hash = saved.source_hash;
+        if unchanged {
+            self.dirty = false;
+        }
     }
     #[cfg(any(not(target_os = "android"), test))]
     pub fn save_as(&mut self, dest: &Path) -> Result<()> {

@@ -240,6 +240,8 @@ fn title_galley(
 #[cfg(target_os = "android")]
 mod android;
 mod arrangement;
+#[cfg(not(target_os = "android"))]
+mod autosave;
 mod branches;
 mod commands;
 use commands::Panel;
@@ -277,6 +279,8 @@ pub struct BigThoughts {
     math: writer::MathCache,
     #[cfg(not(target_os = "android"))]
     updater: update::Updater,
+    #[cfg(not(target_os = "android"))]
+    autosave: autosave::Autosave,
     tools: tools::Tools,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
@@ -381,6 +385,8 @@ impl BigThoughts {
             math: Default::default(),
             #[cfg(not(target_os = "android"))]
             updater: Default::default(),
+            #[cfg(not(target_os = "android"))]
+            autosave: autosave::Autosave::load(),
             tools: Default::default(),
             overlay: None,
             show: None,
@@ -468,6 +474,21 @@ impl BigThoughts {
             s.spacing.item_spacing = vec2(7., 5.);
         });
     }
+    fn mark_dirty(&mut self) {
+        self.work.dirty = true;
+        #[cfg(not(target_os = "android"))]
+        self.autosave.edited();
+    }
+    fn autosave_busy(&self) -> bool {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.autosave.busy()
+        }
+        #[cfg(target_os = "android")]
+        {
+            false
+        }
+    }
     fn snapshot(&mut self) {
         self.extra.clear();
         self.layout_cache = None;
@@ -479,7 +500,7 @@ impl BigThoughts {
         self.undo
             .push((self.work.doc.clone(), self.selected, self.focus));
         self.redo.clear();
-        self.work.dirty = true;
+        self.mark_dirty();
         #[cfg(not(target_os = "android"))]
         self.sync.status.clear();
     }
@@ -505,12 +526,12 @@ impl BigThoughts {
             self.drag = None;
             self.resize = None;
             self.link_from = None;
-            self.work.dirty = true;
+            self.mark_dirty();
             self.theme(ctx);
         }
     }
     fn action(&mut self, a: Action, ctx: &egui::Context) {
-        if self.work.dirty || self.draft.is_some() {
+        if self.work.dirty || self.draft.is_some() || self.autosave_busy() {
             self.pending = Some(a);
             return;
         }
@@ -543,6 +564,8 @@ impl BigThoughts {
             Ok(mut work) => {
                 self.notice = work.notice.take().filter(|s| !s.is_empty());
                 self.work = work;
+                #[cfg(not(target_os = "android"))]
+                self.autosave.rearm();
                 self.clip = None;
                 self.outline_active = false;
                 self.extra.clear();
@@ -674,6 +697,11 @@ impl BigThoughts {
         }
     }
     fn save(&mut self, as_new: bool) {
+        #[cfg(not(target_os = "android"))]
+        if self.autosave.busy() {
+            self.autosave.queued_save = Some(as_new || self.autosave.queued_save == Some(true));
+            return;
+        }
         self.commit();
         self.store_view();
         let res = if cfg!(target_os = "android") || as_new || self.work.unsaved {
@@ -696,6 +724,8 @@ impl BigThoughts {
         if let Err(e) = res {
             self.notice = Some(e);
         } else {
+            #[cfg(not(target_os = "android"))]
+            self.autosave.rearm();
             self.graphics.clear();
         }
     }
@@ -1078,6 +1108,7 @@ impl BigThoughts {
                         ui.menu_button("View", |ui| self.view_menu(ui));
                         #[cfg(not(target_os = "android"))]
                         ui.menu_button("Git", |ui| self.git_menu(ui));
+                        ui.menu_button("Help", |ui| self.help_menu(ui));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(
                                 egui::Label::new(
@@ -1092,7 +1123,7 @@ impl BigThoughts {
                 }
                 ui.horizontal(|ui| {
                     let sz = if compact {
-                        ((ui.available_width() - 72.) / 7.).clamp(30., 43.)
+                        ((ui.available_width() - 72.) / 8.).clamp(30., 43.)
                     } else {
                         33.
                     };
@@ -1107,6 +1138,7 @@ impl BigThoughts {
                             self.topic_menu(ui, self.selected);
                             ui.separator();
                             self.view_menu(ui);
+                            ui.menu_button("Help", |ui| self.help_menu(ui));
                         });
                     } else {
                         if tool(ui, &mut self.icons, "folder-open", "Open", false, sz) {
@@ -1190,10 +1222,8 @@ impl BigThoughts {
                     if !compact && tool(ui, &mut self.icons, "image", "Insert image", false, sz) {
                         self.pick_attach(true);
                     }
-                    if !compact && ui.available_width() > 560. {
-                        ui.separator();
-                        self.layout_controls(ui, true);
-                    }
+                    ui.separator();
+                    self.alignment_menu(ui, sz);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tool(
                             ui,
@@ -1223,6 +1253,28 @@ impl BigThoughts {
                     });
                 });
             });
+    }
+    fn alignment_menu(&mut self, ui: &mut Ui, size: f32) {
+        let button = self
+            .icons
+            .texture(ui.ctx(), "align-start-vertical", ui.visuals().text_color())
+            .map(|tex| egui::Button::image(egui::Image::from_texture((tex.id(), Vec2::splat(18.)))))
+            .unwrap_or_else(|| egui::Button::new("≡"));
+        let response = ui
+            .add_sized([size, size], button.frame_when_inactive(false))
+            .on_hover_text("Alignment");
+        egui::Popup::menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.layout_controls(ui, true));
+    }
+    fn help_menu(&mut self, ui: &mut Ui) {
+        if ui.button("Check for Updates").clicked() {
+            ui.close();
+            #[cfg(not(target_os = "android"))]
+            self.updater.check(ui.ctx(), false);
+            #[cfg(target_os = "android")]
+            self.request_document(6);
+        }
     }
     fn file_menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -1260,6 +1312,8 @@ impl BigThoughts {
             ui.close();
             self.save(true);
         }
+        #[cfg(not(target_os = "android"))]
+        self.autosave_menu(ui);
         ui.separator();
         if (self.work.unsaved || crate::workspace::native(self.work.destination()))
             && ui.button("Set password…").clicked()
@@ -1279,14 +1333,6 @@ impl BigThoughts {
         if ui.button("Export…").clicked() {
             ui.close();
             self.popup(Panel::Export);
-        }
-        ui.separator();
-        if ui.button("Check for updates…").clicked() {
-            ui.close();
-            #[cfg(not(target_os = "android"))]
-            self.updater.check(&ctx, false);
-            #[cfg(target_os = "android")]
-            self.request_document(6);
         }
     }
     fn add_callout(&mut self) {
@@ -1438,7 +1484,7 @@ impl BigThoughts {
             && !self.switch_theme_mode(ui.ctx(), dark)
         {
             self.dark = dark;
-            self.work.dirty = true;
+            self.mark_dirty();
             self.theme(ui.ctx());
         }
     }
@@ -1514,7 +1560,7 @@ impl BigThoughts {
         }
         self.appearance(ui);
         if ui.checkbox(&mut self.reduced, "Reduce motion").changed() {
-            self.work.dirty = true;
+            self.mark_dirty();
         }
     }
     fn bottom(&mut self, ui: &mut Ui, compact: bool) {
@@ -3029,6 +3075,8 @@ impl eframe::App for BigThoughts {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(not(target_os = "android"))]
+        self.poll_autosave(&ctx);
+        #[cfg(not(target_os = "android"))]
         if self.sync_dialog(&ctx) {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -3054,7 +3102,7 @@ impl eframe::App for BigThoughts {
         }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.closing
-            && (self.work.dirty || self.draft.is_some())
+            && (self.work.dirty || self.draft.is_some() || self.autosave_busy())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Action::Quit);
@@ -3123,6 +3171,8 @@ impl eframe::App for BigThoughts {
         {
             self.notice = Some(msg);
         }
+        #[cfg(not(target_os = "android"))]
+        self.maybe_autosave(&ctx);
         if self.pending.is_some() {
             self.overlay = None;
         }
@@ -3142,7 +3192,9 @@ impl eframe::App for BigThoughts {
                     self.notice = None;
                 }
             });
-        } else if let Some(action) = self.pending.clone() {
+        } else if !self.autosave_busy()
+            && let Some(action) = self.pending.clone()
+        {
             egui::Modal::new(egui::Id::unique("unsaved")).show(&ctx, |ui| {
                 ui.heading("Save changes?");
                 ui.label(self.work.label());

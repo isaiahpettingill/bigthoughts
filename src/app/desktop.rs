@@ -11,6 +11,9 @@ pub(super) struct SyncUi {
     preview: Option<Document>,
 }
 impl SyncUi {
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some() || self.review.is_some()
+    }
     fn run(
         &mut self,
         ctx: egui::Context,
@@ -58,7 +61,10 @@ impl BigThoughts {
         }
     }
     pub(super) fn git_menu(&mut self, ui: &mut Ui) {
-        if ui.button("Create Git map…").clicked() {
+        if ui
+            .add_enabled(!self.autosave_busy(), egui::Button::new("Create Git map…"))
+            .clicked()
+        {
             ui.close();
             self.commit();
             if let Some(dir) = self
@@ -71,7 +77,10 @@ impl BigThoughts {
                     .and_then(|_| self.work.create_git_map(&dir))
                     .and_then(|_| git::commit(&dir))
                 {
-                    Ok(()) => self.sync.status = "Committed".into(),
+                    Ok(()) => {
+                        self.autosave.rearm();
+                        self.sync.status = "Committed".into();
+                    }
                     Err(e) => self.notice = Some(e),
                 }
             }
@@ -107,7 +116,10 @@ impl BigThoughts {
                 }
             }
             for (label, sync) in [("Commit", false), ("Commit and sync", true)] {
-                if ui.button(label).clicked() {
+                if ui
+                    .add_enabled(!self.autosave_busy(), egui::Button::new(label))
+                    .clicked()
+                {
                     ui.close();
                     self.commit();
                     self.store_view();
@@ -115,6 +127,7 @@ impl BigThoughts {
                         self.notice = Some(e);
                         return;
                     }
+                    self.autosave.rearm();
                     let dir = self.work.path.parent().unwrap().to_path_buf();
                     self.sync.run(ui.ctx().clone(), move || {
                         git::commit(&dir)?;

@@ -284,7 +284,7 @@ impl BigThoughts {
                     } else {
                         Some(age::secrecy::SecretString::from(password))
                     };
-                    self.work.dirty = true;
+                    self.mark_dirty();
                     self.save(false);
                 }
             }
