@@ -62,6 +62,7 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Copy", Key::C, 1),
     ("Cut", Key::X, 1),
     ("Paste", Key::V, 1),
+    ("Paste as sibling", Key::V, 5),
     ("Export", Key::E, 1),
     ("Inspector", Key::I, 1),
     ("Actual size", Key::Num1, 1),
@@ -84,7 +85,8 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Extend down", Key::ArrowDown, 2),
     ("Quick capture", Key::Space, 6),
     ("Insert parent", Key::Insert, 2),
-    ("Delete topic", Key::Delete, 1),
+    ("Delete topic", Key::Delete, 4),
+    ("Delete topic alternate", Key::Backspace, 4),
     ("Group", Key::G, 1),
     ("Summary", Key::G, 3),
     ("Find and replace", Key::F, 5),
@@ -128,6 +130,12 @@ impl Keys {
                     continue;
                 }
                 if old_redo && matches!(*name, "Redo" | "Redo alternate") {
+                    continue;
+                }
+                if *name == "Delete topic"
+                    && data.get("Delete topic alternate").is_none()
+                    && data[*name] == json!(["Delete", 1])
+                {
                     continue;
                 }
                 let binding = if *name == "Callout" && data.get(*name).is_none() {

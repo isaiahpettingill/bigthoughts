@@ -1,3 +1,4 @@
+use super::placement::{match_side, parent};
 use super::*;
 use crate::document::Topic;
 use std::ops::Range;
@@ -62,7 +63,15 @@ fn insert(d: &mut Document, mut forest: Document, at: usize, depth: usize) {
         ids.insert(t.id().to_string(), new.clone());
         t.fields.insert("id".into(), json!(new));
         if t.depth == 0 {
-            for k in ["pos", "pinned", "side", "sideLocked"] {
+            for k in [
+                "pos",
+                "posSide",
+                "pinned",
+                "frozen",
+                "side",
+                "sideLocked",
+                "reverseSide",
+            ] {
                 t.fields.remove(k);
             }
         }
@@ -132,11 +141,6 @@ fn outline(text: &str) -> Document {
     }
     d
 }
-fn parent(d: &Document, i: usize) -> Option<usize> {
-    (0..i)
-        .rev()
-        .find(|&j| d.topics[j].depth < d.topics[i].depth)
-}
 fn previous(d: &Document, i: usize) -> Option<usize> {
     (0..i)
         .rev()
@@ -175,7 +179,7 @@ fn rearrange(d: &mut Document, i: usize, cmd: &str) -> Option<usize> {
             Some(i)
         }
         "Outdent" => {
-            let p = parent(d, i)?;
+            let p = parent(d, i);
             if p == 0 {
                 return None;
             }
@@ -254,7 +258,7 @@ impl BigThoughts {
             }
         }
     }
-    pub(super) fn paste_branches(&mut self, text: &str) {
+    pub(super) fn paste_branches(&mut self, text: &str, placement: Placement) {
         let forest = if let Some(clip) = self.clip.as_ref().filter(|c| c.text == text) {
             clip.forest.clone()
         } else {
@@ -270,25 +274,88 @@ impl BigThoughts {
             }
             outline(text)
         };
+        self.paste_forest(forest, placement);
+    }
+    pub(super) fn paste_forest(&mut self, forest: Document, placement: Placement) {
         if forest.topics.is_empty() {
             return;
         }
-        let depth = self.work.doc.topics[self.selected].depth + 1;
-        if forest.topics.iter().any(|t| t.depth + depth > 256) {
+        let target = self.selected;
+        let slot = placement.slot(&self.work.doc, target);
+        if forest.topics.iter().any(|t| t.depth + slot.depth > 256) {
             self.notice = Some("Branch is too deep".into());
             return;
         }
-        let at = self.work.doc.branch_end(self.selected);
+        let sides = if target != 0 && placement.sibling() {
+            let layout = self.map_layout(0);
+            layout
+                .nodes
+                .iter()
+                .find(|n| n.i == target && !n.vertical)
+                .and_then(|n| Some((n.side, layout.nodes[n.parent?].side)))
+        } else {
+            None
+        };
+        let len = forest.topics.len();
         self.snapshot();
-        self.work.doc.topics[self.selected].fields.remove("folded");
-        insert(&mut self.work.doc, forest, at, depth);
-        self.selected = at;
+        let d = &mut self.work.doc;
+        d.topics[slot.parent].fields.remove("folded");
+        insert(d, forest, slot.at, slot.depth);
+        if let Some((side, parent_side)) = sides {
+            for t in d.topics[slot.at..slot.at + len]
+                .iter_mut()
+                .filter(|t| t.depth == slot.depth)
+            {
+                match_side(t, side, parent_side);
+            }
+        }
+        if self.focus == target && slot.parent != target {
+            self.focus = slot.parent;
+        }
+        self.selected = slot.at;
+        self.link_from = None;
         self.reveal = true;
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paste_places_the_forest_as_children_or_after_the_target_subtree() {
+        for (mode, depth) in [(Placement::Child, 2), (Placement::After, 1)] {
+            let mut doc = outline("R\n\tTarget\n\t\tExisting\n\tFollowing");
+            let slot = mode.slot(&doc, 1);
+            assert_eq!(slot.depth, depth);
+            insert(
+                &mut doc,
+                outline("Pasted\n\tChild\nAnother"),
+                slot.at,
+                slot.depth,
+            );
+            let titles: Vec<_> = doc
+                .topics
+                .iter()
+                .map(|t| (t.title.as_str(), t.depth))
+                .collect();
+            assert_eq!(
+                titles,
+                [
+                    ("R", 0),
+                    ("Target", 1),
+                    ("Existing", 2),
+                    ("Pasted", depth),
+                    ("Child", depth + 1),
+                    ("Another", depth),
+                    ("Following", 1)
+                ]
+            );
+            assert_eq!(
+                Placement::After.slot(&doc, 0),
+                Placement::Child.slot(&doc, 0)
+            );
+        }
+    }
+
     #[test]
     fn reorder_preserves_children() {
         let mut d = outline("R\n\tA\n\t\tLeaf\n\tB\n\tC");

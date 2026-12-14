@@ -1,11 +1,6 @@
+use super::placement::{Slot, match_side, parent};
 use super::*;
 use crate::document::Topic;
-fn parent(d: &Document, i: usize) -> usize {
-    (0..i)
-        .rev()
-        .find(|&p| d.topics[p].depth < d.topics[i].depth)
-        .unwrap_or(0)
-}
 fn clear_position(t: &mut Topic) {
     for k in [
         "pinned",
@@ -14,34 +9,40 @@ fn clear_position(t: &mut Topic) {
         "side",
         "sideLocked",
         "reverseSide",
+        "frozen",
     ] {
         t.fields.remove(k);
     }
 }
-fn move_to(d: &mut Document, i: usize, p: usize) -> Option<usize> {
-    if i == 0 || p >= d.topics.len() || i >= d.topics.len() {
-        return None;
-    }
+fn move_to(d: &mut Document, i: usize, slot: Slot, sides: Option<(f32, f32)>) -> usize {
     let end = d.branch_end(i);
-    if (i..end).contains(&p) {
-        return None;
-    }
-    let old = d.topics[i].depth;
-    let depth = d.topics[p].depth + 1;
-    if d.topics[i..end].iter().any(|t| t.depth - old + depth > 256) {
-        return None;
-    }
+    let old_depth = d.topics[i].depth;
+    let changed_parent = parent(d, i) != slot.parent;
     let mut branch: Vec<_> = d.topics.drain(i..end).collect();
+    let adjust = |index| {
+        if index >= end {
+            index - branch.len()
+        } else {
+            index
+        }
+    };
+    let at = adjust(slot.at);
+    let parent = adjust(slot.parent);
     for t in &mut branch {
-        t.depth = t.depth - old + depth;
+        t.depth = t.depth - old_depth + slot.depth;
     }
-    clear_position(&mut branch[0]);
-    branch[0].fields.remove("kind");
-    let p = if p >= end { p - (end - i) } else { p };
-    d.topics[p].fields.remove("folded");
-    let at = d.branch_end(p);
+    let root = &mut branch[0];
+    clear_position(root);
+    root.fields.remove("kind");
+    if changed_parent {
+        root.fields.remove("group");
+    }
+    if let Some((side, parent_side)) = sides {
+        match_side(root, side, parent_side);
+    }
+    d.topics[parent].fields.remove("folded");
     d.topics.splice(at..at, branch);
-    Some(at)
+    at
 }
 fn insert_parent(d: &mut Document, i: usize) {
     let end = d.branch_end(i);
@@ -63,16 +64,27 @@ fn insert_parent(d: &mut Document, i: usize) {
         }
     }
 }
-fn promote(d: &mut Document, i: usize) {
+fn promote(d: &mut Document, i: usize, visible_side: Option<f32>) {
     let end = d.branch_end(i);
     let depth = d.topics[i].depth;
-    let side = d.topics[i].fields.get("side").cloned();
+    let removed = &d.topics[i];
+    let reverse = removed.fields.get("reverseSide") == Some(&Value::Bool(true));
+    let side = visible_side.or_else(|| {
+        removed
+            .string("side")
+            .map(|v| if v == "left" { -1. } else { 1. })
+    });
     for t in &mut d.topics[i + 1..end] {
         t.depth -= 1;
         if t.depth == depth {
+            let child_reversed = t.fields.get("reverseSide") == Some(&Value::Bool(true));
             clear_position(t);
-            if let Some(v) = &side {
-                t.fields.insert("side".into(), v.clone());
+            if depth == 1 {
+                if let Some(side) = side {
+                    match_side(t, if child_reversed { -side } else { side }, 1.);
+                }
+            } else if reverse != child_reversed {
+                t.fields.insert("reverseSide".into(), true.into());
             }
         }
     }
@@ -100,18 +112,12 @@ fn sort(d: &mut Document, i: usize, by: &str) {
     d.topics.splice(i + 1..end, branches.into_iter().flatten());
 }
 impl BigThoughts {
-    pub(super) fn reparent(&mut self, i: usize, p: usize) {
-        let d = &self.work.doc;
-        if (i..d.branch_end(i)).contains(&p) {
-            return;
-        }
+    pub(super) fn move_topic(&mut self, i: usize, slot: Slot, sides: Option<(f32, f32)>) {
         self.snapshot();
-        if let Some(at) = move_to(&mut self.work.doc, i, p) {
-            self.focus = 0;
-            self.selected = at;
-            self.reveal = true;
-            self.drag = None;
-        }
+        self.selected = move_to(&mut self.work.doc, i, slot, sides);
+        self.focus = 0;
+        self.link_from = None;
+        self.reveal = true;
     }
     pub(super) fn structure(&mut self, cmd: &str) {
         self.commit();
@@ -146,6 +152,15 @@ impl BigThoughts {
                     .collect();
             }
         }
+        let side = (cmd == "Delete topic" && d.topics[i].depth == 1)
+            .then(|| {
+                self.map_layout(0)
+                    .nodes
+                    .into_iter()
+                    .find(|n| n.i == i)
+                    .map(|n| n.side)
+            })
+            .flatten();
         self.snapshot();
         let d = &mut self.work.doc;
         match cmd {
@@ -160,8 +175,9 @@ impl BigThoughts {
             }
             "Delete topic" => {
                 self.selected = parent(d, i);
-                promote(d, i);
+                promote(d, i, side);
                 self.focus = 0;
+                self.link_from = None;
             }
             "Boundary" => {
                 let fields = &mut d.topics[i].fields;
@@ -218,14 +234,7 @@ impl BigThoughts {
     }
     pub(super) fn structure_menu(&mut self, ui: &mut Ui) {
         ui.menu_button("Structure", |ui| {
-            for name in [
-                "Insert parent",
-                "Delete topic",
-                "Boundary",
-                "Group",
-                "Ungroup",
-                "Summary",
-            ] {
+            for name in ["Insert parent", "Boundary", "Group", "Ungroup", "Summary"] {
                 if ui
                     .add_enabled(
                         self.selected != 0 || name == "Boundary",
@@ -295,17 +304,76 @@ impl BigThoughts {
 mod tests {
     use super::*;
     #[test]
+    fn drop_as_sibling_skips_target_descendants_and_keeps_side() {
+        let mut d = Document::new();
+        for (depth, title) in [
+            (1, "Moving"),
+            (2, "Leaf"),
+            (1, "Target"),
+            (2, "Existing"),
+            (1, "End"),
+        ] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        let leaf = d.topics[2].id().to_owned();
+        let slot = Placement::After.move_slot(&d, 1, 3).unwrap();
+        assert_eq!(move_to(&mut d, 1, slot, Some((-1., 1.))), 3);
+        assert_eq!(d.topics[2].title, "Existing");
+        assert_eq!(d.topics[3].title, "Moving");
+        assert_eq!(d.topics[3].string("side"), Some("left"));
+        assert_eq!(d.topics[4].id(), leaf);
+        assert_eq!(d.topics[4].depth, 2);
+        let slot = Placement::Before.move_slot(&d, 3, 1).unwrap();
+        assert_eq!(move_to(&mut d, 3, slot, Some((-1., 1.))), 1);
+        assert_eq!(d.topics[2].id(), leaf);
+        assert_eq!(d.topics[3].title, "Target");
+    }
+
+    #[test]
+    fn only_the_deleted_topics_notes_and_relations_are_removed() {
+        let mut d = Document::new();
+        for (depth, title) in [
+            (1, "Delete me"),
+            (2, "Keep me"),
+            (3, "Grandchild"),
+            (1, "Other"),
+        ] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        let gone = d.topics[1].id().to_owned();
+        let kept = d.topics[2].id().to_owned();
+        let other = d.topics[4].id().to_owned();
+        for id in [&gone, &kept] {
+            d.notes.push(document::Note {
+                id: id.clone(),
+                title: "Note".into(),
+                body: "Content".into(),
+            });
+            d.links.push(json!({ "from": id, "to": other }));
+        }
+        promote(&mut d, 1, Some(-1.));
+        assert_eq!(d.topics[1].id(), kept);
+        assert_eq!(d.topics[1].string("side"), Some("left"));
+        assert_eq!(d.topics[2].depth, 2);
+        assert_eq!(d.notes.len(), 1);
+        assert_eq!(d.notes[0].id, kept);
+        assert_eq!(d.links.len(), 1);
+        assert_eq!(d.links[0]["from"], kept);
+    }
+
+    #[test]
     fn moves_keep_ids_and_promote_children() {
         let mut d = Document::new();
         for (depth, name) in [(1, "B"), (2, "C"), (1, "A")] {
             d.insert(d.topics.len(), depth, name);
         }
         let id = d.topics[2].id().to_string();
-        assert_eq!(move_to(&mut d, 1, 2), None);
-        assert_eq!(move_to(&mut d, 1, 3), Some(2));
+        assert!(Placement::Child.move_slot(&d, 1, 2).is_none());
+        let slot = Placement::Child.move_slot(&d, 1, 3).unwrap();
+        assert_eq!(move_to(&mut d, 1, slot, None), 2);
         assert_eq!(d.topics[3].depth, 3);
         insert_parent(&mut d, 2);
-        promote(&mut d, 2);
+        promote(&mut d, 2, None);
         assert_eq!(d.topics[3].id(), id);
         assert_eq!(d.topics[3].depth, 3);
     }

@@ -270,6 +270,8 @@ mod desktop;
 mod filetypes;
 mod fonts;
 mod images;
+mod placement;
+use placement::{DropZone, Placement};
 #[cfg(target_os = "linux")]
 mod wayland;
 #[derive(PartialEq)]
@@ -316,6 +318,7 @@ pub struct BigThoughts {
     clip: Option<branches::Clip>,
     connector_focus: bool,
     drop_pos: Option<Pos2>,
+    paste_placement: Option<(Placement, std::time::Instant)>,
     resize: Option<(usize, f32)>,
     layout_cache: Option<(usize, std::sync::Arc<Layout>)>,
     #[cfg(not(target_os = "android"))]
@@ -436,6 +439,7 @@ impl BigThoughts {
             clip: None,
             connector_focus: false,
             drop_pos: None,
+            paste_placement: None,
             resize: None,
             layout_cache: None,
             playing: HashMap::new(),
@@ -905,6 +909,12 @@ impl BigThoughts {
             self.notice = Some(e);
         }
     }
+    fn queue_paste(&mut self, ctx: &egui::Context, placement: Placement) {
+        self.paste_placement = placement
+            .sibling()
+            .then(|| (placement, std::time::Instant::now()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.pending.is_some() || self.notice.is_some() || self.writer.is_some() {
             return;
@@ -931,14 +941,30 @@ impl BigThoughts {
                     })
                     .cloned()
             });
+            // The platform sends clipboard data in a later pass; keep the placement
+            // until the event arrives, not just until the next UI pass.
+            let paste = if matches!(
+                &event,
+                Some(egui::Event::Paste(_) | egui::Event::PasteImage(_))
+            ) {
+                self.paste_placement
+                    .take()
+                    .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+                    .map(|(placement, _)| placement)
+                    .unwrap_or_default()
+            } else {
+                Placement::Child
+            };
             match event {
                 Some(egui::Event::Copy) => return self.copy_branches(ctx, "Copy"),
                 Some(egui::Event::Cut) => return self.copy_branches(ctx, "Cut"),
                 Some(egui::Event::Paste(s)) if images::svg_markup(&s) => {
-                    return self.paste_image_data(ctx, s.as_bytes(), "svg");
+                    return self.paste_image_data(ctx, s.as_bytes(), "svg", Some(paste));
                 }
-                Some(egui::Event::Paste(s)) => return self.paste_branches(&s),
-                Some(egui::Event::PasteImage(image)) => return self.paste_image(ctx, &image),
+                Some(egui::Event::Paste(s)) => return self.paste_branches(&s, paste),
+                Some(egui::Event::PasteImage(image)) => {
+                    return self.paste_image(ctx, &image, Some(paste));
+                }
                 _ => {}
             }
         }
@@ -1025,9 +1051,8 @@ impl BigThoughts {
     }
     fn run_command(&mut self, ctx: &egui::Context, command: &str) {
         let key = match command {
-            "Insert parent" | "Delete topic" | "Group" | "Summary" => {
-                return self.structure(command);
-            }
+            "Delete topic" | "Delete topic alternate" => return self.structure("Delete topic"),
+            "Insert parent" | "Group" | "Summary" => return self.structure(command),
             "Fit selection" => {
                 self.tools.fit = true;
                 return;
@@ -1092,11 +1117,16 @@ impl BigThoughts {
                 return self.restructure(command);
             }
             "Copy" | "Cut" | "Duplicate" => return self.copy_branches(ctx, command),
-            "Paste" => {
+            "Paste" | "Paste as sibling" => {
+                let at = if command == "Paste" {
+                    Placement::Child
+                } else {
+                    Placement::After
+                };
                 #[cfg(not(target_os = "android"))]
-                self.request_paste(ctx);
+                self.request_paste(ctx, at);
                 #[cfg(target_os = "android")]
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                self.queue_paste(ctx, at);
                 return;
             }
             "Save" => return self.save(false),
@@ -1182,15 +1212,17 @@ impl BigThoughts {
                                 self.history(&ctx, true);
                             }
                             ui.separator();
-                            if ui
-                                .add(
-                                    egui::Button::new("Paste")
-                                        .shortcut_text(self.keys.label("Paste")),
-                                )
-                                .clicked()
-                            {
-                                ui.close();
-                                self.run_command(&ctx, "Paste");
+                            for command in ["Paste", "Paste as sibling"] {
+                                if ui
+                                    .add(
+                                        egui::Button::new(command)
+                                            .shortcut_text(self.keys.label(command)),
+                                    )
+                                    .clicked()
+                                {
+                                    ui.close();
+                                    self.run_command(&ctx, command);
+                                }
                             }
                         });
                         ui.menu_button("Topic", |ui| self.topic_menu(ui, self.selected));
@@ -1568,6 +1600,17 @@ impl BigThoughts {
         if ui.button("Insert image…").clicked() {
             ui.close();
             self.pick_attach(true);
+        }
+        if ui
+            .add_enabled(
+                self.selected != 0,
+                egui::Button::new("Delete topic only")
+                    .shortcut_text(self.keys.label("Delete topic")),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.structure("Delete topic");
         }
         if ui.button("Delete branch").clicked() {
             ui.close();
@@ -2568,16 +2611,28 @@ impl BigThoughts {
             self.layout_cache = None;
             self.view.fit = false;
             ctx.request_repaint();
-        } else if response.dragged() && !self.pinching {
+        } else if (response.dragged() || response.drag_stopped()) && !self.pinching {
             if let Some(d) = &mut self.drag {
-                if let Some(pos) = pointer {
+                if let Some(pos) = pointer.or_else(|| ctx.input(|i| i.pointer.latest_pos())) {
                     d.current = pos;
                 }
-            } else {
+            } else if response.dragged() {
                 self.view.fit = false;
                 self.view.pan += response.drag_delta();
             }
         }
+        let drop_zone =
+            self.drag
+                .as_ref()
+                .filter(|d| {
+                    !ctx.input(|i| i.modifiers.alt)
+                        && self.work.doc.topics.get(d.index).is_some_and(|t| {
+                            !matches!(t.string("kind"), Some("callout" | "summary"))
+                        })
+                })
+                .and_then(|d| {
+                    DropZone::find(&self.work.doc, &layout, self.view, r, d.index, d.current)
+                });
         if response.drag_stopped()
             && let Some(d) = self.drag.take()
             && !self.pinching
@@ -2588,24 +2643,16 @@ impl BigThoughts {
             let pos = n.rect.center() - layout.nodes[parent].rect.center()
                 + (d.current - d.start) / self.view.zoom;
             self.commit();
-            let settings = self.work.doc.style.get("layout");
-            let aligned = settings.is_some_and(|v| v["alignLevels"] == true);
-            let manual = settings.is_some_and(|v| v["balanced"] == false);
-            let crossed = manual && !n.vertical && pos.x.abs() >= 1. && pos.x.signum() != n.side;
-            if let Some(target) = hit.filter(|&i| i != d.index)
-                && !(crossed
-                    || (aligned || manual)
-                        && layout
-                            .nodes
-                            .iter()
-                            .any(|n| n.i == target && n.parent == Some(parent)))
-                && !ctx.input(|i| i.modifiers.alt)
-                && !matches!(
-                    self.work.doc.topics[d.index].string("kind"),
-                    Some("callout" | "summary")
-                )
-            {
-                self.reparent(d.index, target);
+            if let Some(zone) = &drop_zone {
+                if let Some(slot) = zone.slot {
+                    let manual = self
+                        .work
+                        .doc
+                        .style
+                        .get("layout")
+                        .is_some_and(|v| v["balanced"] == false);
+                    self.move_topic(d.index, slot, zone.sides(&layout, d.current, manual));
+                }
             } else {
                 self.snapshot();
                 if !self.move_group(&layout, d.index, (d.current - d.start) / self.view.zoom) {
@@ -3071,20 +3118,10 @@ impl BigThoughts {
         {
             self.drops(&ctx, &p, &layout, r);
         }
-        if let Some(d) = &self.drag
+        if drop_zone.as_ref().is_none_or(|zone| zone.slot.is_none())
+            && let Some(d) = &self.drag
             && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
         {
-            if let Some(i) = hit.filter(|&i| i != d.index)
-                && let Some(to) = layout.nodes.iter().find(|n| n.i == i)
-                && !ctx.input(|i| i.modifiers.alt)
-            {
-                p.rect_stroke(
-                    self.view.rect(r, to.rect).expand(4.),
-                    6.,
-                    Stroke::new(2., highlight),
-                    egui::StrokeKind::Outside,
-                );
-            }
             let ghost = self.view.rect(r, n.rect).translate(d.current - d.start);
             p.rect_filled(ghost, 7., Color32::from_rgba_unmultiplied(66, 131, 118, 70));
             p.rect_stroke(
@@ -3093,6 +3130,9 @@ impl BigThoughts {
                 Stroke::new(1., highlight),
                 egui::StrokeKind::Outside,
             );
+        }
+        if let Some(zone) = drop_zone {
+            zone.paint(&ctx, &p, highlight, surface);
         }
         if let Some(i) = fold {
             self.fold(i);

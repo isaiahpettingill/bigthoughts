@@ -652,8 +652,10 @@ impl BigThoughts {
                 .map(|i| input.events.remove(i))
         });
         match pasted {
-            Some(egui::Event::PasteImage(image)) => self.paste_image(ctx, &image),
-            Some(egui::Event::Paste(svg)) => self.paste_image_data(ctx, svg.as_bytes(), "svg"),
+            Some(egui::Event::PasteImage(image)) => self.paste_image(ctx, &image, None),
+            Some(egui::Event::Paste(svg)) => {
+                self.paste_image_data(ctx, svg.as_bytes(), "svg", None)
+            }
             _ => {}
         }
         if let Some(w) = &mut self.writer {

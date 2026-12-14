@@ -210,19 +210,38 @@ fn validate_clipboard_image(bytes: &[u8], ext: &str) -> Result<(), String> {
 }
 
 impl BigThoughts {
-    pub(super) fn paste_image(&mut self, ctx: &egui::Context, image: &egui::ColorImage) {
+    pub(super) fn paste_image(
+        &mut self,
+        ctx: &egui::Context,
+        image: &egui::ColorImage,
+        placement: Option<Placement>,
+    ) {
         match clipboard_png(image) {
-            Ok(png) => self.paste_image_data(ctx, &png, "png"),
+            Ok(png) => self.paste_image_data(ctx, &png, "png", placement),
             Err(e) => self.notice = Some(e),
         }
     }
-    pub(super) fn paste_image_data(&mut self, ctx: &egui::Context, bytes: &[u8], ext: &str) {
+    pub(super) fn paste_image_data(
+        &mut self,
+        ctx: &egui::Context,
+        bytes: &[u8],
+        ext: &str,
+        placement: Option<Placement>,
+    ) {
         let file = validate_clipboard_image(bytes, ext).and_then(|()| {
             media::copy_into(&self.work.path, &format!("pasted-image.{ext}"), bytes)
         });
         match file {
             Ok(path) if self.writer.is_some() => {
                 self.writer.as_mut().unwrap().paste_image(ctx, &path)
+            }
+            Ok(path) if let Some(placement) = placement => {
+                let mut forest = Document::default();
+                forest.insert(0, 0, "");
+                forest.topics[0]
+                    .fields
+                    .insert("graphic".into(), json!(path));
+                self.paste_forest(forest, placement);
             }
             Ok(path) => {
                 self.commit();

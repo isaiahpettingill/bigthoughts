@@ -77,23 +77,28 @@ fn file_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
 }
 
 impl BigThoughts {
-    pub(super) fn request_paste(&mut self, ctx: &egui::Context) {
+    pub(super) fn request_paste(&mut self, ctx: &egui::Context, placement: Placement) {
         if self.pending.is_none()
             && self.notice.is_none()
             && self.overlay.is_none()
             && self.tools.open.is_none()
             && !self.keys.open
             && self.show.is_none()
+            && !self.fonts.open
             && (self.writer.is_some() || self.draft.is_some() || !ctx.text_edit_focused())
             && let Some(image) = mime_image().or_else(file_image)
         {
+            self.paste_placement = None;
             match image {
-                Ok((bytes, ext)) => self.paste_image_data(ctx, &bytes, ext),
+                Ok((bytes, ext)) => {
+                    let at = (self.writer.is_none() && self.draft.is_none()).then_some(placement);
+                    self.paste_image_data(ctx, &bytes, ext, at);
+                }
                 Err(e) => self.notice = Some(e),
             }
             return;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        self.queue_paste(ctx, placement);
     }
 
     pub(super) fn clipboard_shortcuts(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -111,7 +116,7 @@ impl BigThoughts {
                 || m.command_only() && key == Key::V
                 || cfg!(target_os = "windows") && m.shift && key == Key::Insert
             {
-                self.request_paste(ctx);
+                self.request_paste(ctx, Placement::Child);
                 false
             } else if key == Key::Copy
                 || m.command_only() && key == Key::C
