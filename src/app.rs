@@ -1702,11 +1702,6 @@ impl BigThoughts {
                             }
                         ));
                     }
-                    if !compact && ui.available_width() > 400. && self.has_branch() {
-                        ui.separator();
-                        ui.label("Branch side");
-                        self.branch_side(ui);
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let s = if self.work.dirty || self.work.unsaved {
                             "Unsaved"
@@ -2201,6 +2196,7 @@ impl BigThoughts {
                 Collection::Clipart,
                 "OpenClipArt",
             );
+            ui.selectable_value(&mut self.vector_collection, Collection::Classic, "Classic");
             ui.selectable_value(
                 &mut self.vector_collection,
                 Collection::Imported,
@@ -2214,8 +2210,8 @@ impl BigThoughts {
         );
         ui.add_space(6.);
         let query = self.query.trim().to_lowercase();
-        if self.vector_collection == Collection::Clipart {
-            self.clipart_ui(ui, &query);
+        if self.vector_collection != Collection::Imported {
+            self.clipart_ui(ui, &query, self.vector_collection == Collection::Classic);
             return;
         }
         #[cfg(target_os = "android")]
@@ -2273,20 +2269,24 @@ impl BigThoughts {
             self.notice = Some(e);
         }
     }
-    fn clipart_ui(&mut self, ui: &mut Ui, query: &str) {
+    fn clipart_ui(&mut self, ui: &mut Ui, query: &str, classic: bool) {
         let ctx = ui.ctx().clone();
         let items = crate::clipart::ITEMS;
         let matches: Vec<_> = items
             .iter()
             .enumerate()
-            .filter(|(_, art)| query.split_whitespace().all(|s| art.keywords.contains(s)))
+            .filter(|(_, art)| art.is_classic() == classic && art.matches(query))
             .map(|(i, _)| i)
             .collect();
-        let cols = (ui.available_width() / 63.).floor().max(1.) as usize;
+        let tile_size = 55.;
+        let spacing = ui.spacing().item_spacing.x;
+        let cols = ((ui.available_width() + spacing) / (tile_size + spacing))
+            .floor()
+            .max(1.) as usize;
         let mut chosen = None;
         egui::ScrollArea::vertical()
-            .id_salt("openclipart grid")
-            .show_rows(ui, 60., matches.len().div_ceil(cols), |ui, range| {
+            .id_salt(("openclipart grid", classic))
+            .show_rows(ui, tile_size, matches.len().div_ceil(cols), |ui, range| {
                 for row in range {
                     ui.horizontal(|ui| {
                         for &index in matches.iter().skip(row * cols).take(cols) {
@@ -2302,7 +2302,7 @@ impl BigThoughts {
                                     egui::Button::new(art.label).truncate()
                                 };
                             let response = ui
-                                .add_sized([55., 55.], button.sense(Sense::click_and_drag()))
+                                .add_sized([tile_size; 2], button.sense(Sense::click_and_drag()))
                                 .on_hover_text(art.label);
                             if response.clicked() {
                                 chosen = Some(index);
