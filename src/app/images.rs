@@ -65,7 +65,27 @@ impl Cache {
         file: &str,
         edge: u32,
     ) -> Option<&Loaded> {
-        let cache_key = format!("{edge}:{file}");
+        let key = format!("{edge}:{file}");
+        let file = file.to_owned();
+        let doc = doc.to_owned();
+        self.load(ctx, key, move |ctx| {
+            document::resolve_media(&doc, &file)
+                .and_then(|p| media::read_file(&p, 32 * 1024 * 1024))
+                .and_then(|bytes| media::decode(ctx, &file, &bytes, edge))
+        })
+    }
+    pub(super) fn clipart(&mut self, ctx: &egui::Context, index: usize) -> Option<&Loaded> {
+        let art = &crate::clipart::ITEMS[index];
+        self.load(ctx, format!("openclipart:{index}"), move |ctx| {
+            media::decode(ctx, art.file, art.bytes, 100)
+        })
+    }
+    fn load(
+        &mut self,
+        ctx: &egui::Context,
+        cache_key: String,
+        decode: impl FnOnce(&egui::Context) -> Loaded + Send + 'static,
+    ) -> Option<&Loaded> {
         if let Some(e) = self.entries.get_mut(&cache_key) {
             e.used = self.frame;
             return Some(&e.image);
@@ -73,14 +93,9 @@ impl Cache {
         if self.loading.len() < 2 && !self.loading.contains_key(&cache_key) {
             let (tx, rx) = mpsc::sync_channel(1);
             self.loading.insert(cache_key, rx);
-            let file = file.to_owned();
-            let doc = doc.to_owned();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let g = document::resolve_media(&doc, &file)
-                    .and_then(|p| media::read_file(&p, 32 * 1024 * 1024))
-                    .and_then(|bytes| media::decode(&ctx, &file, &bytes, edge));
-                let _ = tx.send(g);
+                let _ = tx.send(decode(&ctx));
                 ctx.request_repaint();
             });
         }
@@ -91,6 +106,14 @@ impl Cache {
 pub(super) enum Asset {
     Icon(String),
     File(PathBuf),
+    Clipart(usize),
+}
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum Collection {
+    #[default]
+    Clipart,
+    Lucide,
+    Imported,
 }
 pub(super) fn tile(ui: &mut Ui, response: egui::Response, asset: Asset) {
     response.dnd_set_drag_payload(asset);
@@ -224,6 +247,13 @@ impl BigThoughts {
     ) -> Result<(), String> {
         let (key, value) = match asset {
             Asset::Icon(name) => ("icon", format!("lucide:{name}")),
+            Asset::Clipart(index) => {
+                let art = &crate::clipart::ITEMS[index];
+                (
+                    "graphic",
+                    media::copy_into(&self.work.path, art.file, art.bytes)?,
+                )
+            }
             Asset::File(path) => {
                 let bytes = media::read_file(&path, media::MAX_FILE)?;
                 let name = path
@@ -325,6 +355,11 @@ impl BigThoughts {
                 Asset::File(file) => {
                     if let Some(t) = self.vectors.get(file) {
                         p.image(t.id(), preview, UV, Color32::WHITE);
+                    }
+                }
+                Asset::Clipart(index) => {
+                    if let Some(Ok(g)) = self.graphics.clipart(ctx, *index) {
+                        p.image(g.frames[0].tex.id(), preview, UV, Color32::WHITE);
                     }
                 }
             }

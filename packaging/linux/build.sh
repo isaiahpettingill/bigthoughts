@@ -22,6 +22,8 @@ install -Dm644 packaging/linux/bigthoughts.desktop "$appdir/bigthoughts.desktop"
 install -Dm644 assets/bigthoughts.png "$appdir/bigthoughts.png"
 install -Dm644 LICENSE "$appdir/usr/share/doc/bigthoughts/LICENSE"
 install -m644 assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$appdir/usr/share/doc/bigthoughts/"
+install -m644 assets/openclipart/CC0.txt "$appdir/usr/share/doc/bigthoughts/OPENCLIPART-CC0.txt"
+install -m644 assets/openclipart/catalog.tsv "$appdir/usr/share/doc/bigthoughts/OPENCLIPART-SOURCES.tsv"
 ln -s usr/bin/bigthoughts "$appdir/AppRun"
 
 portable="$work/BigThoughts-Linux-x86_64"

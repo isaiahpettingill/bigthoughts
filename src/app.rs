@@ -322,6 +322,7 @@ pub struct BigThoughts {
     source: String,
     files: Vec<(PathBuf, String)>,
     vectors: HashMap<PathBuf, egui::TextureHandle>,
+    vector_collection: images::Collection,
     drag: Option<Drag>,
     pinching: bool,
     last_touch: f64,
@@ -409,6 +410,7 @@ impl BigThoughts {
             source: String::new(),
             files: media::vectors(),
             vectors: HashMap::new(),
+            vector_collection: Default::default(),
             drag: None,
             pinching: false,
             last_touch: -5.,
@@ -2118,12 +2120,32 @@ impl BigThoughts {
         }
     }
     fn vector_ui(&mut self, ui: &mut Ui) {
+        use images::Collection;
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(
+                &mut self.vector_collection,
+                Collection::Clipart,
+                "OpenClipArt",
+            );
+            ui.selectable_value(&mut self.vector_collection, Collection::Lucide, "Lucide");
+            ui.selectable_value(
+                &mut self.vector_collection,
+                Collection::Imported,
+                "Imported",
+            );
+        });
         ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search vectors")
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(6.);
+        let query = self.query.trim().to_lowercase();
+        match self.vector_collection {
+            Collection::Clipart => return self.clipart_ui(ui, &query),
+            Collection::Lucide => return self.lucide_ui(ui, &query),
+            Collection::Imported => {}
+        }
         #[cfg(target_os = "android")]
         if ui.button("Import SVG…").clicked() {
             self.request_document(5);
@@ -2141,9 +2163,7 @@ impl BigThoughts {
                 Err(e) => self.notice = Some(e),
             }
         }
-        let query = self.query.to_lowercase();
         let ctx = ui.ctx().clone();
-        let c = self.appearance_color("ink", tone);
         let mut chosen = None;
         for (p, name) in self
             .files
@@ -2180,12 +2200,67 @@ impl BigThoughts {
         {
             self.notice = Some(e);
         }
-        ui.separator();
-        ui.strong("Lucide");
+    }
+    fn clipart_ui(&mut self, ui: &mut Ui, query: &str) {
+        let ctx = ui.ctx().clone();
+        let items = crate::clipart::ITEMS;
+        let matches: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, art)| query.split_whitespace().all(|s| art.keywords.contains(s)))
+            .map(|(i, _)| i)
+            .collect();
+        let cols = (ui.available_width() / 63.).floor().max(1.) as usize;
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .id_salt("openclipart grid")
+            .show_rows(ui, 60., matches.len().div_ceil(cols), |ui, range| {
+                for row in range {
+                    ui.horizontal(|ui| {
+                        for &index in matches.iter().skip(row * cols).take(cols) {
+                            let art = &items[index];
+                            let button =
+                                if let Some(Ok(graphic)) = self.graphics.clipart(&ctx, index) {
+                                    let texture = &graphic.frames[0].tex;
+                                    egui::Button::image(
+                                        egui::Image::new((texture.id(), texture.resolution_vec2()))
+                                            .max_size(vec2(42., 42.)),
+                                    )
+                                } else {
+                                    egui::Button::new(art.label).truncate()
+                                };
+                            let response = ui
+                                .add_sized([55., 55.], button.sense(Sense::click_and_drag()))
+                                .on_hover_text(art.label);
+                            if response.clicked() {
+                                chosen = Some(index);
+                            }
+                            images::tile(ui, response, Asset::Clipart(index));
+                        }
+                    });
+                }
+            });
+        if let Some(index) = chosen {
+            let art = &items[index];
+            match media::copy_into(&self.work.path, art.file, art.bytes) {
+                Ok(path) => {
+                    self.snapshot();
+                    self.work.doc.topics[self.selected]
+                        .fields
+                        .insert("graphic".into(), json!(path));
+                    self.reveal = true;
+                }
+                Err(e) => self.notice = Some(e),
+            }
+        }
+    }
+    fn lucide_ui(&mut self, ui: &mut Ui, query: &str) {
+        let ctx = ui.ctx().clone();
+        let c = self.appearance_color("ink", tone);
         let names: Vec<_> = self
             .icons
             .names()
-            .filter(|s| s.contains(&query))
+            .filter(|s| s.contains(query))
             .map(str::to_owned)
             .collect();
         let cols = (ui.available_width() / 51.).floor().max(1.) as usize;

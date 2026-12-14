@@ -16,6 +16,8 @@ trap 'rm -rf "$work"' EXIT
 source_dir=android/src/main
 mkdir -p "$work/classes" "$work/dex/lib/arm64-v8a" "$work/assets" dist
 cp LICENSE assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$work/assets/"
+cp assets/openclipart/CC0.txt "$work/assets/OPENCLIPART-CC0.txt"
+cp assets/openclipart/catalog.tsv "$work/assets/OPENCLIPART-SOURCES.tsv"
 
 "$tools/aapt2" compile --dir "$source_dir/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$source_dir/AndroidManifest.xml" \
