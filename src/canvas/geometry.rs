@@ -169,9 +169,50 @@ fn anchor(r: Rect, k: &str, side: f32) -> Pos2 {
         "triangle" => r.center().y + r.height() * 0.5,
         _ => r.center().y,
     };
-    let x = if k == "parallelogram" { 0.43 } else { 0.5 };
-    pos2(r.center().x + r.width() * side * x, y)
+    let x = if k == "parallelogram" {
+        r.center().x + r.width() * side * 0.43
+    } else if side < 0. {
+        r.left()
+    } else {
+        r.right()
+    };
+    pos2(x, y)
 }
+fn anchors(doc: &Document, p: &Node, n: &Node) -> (Pos2, Pos2, f32, bool) {
+    let side = if n.rect.center().x < p.rect.center().x {
+        -1.
+    } else {
+        1.
+    };
+    let a = anchor(p.rect, shape(doc, &doc.topics[p.i]), side);
+    let b = anchor(n.rect, shape(doc, &doc.topics[n.i]), -side);
+    (a, b, side, n.vertical || (b.x - a.x) * side < 0.)
+}
+pub(super) fn sibling_bends(doc: &Document, nodes: &[Node]) -> Vec<[Option<f32>; 2]> {
+    let mut bends = vec![[None; 2]; nodes.len()];
+    for n in nodes {
+        let Some(parent) = n.parent else { continue };
+        if n.rib.is_some()
+            || matches!(
+                doc.topics[n.i].string("kind"),
+                Some("floating" | "callout" | "summary")
+            )
+        {
+            continue;
+        }
+        let (_, b, side, vertical) = anchors(doc, &nodes[parent], n);
+        if !vertical {
+            let bend = &mut bends[parent][usize::from(side > 0.)];
+            // Bend before any sibling's underline or body. Finish the rest of the
+            // way horizontally so different target widths don't cross each other.
+            if bend.is_none_or(|x| b.x * side < x * side) {
+                *bend = Some(b.x);
+            }
+        }
+    }
+    bends
+}
+
 pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector> {
     let parent = n.parent?;
     let p = &layout.nodes[parent];
@@ -226,14 +267,7 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
         });
     }
     let k = if k == "tapered-curve" { "taper" } else { k };
-    let side = if n.rect.center().x < p.rect.center().x {
-        -1.
-    } else {
-        1.
-    };
-    let mut a = anchor(p.rect, shape(doc, &doc.topics[p.i]), side);
-    let mut b = anchor(n.rect, shape(doc, t), -side);
-    let vertical = n.vertical || (b.x - a.x) * side < 0.;
+    let (mut a, mut b, side, vertical) = anchors(doc, p, n);
     if vertical {
         (a, b) = if n.rect.center().y < p.rect.center().y {
             (p.rect.center_top(), n.rect.center_bottom())
@@ -241,12 +275,20 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
             (p.rect.center_bottom(), n.rect.center_top())
         };
     }
-    let mid = a.lerp(b, 0.5);
+    let end = if !vertical && !callout && !matches!(k, "straight" | "dashed") {
+        pos2(
+            layout.connector_bends[parent][usize::from(side > 0.)].unwrap_or(b.x),
+            b.y,
+        )
+    } else {
+        b
+    };
+    let mid = a.lerp(end, 0.5);
     let mut label = mid;
     let (c, d) = if vertical {
-        (pos2(a.x, mid.y), pos2(b.x, mid.y))
+        (pos2(a.x, mid.y), pos2(end.x, mid.y))
     } else {
-        (pos2(mid.x, a.y), pos2(mid.x, b.y))
+        (pos2(mid.x, a.y), pos2(mid.x, end.y))
     };
     let mut path = BezPath::new();
     path.move_to(pt(a));
@@ -256,20 +298,20 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
         "elbow" => {
             path.line_to(pt(c));
             path.line_to(pt(d));
-            path.line_to(pt(b));
+            path.line_to(pt(end));
         }
         "kinked" => {
             path.line_to(pt(a.lerp(c, 0.6)));
-            path.line_to(pt(b.lerp(d, 0.6)));
-            path.line_to(pt(b));
+            path.line_to(pt(end.lerp(d, 0.6)));
+            path.line_to(pt(end));
         }
         "curved" => {
             let control = if vertical {
-                pos2(a.x, b.y)
+                pos2(a.x, end.y)
             } else {
-                pos2(b.x, a.y)
+                pos2(end.x, a.y)
             };
-            path.quad_to(pt(control), pt(b));
+            path.quad_to(pt(control), pt(end));
             label = mid.lerp(control, 0.5);
         }
         "taper" | "reverseTaper" => {
@@ -281,12 +323,21 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
             };
             path = BezPath::new();
             path.move_to(pt(a - u));
-            path.curve_to(pt(c - u), pt(d - w), pt(b - w));
+            path.curve_to(pt(c - u), pt(d - w), pt(end - w));
+            if end != b {
+                path.line_to(pt(b - w));
+            }
             path.line_to(pt(b + w));
+            if end != b {
+                path.line_to(pt(end + w));
+            }
             path.curve_to(pt(d + w), pt(c + u), pt(a + u));
             path.close_path();
         }
-        _ => path.curve_to(pt(c), pt(d), pt(b)),
+        _ => path.curve_to(pt(c), pt(d), pt(end)),
+    }
+    if !filled && end != b {
+        path.line_to(pt(b));
     }
     Some(Connector {
         path,
@@ -296,4 +347,46 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
         label,
         width,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn outer_connector_clears_the_previous_siblings_underline() {
+    use vello::kurbo::{Line, PathEl};
+    let mut doc = Document::new();
+    for (depth, title) in [(1, "Parent"), (2, "Previous branch"), (2, "New branch")] {
+        doc.insert(doc.topics.len(), depth, title);
+    }
+    doc.topics[2]
+        .fields
+        .insert("style".into(), serde_json::json!({"shape":"underline"}));
+    for (direction, side) in [("left", -1.), ("right", 1.)] {
+        doc.style
+            .insert("layout".into(), serde_json::json!({"direction":direction}));
+        for (i, x, y) in [(2, 170., 36.), (3, 365., 110.)] {
+            doc.topics[i].fields.insert("pinned".into(), true.into());
+            doc.topics[i]
+                .fields
+                .insert("pos".into(), serde_json::json!([side * x, y]));
+        }
+        let layout = Layout::build(&doc, 0);
+        let prior = layout.nodes[2].rect;
+        let underline = Line::new(pt(prior.left_bottom()), pt(prior.right_bottom()));
+        let path = connector(&doc, &layout, &layout.nodes[3]).unwrap().path;
+        assert!(
+            path.segments()
+                .all(|s| s.intersect_line(underline).is_empty())
+        );
+        let (_, b, _, _) = anchors(&doc, &layout.nodes[1], &layout.nodes[3]);
+        assert_eq!(path.elements().last(), Some(&PathEl::LineTo(pt(b).into())));
+        let prior_entry = if side > 0. {
+            prior.left()
+        } else {
+            prior.right()
+        };
+        assert_eq!(
+            layout.connector_bends[1][usize::from(side > 0.)],
+            Some(prior_entry)
+        );
+    }
 }

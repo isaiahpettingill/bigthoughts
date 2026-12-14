@@ -261,6 +261,10 @@ impl BigThoughts {
             {
                 let off = n.rect.center() - l.nodes[p].rect.center() + delta;
                 t.fields.insert("pos".into(), json!([off.x, off.y]));
+                t.fields.insert(
+                    "posSide".into(),
+                    json!(if n.side < 0. { "left" } else { "right" }),
+                );
                 t.fields.insert("pinned".into(), json!(true));
             }
         }

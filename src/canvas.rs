@@ -256,6 +256,7 @@ impl Node {
 }
 pub struct Layout {
     pub nodes: Vec<Node>,
+    connector_bends: Vec<[Option<f32>; 2]>,
     pub decorations: Vec<layouts::Decoration>,
     pub relations: Vec<relations::Relation>,
     pub bounds: Rect,
@@ -556,11 +557,18 @@ impl Layout {
                         && let Some(a) = t.fields.get("pos").and_then(|v| v.as_array())
                         && a.len() == 2
                     {
-                        center = p.center()
-                            + vec2(
-                                a[0].as_f64().unwrap_or(0.) as f32,
-                                a[1].as_f64().unwrap_or(0.) as f32,
-                            );
+                        let x = a[0].as_f64().unwrap_or(0.) as f32;
+                        let reference_side = match t.string("posSide") {
+                            Some("left") => -1.,
+                            Some("right") => 1.,
+                            _ => x.signum(),
+                        };
+                        let x = if i != 0 && t.string("kind") != Some("floating") {
+                            x * reference_side * side
+                        } else {
+                            x
+                        };
+                        center = p.center() + vec2(x, a[1].as_f64().unwrap_or(0.) as f32);
                     }
                     if i == 0 && center.x != p.center().x {
                         n.side = (center.x - p.center().x).signum();
@@ -574,11 +582,14 @@ impl Layout {
         if balanced && matches!(arrangement, "left" | "right") {
             layouts::balance_one_side(doc, &mut nodes, &children[0], compact);
         }
+        layouts::separate_subtrees(doc, &mut nodes, &children);
         let (decorations, extra) = layouts::decorate(doc, &mut nodes);
+        let connector_bends = geometry::sibling_bends(doc, &nodes);
         let mut bounds = nodes.iter().fold(extra, |b, n| b.union(n.rect));
         let relations = relations::build(doc, &nodes, &mut bounds);
         Self {
             nodes,
+            connector_bends,
             decorations,
             relations,
             bounds,
@@ -1066,6 +1077,62 @@ mod tests {
         assert_eq!(l.nodes[1].rect.top(), l.nodes[3].rect.top());
         assert_eq!(l.nodes[2].rect.top(), l.nodes[4].rect.top());
         assert!(l.nodes[2].rect.top() > l.nodes[1].rect.bottom());
+    }
+    #[test]
+    fn switching_to_both_sides_mirrors_nested_offsets() {
+        let mut d = Document::new();
+        for (depth, title) in [(1, "Right"), (1, "Other"), (2, "Child"), (3, "Grandchild")] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        d.topics[2].fields.insert("side".into(), "left".into());
+        for i in [3, 4] {
+            d.topics[i].fields.insert("pinned".into(), true.into());
+            d.topics[i]
+                .fields
+                .insert("pos".into(), serde_json::json!([205, 20]));
+        }
+        d.style.insert(
+            "layout".into(),
+            serde_json::json!({"direction":"right","balanced":false}),
+        );
+        let right = Layout::build(&d, 0);
+        d.style.get_mut("layout").unwrap()["direction"] = "balanced".into();
+        let both = Layout::build(&d, 0);
+        for i in [3, 4] {
+            let x = |l: &Layout, j: usize| l.nodes[j].rect.center().x;
+            assert!((x(&right, i) - x(&right, i - 1) - 205.).abs() < 0.001);
+            assert!((x(&both, i) - x(&both, i - 1) + 205.).abs() < 0.001);
+        }
+    }
+    #[test]
+    fn nearby_subtrees_make_room_for_dragged_topics() {
+        let mut d = Document::new();
+        for (depth, title) in [(1, "Parent"), (2, "Moved"), (2, "Nearby"), (3, "Child")] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        for aligned in [false, true] {
+            d.topics[2].fields.remove("pinned");
+            d.topics[2].fields.remove("pos");
+            d.style.insert(
+                "layout".into(),
+                serde_json::json!({"alignLevels":aligned,"lastMoved":d.topics[2].id()}),
+            );
+            let l = Layout::build(&d, 0);
+            let center = l.nodes[3].rect.center();
+            let p = center - l.nodes[1].rect.center();
+            d.topics[2]
+                .fields
+                .insert("pos".into(), serde_json::json!([p.x, p.y]));
+            d.topics[2].fields.insert("pinned".into(), true.into());
+            let moved = Layout::build(&d, 0);
+            assert_eq!(moved.nodes[2].rect.center(), center);
+            assert!(!moved.nodes[2].rect.intersects(moved.nodes[3].rect));
+            assert_eq!(moved.nodes[3].rect.center().x, center.x);
+            assert_eq!(
+                moved.nodes[4].rect.center() - moved.nodes[3].rect.center(),
+                l.nodes[4].rect.center() - l.nodes[3].rect.center()
+            );
+        }
     }
     #[test]
     fn one_sided_balance_packs_visible_subtrees_without_moving_pins() {

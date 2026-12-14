@@ -41,6 +41,7 @@ pub fn run_desktop() -> eframe::Result {
 }
 fn options() -> eframe::NativeOptions {
     eframe::NativeOptions {
+        clipboard_shortcuts: cfg!(target_os = "android"),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/bigthoughts.png"))

@@ -50,6 +50,7 @@ fn assign(doc: &mut Document, i: usize, key: &str) {
     let f = &mut doc.topics[i].fields;
     f.remove("pinned");
     f.remove("pos");
+    f.remove("posSide");
     if key == "auto" {
         f.remove("side");
         f.remove("sideLocked");
@@ -67,7 +68,6 @@ fn assign(doc: &mut Document, i: usize, key: &str) {
 // Reorder whole subtrees, never just the parent. Other branches retain their sides.
 fn move_branch(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> usize {
     let side = side_name(pos.x);
-    let end = doc.branch_end(i);
     let mut at = i;
     for n in layout
         .nodes
@@ -86,6 +86,11 @@ fn move_branch(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> usiz
     if direction(doc) != side {
         assign(doc, i, side);
     }
+    move_subtree(doc, i, at)
+}
+
+fn move_subtree(doc: &mut Document, i: usize, at: usize) -> usize {
+    let end = doc.branch_end(i);
     if at < i {
         doc.topics[at..end].rotate_right(end - i);
         at
@@ -95,6 +100,46 @@ fn move_branch(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> usiz
     } else {
         i
     }
+}
+
+fn place_aligned(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> usize {
+    let Some(n) = layout.nodes.iter().find(|n| n.i == i) else {
+        return i;
+    };
+    let Some(parent) = n.parent else { return i };
+    let p = layout.nodes[parent].rect.center();
+    let target = p + pos;
+    for key in ["pinned", "pos", "frozen", "posSide"] {
+        doc.topics[i].fields.remove(key);
+    }
+    if layout.nodes[parent].i == 0 && !n.vertical {
+        let x = match direction(doc) {
+            "left" => -pos.x.abs().max(1.),
+            "right" => pos.x.abs().max(1.),
+            _ => pos.x,
+        };
+        return move_branch(doc, layout, i, vec2(x, pos.y));
+    }
+    let coordinate = |p: Pos2| if n.vertical { p.x } else { p.y };
+    let mut at = i;
+    for sibling in layout
+        .nodes
+        .iter()
+        .filter(|s| s.parent == Some(parent) && s.i != i)
+    {
+        if matches!(
+            doc.topics[sibling.i].string("kind"),
+            Some("floating" | "callout" | "summary")
+        ) {
+            continue;
+        }
+        if coordinate(target) < coordinate(sibling.rect.center()) {
+            at = sibling.i;
+            break;
+        }
+        at = doc.branch_end(sibling.i);
+    }
+    move_subtree(doc, i, at)
 }
 
 impl BigThoughts {
@@ -236,10 +281,12 @@ impl BigThoughts {
             if mode == "manual" {
                 let v = n.rect.center() - l.nodes[p].rect.center();
                 t.fields.insert("pos".into(), json!([v.x, v.y]));
+                t.fields.insert("posSide".into(), json!(side_name(n.side)));
                 t.fields.insert("pinned".into(), json!(true));
                 t.fields.insert("frozen".into(), true.into());
             } else if t.fields.remove("frozen").is_some() || mode == "full" {
                 t.fields.remove("pos");
+                t.fields.remove("posSide");
                 t.fields.remove("pinned");
             }
         }
@@ -314,6 +361,16 @@ impl BigThoughts {
     pub(super) fn place_dragged(&mut self, layout: &Layout, i: usize, pos: Vec2) {
         let doc = &mut self.work.doc;
         let t = &doc.topics[i];
+        if doc
+            .style
+            .get("layout")
+            .is_some_and(|v| v["alignLevels"] == true)
+            && !matches!(t.string("kind"), Some("floating" | "callout" | "summary"))
+        {
+            self.selected = place_aligned(doc, layout, i, pos);
+            self.reveal = true;
+            return;
+        }
         let manual = self.focus == 0
             && !doc
                 .style
@@ -328,7 +385,15 @@ impl BigThoughts {
             let t = &mut doc.topics[i];
             t.fields.remove("frozen");
             t.fields.insert("pos".into(), json!([pos.x, pos.y]));
+            if let Some(n) = layout.nodes.iter().find(|n| n.i == i) {
+                t.fields.insert("posSide".into(), json!(side_name(n.side)));
+            }
             t.fields.insert("pinned".into(), true.into());
+            let id = t.id().to_owned();
+            let cfg = doc.style.entry("layout").or_insert_with(|| json!({}));
+            if cfg.is_object() {
+                cfg["lastMoved"] = json!(id);
+            }
             self.selected = i;
             self.view.fit = false;
         }
@@ -338,6 +403,27 @@ impl BigThoughts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aligned_drag_reorders_the_subtree_and_clears_free_positioning() {
+        let mut d = Document::new();
+        for (depth, title) in [(1, "Parent"), (2, "A"), (3, "A child"), (2, "B")] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        d.style.insert(
+            "layout".into(),
+            json!({"direction":"right","alignLevels":true}),
+        );
+        d.topics[2].fields.insert("pinned".into(), true.into());
+        d.topics[2].fields.insert("pos".into(), json!([600, 0]));
+        let layout = Layout::build(&d, 0);
+        let moved = place_aligned(&mut d, &layout, 2, vec2(650., 900.));
+        assert_eq!(d.topics[moved].title, "A");
+        assert_eq!(d.topics[moved + 1].title, "A child");
+        assert_eq!(d.topics[moved - 1].title, "B");
+        assert!(d.topics[moved].fields.get("pinned").is_none());
+        let l = Layout::build(&d, 0);
+        assert_eq!(l.nodes[moved].rect.left(), l.nodes[moved - 1].rect.left());
+    }
     #[test]
     fn moving_one_branch_out_of_a_one_sided_map_keeps_the_others_in_place() {
         let mut d = Document::new();

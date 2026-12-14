@@ -166,6 +166,8 @@ pub(super) struct Writer {
     math: MathCache,
     source: bool,
     session: u64,
+    media_doc: PathBuf,
+    images: images::Cache,
 }
 impl Writer {
     fn body(&self) -> String {
@@ -297,7 +299,67 @@ impl Writer {
         state.store(ctx, id);
         self.activate(i);
     }
+    pub(super) fn paste_image(&mut self, ctx: &egui::Context, path: &str) {
+        let i = self
+            .active
+            .or(self.last_edit)
+            .unwrap_or(self.parts.len() - 1);
+        let part = &mut self.parts[i];
+        let range = egui::text_edit::TextEditState::load(
+            ctx,
+            egui::Id::unique(("writer", self.session, i)),
+        )
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| range.as_sorted_char_range());
+        let byte = |n| part.char_indices().nth(n).map_or(part.len(), |(at, _)| at);
+        let tail = part.trim_end_matches(['\n', '\r']).len();
+        let (start, end) = range
+            .map(|r| (byte(r.start.0), byte(r.end.0)))
+            .unwrap_or((tail, tail));
+        let lead = if part[..start].is_empty() || part[..start].ends_with("\n\n") {
+            ""
+        } else {
+            "\n\n"
+        };
+        let markup = format!("{lead}![]({path})\n\n");
+        let caret = part[..start].chars().count() + markup.chars().count();
+        part.replace_range(start..end, &markup);
+        if self.source {
+            self.caret(ctx, i, caret);
+            return;
+        }
+        let cursor_byte = start + markup.len();
+        let mut pieces = blocks(&part[..cursor_byte]);
+        pieces.push(part[cursor_byte..].to_owned());
+        let next = i + pieces.len() - 1;
+        self.parts.splice(i..=i, pieces);
+        self.session += 1;
+        self.caret(ctx, next, 0);
+    }
     fn render(&mut self, ui: &mut Ui, i: usize) -> Option<String> {
+        if let Some(path) = self.parts[i]
+            .trim()
+            .strip_prefix("![](")
+            .and_then(|s| s.strip_suffix(')'))
+            .filter(|s| s.starts_with("map.media/") && !s.contains(['\n', ')']))
+        {
+            let ctx = ui.ctx();
+            let response = match self.images.get(ctx, &self.media_doc, path, 1024) {
+                Some(Ok(image)) if !image.frames.is_empty() => {
+                    let tex = &image.frames[0].tex;
+                    ui.add(
+                        egui::Image::new((tex.id(), tex.resolution_vec2()))
+                            .max_width(ui.available_width())
+                            .sense(Sense::click()),
+                    )
+                }
+                _ => ui.add(egui::Label::new(self.parts[i].trim()).sense(Sense::click())),
+            };
+            if response.clicked() {
+                self.caret(ui.ctx(), i, end_of_text(&self.parts[i]));
+            }
+            return None;
+        }
         let mut link = None;
         self.cache.link_hooks_clear();
         for e in Parser::new_ext(
@@ -352,6 +414,7 @@ impl Writer {
         link
     }
     fn show(&mut self, ctx: &egui::Context, icons: &mut Icons) -> (bool, bool, Option<String>) {
+        self.images.begin();
         let mut done = ctx.input(|i| i.key_pressed(Key::Escape));
         let save = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
         self.navigate(ctx);
@@ -539,6 +602,8 @@ impl BigThoughts {
             cache: Default::default(),
             math: Default::default(),
             session: ctx.cumulative_frame_nr(),
+            media_doc: self.work.path.clone(),
+            images: Default::default(),
         });
         ctx.request_repaint();
     }
@@ -575,6 +640,22 @@ impl BigThoughts {
         }
     }
     pub(super) fn writer_dialog(&mut self, ctx: &egui::Context) {
+        let pasted = ctx.input_mut(|input| {
+            input
+                .events
+                .iter()
+                .position(|e| match e {
+                    egui::Event::PasteImage(_) => true,
+                    egui::Event::Paste(text) => images::svg_markup(text),
+                    _ => false,
+                })
+                .map(|i| input.events.remove(i))
+        });
+        match pasted {
+            Some(egui::Event::PasteImage(image)) => self.paste_image(ctx, &image),
+            Some(egui::Event::Paste(svg)) => self.paste_image_data(ctx, svg.as_bytes(), "svg"),
+            _ => {}
+        }
         if let Some(w) = &mut self.writer {
             let (done, save, link) = w.show(ctx, &mut self.icons);
             if done || link.is_some() {
@@ -603,6 +684,38 @@ mod tests {
         let parts = blocks(s);
         assert_eq!(parts.concat(), s);
         assert!(parts.iter().any(|s| s.contains("[ ] a\n- [x] b")));
+    }
+    #[test]
+    fn pasted_image_becomes_a_portable_markdown_block() {
+        let ctx = egui::Context::default();
+        let mut writer = Writer {
+            id: "root".into(),
+            title: "Map".into(),
+            parts: vec!["Fish text".into()],
+            active: Some(0),
+            separator: 0,
+            last_edit: None,
+            focus: false,
+            cache: Default::default(),
+            math: Default::default(),
+            source: false,
+            session: 0,
+            media_doc: PathBuf::new(),
+            images: Default::default(),
+        };
+        writer.caret(&ctx, 0, 4);
+        writer.paste_image(&ctx, "map.media/pasted-image.svg");
+        assert_eq!(
+            writer.body(),
+            "Fish\n\n![](map.media/pasted-image.svg)\n\n text"
+        );
+        assert!(
+            writer
+                .parts
+                .iter()
+                .any(|s| s.trim() == "![](map.media/pasted-image.svg)")
+        );
+        assert_eq!(writer.parts[writer.active.unwrap()], " text");
     }
     #[test]
     fn live_lines_preserve_tables_lists_code_math_and_unicode() {

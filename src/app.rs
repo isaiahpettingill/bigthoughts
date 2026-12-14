@@ -243,6 +243,8 @@ mod arrangement;
 #[cfg(not(target_os = "android"))]
 mod autosave;
 mod branches;
+#[cfg(not(target_os = "android"))]
+mod clipboard;
 mod commands;
 use commands::Panel;
 #[cfg(not(target_os = "android"))]
@@ -857,7 +859,10 @@ impl BigThoughts {
                     .find(|e| {
                         matches!(
                             e,
-                            egui::Event::Cut | egui::Event::Copy | egui::Event::Paste(_)
+                            egui::Event::Cut
+                                | egui::Event::Copy
+                                | egui::Event::Paste(_)
+                                | egui::Event::PasteImage(_)
                         )
                     })
                     .cloned()
@@ -865,7 +870,11 @@ impl BigThoughts {
             match event {
                 Some(egui::Event::Copy) => return self.copy_branches(ctx, "Copy"),
                 Some(egui::Event::Cut) => return self.copy_branches(ctx, "Cut"),
+                Some(egui::Event::Paste(s)) if images::svg_markup(&s) => {
+                    return self.paste_image_data(ctx, s.as_bytes(), "svg");
+                }
                 Some(egui::Event::Paste(s)) => return self.paste_branches(&s),
+                Some(egui::Event::PasteImage(image)) => return self.paste_image(ctx, &image),
                 _ => {}
             }
         }
@@ -1019,7 +1028,13 @@ impl BigThoughts {
                 return self.restructure(command);
             }
             "Copy" | "Cut" | "Duplicate" => return self.copy_branches(ctx, command),
-            "Paste" => return ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            "Paste" => {
+                #[cfg(not(target_os = "android"))]
+                self.request_paste(ctx);
+                #[cfg(target_os = "android")]
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                return;
+            }
             "Save" => return self.save(false),
             "Save as" => return self.save(true),
             "New" => return self.action(Action::New, ctx),
@@ -1101,6 +1116,17 @@ impl BigThoughts {
                             if ui.button("Redo").clicked() {
                                 ui.close();
                                 self.history(&ctx, true);
+                            }
+                            ui.separator();
+                            if ui
+                                .add(
+                                    egui::Button::new("Paste")
+                                        .shortcut_text(self.keys.label("Paste")),
+                                )
+                                .clicked()
+                            {
+                                ui.close();
+                                self.run_command(&ctx, "Paste");
                             }
                         });
                         ui.menu_button("Topic", |ui| self.topic_menu(ui, self.selected));
@@ -1364,6 +1390,10 @@ impl BigThoughts {
         let fields = &mut self.work.doc.topics[self.selected].fields;
         fields.insert("kind".into(), json!("callout"));
         fields.insert("pos".into(), json!([pos.x, pos.y]));
+        fields.insert(
+            "posSide".into(),
+            json!(if n.side < 0. { "left" } else { "right" }),
+        );
         fields.insert(
             "style".into(),
             json!({"shape":"rounded","fill":"#F6E6AA","textColor":"#423924","fontSize":14}),
@@ -2445,7 +2475,18 @@ impl BigThoughts {
             let pos = n.rect.center() - layout.nodes[parent].rect.center()
                 + (d.current - d.start) / self.view.zoom;
             self.commit();
+            let aligned = self
+                .work
+                .doc
+                .style
+                .get("layout")
+                .is_some_and(|v| v["alignLevels"] == true);
             if let Some(target) = hit.filter(|&i| i != d.index)
+                && !(aligned
+                    && layout
+                        .nodes
+                        .iter()
+                        .any(|n| n.i == target && n.parent == Some(parent)))
                 && !ctx.input(|i| i.modifiers.alt)
                 && !matches!(
                     self.work.doc.topics[d.index].string("kind"),
@@ -3072,6 +3113,11 @@ impl BigThoughts {
     }
 }
 impl eframe::App for BigThoughts {
+    #[cfg(not(target_os = "android"))]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.clipboard_shortcuts(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(not(target_os = "android"))]

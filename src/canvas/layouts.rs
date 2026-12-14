@@ -339,6 +339,107 @@ pub(super) fn balance_one_side(
     }
 }
 
+pub(super) fn separate_subtrees(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>]) {
+    use std::collections::BTreeMap;
+    let moved_id = doc
+        .style
+        .get("layout")
+        .and_then(|v| v["lastMoved"].as_str());
+    if !nodes.iter().skip(1).any(|n| free(&doc.topics[n.i]))
+        || nodes.iter().any(|n| !n.rect.is_finite())
+    {
+        return;
+    }
+    let mut bounds: Vec<_> = nodes.iter().map(|n| n.rect).collect();
+    let mut offsets = vec![Vec2::ZERO; nodes.len()];
+    let mut manual: Vec<_> = nodes.iter().map(|n| free(&doc.topics[n.i])).collect();
+    let mut moved: Vec<_> = nodes
+        .iter()
+        .map(|n| Some(doc.topics[n.i].id()) == moved_id)
+        .collect();
+    for i in (0..nodes.len()).rev() {
+        let siblings = &children[i];
+        if siblings.iter().any(|&j| manual[j]) {
+            let rows = siblings.iter().any(|&j| nodes[j].vertical);
+            let near = |r: Rect| if rows { r.left() } else { r.top() };
+            let far = |r: Rect| if rows { r.right() } else { r.bottom() };
+            let shift = |d| if rows { vec2(d, 0.) } else { vec2(0., d) };
+            let pad = 8.;
+            let mut order: Vec<_> = siblings
+                .iter()
+                .copied()
+                .filter(|&j| doc.topics[nodes[j].i].string("kind") != Some("summary"))
+                .collect();
+            order.sort_by_key(|&j| {
+                (
+                    if moved[j] {
+                        0
+                    } else if manual[j] {
+                        1
+                    } else {
+                        2
+                    },
+                    j,
+                )
+            });
+            let parent = nodes[i].rect;
+            let mut placed = BTreeMap::from([(near(parent).floor() as i64, vec![parent])]);
+            let mut max_span = far(parent) - near(parent);
+            for j in order {
+                let r = bounds[j];
+                let fit = |sign: f32| {
+                    let mut d = 0.;
+                    loop {
+                        let test = r.translate(shift(d));
+                        let collisions = placed
+                            .range(
+                                (near(test) - pad - max_span).floor() as i64
+                                    ..=(far(test) + pad).ceil() as i64,
+                            )
+                            .flat_map(|(_, boxes)| boxes.iter().copied())
+                            .filter(|other| test.expand(pad - 0.01).intersects(*other));
+                        let mut next = d;
+                        for other in collisions {
+                            next = if sign > 0. {
+                                next.max(far(other) + pad - near(r))
+                            } else {
+                                next.min(near(other) - pad - far(r))
+                            };
+                        }
+                        if (next - d).abs() < 0.001 {
+                            break d;
+                        }
+                        d = next;
+                    }
+                };
+                let down = fit(1.);
+                let up = if down == 0. { 0. } else { fit(-1.) };
+                let d = if down.abs() <= up.abs() { down } else { up };
+                offsets[j] += shift(d);
+                bounds[j] = r.translate(shift(d));
+                max_span = max_span.max(far(r) - near(r));
+                placed
+                    .entry(near(bounds[j]).floor() as i64)
+                    .or_default()
+                    .push(bounds[j]);
+            }
+        }
+        for &j in siblings {
+            bounds[i] = bounds[i].union(bounds[j]);
+            manual[i] |= manual[j];
+            moved[i] |= moved[j];
+        }
+    }
+    for i in 1..nodes.len() {
+        let inherited = offsets[nodes[i].parent.unwrap()];
+        offsets[i] += inherited;
+        nodes[i].rect = nodes[i].rect.translate(offsets[i]);
+        if let Some(rib) = &mut nodes[i].rib {
+            *rib += offsets[i];
+        }
+    }
+}
+
 pub struct Decoration {
     pub path: BezPath,
     pub color: Color32,

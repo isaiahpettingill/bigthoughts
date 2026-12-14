@@ -110,7 +110,110 @@ pub(super) fn placement(rect: Rect, pos: Pos2) -> &'static str {
         "top"
     }
 }
+#[cfg(test)]
+#[test]
+fn clipboard_png_preserves_transparency_and_checks_dimensions() {
+    let image = egui::ColorImage::from_rgba_unmultiplied([2, 1], &[255, 0, 0, 128, 0, 0, 0, 0]);
+    let png = clipboard_png(&image).unwrap();
+    let actual = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(actual.dimensions(), (2, 1));
+    assert_eq!(actual.as_raw(), &[255, 0, 0, 128, 0, 0, 0, 0]);
+    let too_wide = egui::ColorImage::filled([4097, 1], Color32::TRANSPARENT);
+    assert!(clipboard_png(&too_wide).is_err());
+}
+
+fn clipboard_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    use image::{
+        ExtendedColorType, ImageEncoder,
+        codecs::png::{CompressionType, FilterType, PngEncoder},
+    };
+    const MAX_PIXELS: usize = 8 * 1024 * 1024;
+    let [width, height] = image.resolution();
+    if width == 0
+        || height == 0
+        || width > 4096
+        || height > 4096
+        || width.checked_mul(height) != Some(image.pixels().len())
+        || image.pixels().len() > MAX_PIXELS
+    {
+        return Err("Clipboard image exceeds the image limit or is invalid".into());
+    }
+    let rgba: Vec<_> = image
+        .pixels()
+        .iter()
+        .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+        .collect();
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+        .write_image(&rgba, width as u32, height as u32, ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    if png.len() as u64 > media::MAX_FILE {
+        return Err("Clipboard image exceeds the file size limit".into());
+    }
+    Ok(png)
+}
+
+pub(super) fn svg_markup(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<svg ")
+        || text.starts_with("<svg>")
+        || text.starts_with("<svg\n")
+        || text.starts_with("<?xml") && text.contains("<svg")
+}
+
+fn validate_clipboard_image(bytes: &[u8], ext: &str) -> Result<(), String> {
+    if bytes.len() as u64 > media::MAX_FILE {
+        return Err("Clipboard image exceeds the file size limit".into());
+    }
+    if ext == "svg" {
+        return media::svg_check(bytes);
+    }
+    let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
+    if !matches!(
+        (ext, format),
+        ("png", image::ImageFormat::Png)
+            | ("jpg", image::ImageFormat::Jpeg)
+            | ("webp", image::ImageFormat::WebP)
+            | ("gif", image::ImageFormat::Gif)
+    ) {
+        return Err("Unrecognized clipboard image format".into());
+    }
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    if w > 4096 || h > 4096 || u64::from(w) * u64::from(h) > 8 * 1024 * 1024 {
+        return Err("Clipboard image exceeds the image limit".into());
+    }
+    Ok(())
+}
+
 impl BigThoughts {
+    pub(super) fn paste_image(&mut self, ctx: &egui::Context, image: &egui::ColorImage) {
+        match clipboard_png(image) {
+            Ok(png) => self.paste_image_data(ctx, &png, "png"),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+    pub(super) fn paste_image_data(&mut self, ctx: &egui::Context, bytes: &[u8], ext: &str) {
+        let file = validate_clipboard_image(bytes, ext).and_then(|()| {
+            media::copy_into(&self.work.path, &format!("pasted-image.{ext}"), bytes)
+        });
+        match file {
+            Ok(path) if self.writer.is_some() => {
+                self.writer.as_mut().unwrap().paste_image(ctx, &path)
+            }
+            Ok(path) => {
+                self.commit();
+                self.snapshot();
+                self.work.doc.topics[self.selected]
+                    .fields
+                    .insert("graphic".into(), json!(path));
+                self.reveal = true;
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     pub(super) fn drop_asset(
         &mut self,
         asset: Asset,
