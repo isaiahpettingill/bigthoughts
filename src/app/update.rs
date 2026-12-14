@@ -4,7 +4,6 @@ use semver::Version;
 use std::{
     fs,
     io::{Read, Write},
-    process::Command,
     sync::mpsc,
 };
 #[cfg(target_os = "windows")]
@@ -146,7 +145,107 @@ fn running_appimage() -> Option<PathBuf> {
             .is_some_and(|e| e.eq_ignore_ascii_case("AppImage")))
     .then_some(path)
 }
-fn install(r: Release, target: PathBuf) -> Result<()> {
+const STAGING_PREFIX: &str = "bigthoughts-update-";
+
+enum Target {
+    #[cfg(target_os = "windows")]
+    Windows(PathBuf),
+    #[cfg(target_os = "linux")]
+    AppImage(PathBuf),
+    #[cfg(not(target_os = "windows"))]
+    Download(PathBuf),
+}
+
+struct Prepared {
+    _dir: tempfile::TempDir,
+    asset: PathBuf,
+    target: Target,
+}
+
+impl Prepared {
+    fn apply(self, map: Option<PathBuf>) -> Result<()> {
+        match self.target {
+            #[cfg(target_os = "windows")]
+            Target::Windows(exe) => {
+                crate::background_command(&self.asset)
+                    .args(["/S", "/BTUPDATE=1"])
+                    .env("BIGTHOUGHTS_UPDATE_PID", std::process::id().to_string())
+                    .env("BIGTHOUGHTS_UPDATE_EXE", exe)
+                    .env(
+                        "BIGTHOUGHTS_UPDATE_MAP",
+                        map.as_deref().unwrap_or(Path::new("")),
+                    )
+                    .spawn()
+                    .map_err(err)?;
+                // NSIS is using this file until the update and restart have finished.
+                self._dir.keep();
+            }
+            #[cfg(target_os = "linux")]
+            Target::AppImage(path) => {
+                fs::rename(&self.asset, &path).map_err(err)?;
+                *RESTART.lock().expect("restart lock") = Some((path, map));
+            }
+            #[cfg(not(target_os = "windows"))]
+            Target::Download(_) => unreachable!(),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn startup_update_status() -> Option<String> {
+    if let Some(dir) = std::env::var_os("BIGTHOUGHTS_UPDATE_CLEANUP").map(PathBuf::from) {
+        std::thread::spawn(move || {
+            let parent = dir.parent().and_then(|p| fs::canonicalize(p).ok());
+            if parent.is_none()
+                || parent != fs::canonicalize(std::env::temp_dir()).ok()
+                || !dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with(STAGING_PREFIX))
+                || !fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir())
+            {
+                return;
+            }
+            // The previous process can still have the installer open briefly.
+            for _ in 0..30 {
+                match fs::remove_file(dir.join(SETUP)) {
+                    Ok(()) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+            let _ = fs::remove_dir(dir);
+        });
+    }
+    (std::env::var_os("BIGTHOUGHTS_UPDATE_FAILED").as_deref() == Some(std::ffi::OsStr::new("1")))
+        .then(|| {
+            "Update could not be installed. Close other BigThoughts windows and try again.".into()
+        })
+}
+
+#[cfg(target_os = "linux")]
+static RESTART: std::sync::Mutex<Option<(PathBuf, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn restart_appimage() {
+    use std::os::unix::process::CommandExt;
+    let Some((exe, map)) = RESTART.lock().expect("restart lock").take() else {
+        return;
+    };
+    let mut command = std::process::Command::new(exe);
+    if let Some(map) = map {
+        command.arg(map);
+    }
+    // An AppImage runtime must populate these for its own mounted image.
+    for name in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        command.env_remove(name);
+    }
+    let error = command.exec();
+    eprintln!("Could not restart BigThoughts: {error}");
+}
+
+fn prepare(r: Release, target: Target) -> Result<Outcome> {
     let url = format!(
         "https://github.com/{REPO}/releases/download/{}/{}",
         r.tag, r.asset
@@ -157,8 +256,21 @@ fn install(r: Release, target: PathBuf) -> Result<()> {
     if !windows_signature::verify(&bytes, &fetch(&format!("{url}.sig"), 4096)?) {
         return Err("Invalid Windows update signature".into());
     }
-    let parent = target.parent().ok_or("Missing update folder")?;
-    let dir = tempfile::tempdir_in(parent).map_err(err)?;
+    let location = match &target {
+        #[cfg(target_os = "windows")]
+        Target::Windows(_) => std::env::temp_dir(),
+        #[cfg(target_os = "linux")]
+        Target::AppImage(path) => path.parent().ok_or("Missing update folder")?.to_path_buf(),
+        #[cfg(not(target_os = "windows"))]
+        Target::Download(path) => path
+            .parent()
+            .ok_or("Missing download folder")?
+            .to_path_buf(),
+    };
+    let dir = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(location)
+        .map_err(err)?;
     let path = dir.path().join(r.asset);
     let mut file = fs::File::create_new(&path).map_err(err)?;
     file.write_all(&bytes).map_err(err)?;
@@ -171,7 +283,7 @@ fn install(r: Release, target: PathBuf) -> Result<()> {
         let sig = dir.path().join("image.asc");
         fs::write(&key, keyring()?).map_err(err)?;
         fs::write(&sig, fetch(&format!("{url}.asc"), 65536)?).map_err(err)?;
-        let ok = Command::new("gpgv")
+        let ok = std::process::Command::new("gpgv")
             .arg("--keyring")
             .arg(&key)
             .arg(&sig)
@@ -182,28 +294,40 @@ fn install(r: Release, target: PathBuf) -> Result<()> {
             return Err("Invalid AppImage signature".into());
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(err)?;
-        fs::rename(path, target).map_err(err)?;
     }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new(&path).spawn().map_err(err)?;
-        dir.keep();
+    #[cfg(not(target_os = "windows"))]
+    if let Target::Download(dest) = target {
+        fs::rename(path, dest).map_err(err)?;
+        return Ok(Outcome::Downloaded);
     }
-    Ok(())
+    Ok(Outcome::Ready(Prepared {
+        _dir: dir,
+        asset: path,
+        target,
+    }))
+}
+
+enum Outcome {
+    Checked(Option<Release>),
+    Ready(Prepared),
+    #[cfg(not(target_os = "windows"))]
+    Downloaded,
+}
+pub(super) enum Event {
+    Ready,
+    Notice(String),
 }
 #[derive(Default)]
 pub(super) struct Updater {
-    rx: Option<mpsc::Receiver<Result<Option<Release>>>>,
+    rx: Option<mpsc::Receiver<Result<Outcome>>>,
+    staged: Option<Prepared>,
     available: Option<Release>,
     quiet: bool,
     installing: bool,
+    error: Option<String>,
 }
 impl Updater {
-    fn task(
-        &mut self,
-        ctx: &egui::Context,
-        f: impl FnOnce() -> Result<Option<Release>> + Send + 'static,
-    ) {
+    fn task(&mut self, ctx: &egui::Context, f: impl FnOnce() -> Result<Outcome> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         let ctx = ctx.clone();
@@ -225,39 +349,47 @@ impl Updater {
         self.available = None;
         self.quiet = quiet;
         self.installing = false;
-        self.task(ctx, latest);
+        self.task(ctx, || latest().map(Outcome::Checked));
     }
     pub(super) fn prompt(&self) -> bool {
         self.available.is_some() || self.rx.is_some() && !self.quiet
     }
-    pub(super) fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
+    pub(super) fn apply(&mut self, map: Option<PathBuf>) -> Result<()> {
+        self.staged.take().ok_or("No prepared update")?.apply(map)
+    }
+    pub(super) fn cancel(&mut self) {
+        self.staged = None;
+    }
+    pub(super) fn poll(&mut self, ctx: &egui::Context) -> Option<Event> {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(result) => {
                     self.rx = None;
                     match result {
-                        Ok(Some(r)) => self.available = Some(r),
-                        Ok(None) if self.installing => {
-                            return Some(
-                                if cfg!(target_os = "windows") {
-                                    "Installer started. Close BigThoughts to complete installation."
-                                } else {
-                                    "Update verified and saved. Launch the new AppImage to use it."
-                                }
-                                .into(),
-                            );
+                        Ok(Outcome::Checked(Some(r))) => self.available = Some(r),
+                        Ok(Outcome::Ready(update)) => {
+                            self.staged = Some(update);
+                            return Some(Event::Ready);
                         }
-                        Ok(None) if !self.quiet => {
-                            return Some(format!("BigThoughts {CURRENT} is up to date."));
+                        #[cfg(not(target_os = "windows"))]
+                        Ok(Outcome::Downloaded) => {
+                            return Some(Event::Notice("AppImage verified and saved.".into()));
                         }
-                        Err(e) if !self.quiet => return Some(format!("Update: {e}")),
+                        Ok(Outcome::Checked(None)) if !self.quiet => {
+                            return Some(Event::Notice(format!(
+                                "BigThoughts {CURRENT} is up to date."
+                            )));
+                        }
+                        Err(e) if !self.quiet => {
+                            return Some(Event::Notice(format!("Update: {e}")));
+                        }
                         _ => {}
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(_) => {
                     self.rx = None;
-                    return Some("Update worker stopped".into());
+                    return Some(Event::Notice("Update worker stopped".into()));
                 }
             }
         }
@@ -285,17 +417,16 @@ impl Updater {
                         })
                         .clicked()
                     {
-                        let target = if r.asset == SETUP {
-                            Some(std::env::temp_dir().join(SETUP))
-                        } else {
-                            image
-                                .or_else(|| rfd::FileDialog::new().set_file_name(IMAGE).save_file())
-                        };
-                        if let Some(target) = target {
-                            self.available = None;
-                            self.quiet = false;
-                            self.installing = true;
-                            self.task(ctx, move || install(r, target).map(|_| None));
+                        let target = choose_target(image);
+                        match target {
+                            Ok(Some(target)) => {
+                                self.available = None;
+                                self.quiet = false;
+                                self.installing = true;
+                                self.task(ctx, move || prepare(r, target));
+                            }
+                            Ok(None) => {}
+                            Err(e) => self.error = Some(e),
                         }
                     }
                 });
@@ -310,9 +441,31 @@ impl Updater {
                 });
             }
         });
-        None
+        self.error
+            .take()
+            .map(|e| Event::Notice(format!("Update: {e}")))
     }
 }
+
+fn choose_target(image: Option<PathBuf>) -> Result<Option<Target>> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = image;
+        return std::env::current_exe()
+            .map(|p| Some(Target::Windows(p)))
+            .map_err(err);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(path) = image {
+        return Ok(Some(Target::AppImage(path)));
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(rfd::FileDialog::new()
+        .set_file_name(IMAGE)
+        .save_file()
+        .map(Target::Download))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +492,27 @@ mod tests {
             .push(json!({"name":format!("{SETUP}.sig")}));
         assert!(parse(&v, "1.0.0", SETUP).unwrap().is_some());
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn verified_appimage_is_replaced_only_at_handoff_and_reopens_the_map() {
+        let folder = tempfile::tempdir().unwrap();
+        let app = folder.path().join("BigThoughts.AppImage");
+        let map = folder.path().join("Study Notes.bts");
+        fs::write(&app, b"old app").unwrap();
+        let staged = tempfile::tempdir_in(folder.path()).unwrap();
+        let asset = staged.path().join(IMAGE);
+        fs::write(&asset, b"verified update").unwrap();
+        let update = Prepared {
+            _dir: staged,
+            asset,
+            target: Target::AppImage(app.clone()),
+        };
+        assert_eq!(fs::read(&app).unwrap(), b"old app");
+        update.apply(Some(map.clone())).unwrap();
+        assert_eq!(fs::read(&app).unwrap(), b"verified update");
+        assert_eq!(RESTART.lock().unwrap().take(), Some((app, Some(map))));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn public_key_is_embedded() {

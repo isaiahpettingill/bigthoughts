@@ -28,6 +28,8 @@ enum Action {
     Open(PathBuf),
     #[cfg(target_os = "android")]
     Browse,
+    #[cfg(not(target_os = "android"))]
+    ApplyUpdate,
     Quit,
 }
 struct Draft {
@@ -272,6 +274,8 @@ mod themes;
 mod tools;
 #[cfg(not(target_os = "android"))]
 mod update;
+#[cfg(target_os = "linux")]
+pub(crate) use update::restart_appimage;
 mod writer;
 use images::Asset;
 pub struct BigThoughts {
@@ -338,6 +342,9 @@ pub struct BigThoughts {
 }
 impl BigThoughts {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "windows")]
+        let mut notice = update::startup_update_status();
+        #[cfg(not(target_os = "windows"))]
         let mut notice = None;
         let gpu = cc
             .wgpu_render_state
@@ -573,6 +580,17 @@ impl BigThoughts {
                     self.recent.remember(&path);
                 }
                 result
+            }
+            #[cfg(not(target_os = "android"))]
+            Action::ApplyUpdate => {
+                let map = (!self.work.unsaved).then(|| self.work.destination().to_owned());
+                if let Err(e) = self.updater.apply(map) {
+                    self.notice = Some(format!("Update: {e}"));
+                } else {
+                    self.closing = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return;
             }
             Action::Quit => {
                 self.closing = true;
@@ -3272,9 +3290,12 @@ impl eframe::App for BigThoughts {
             && self.notice.is_none()
             && !self.keys.open
             && self.draft.is_none()
-            && let Some(msg) = self.updater.poll(&ctx)
+            && let Some(event) = self.updater.poll(&ctx)
         {
-            self.notice = Some(msg);
+            match event {
+                update::Event::Ready => self.action(Action::ApplyUpdate, &ctx),
+                update::Event::Notice(text) => self.notice = Some(text),
+            }
         }
         #[cfg(not(target_os = "android"))]
         self.maybe_autosave(&ctx);
@@ -3306,6 +3327,10 @@ impl eframe::App for BigThoughts {
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
+                        #[cfg(not(target_os = "android"))]
+                        if matches!(action, Action::ApplyUpdate) {
+                            self.updater.cancel();
+                        }
                         self.pending = None;
                     }
                     if ui.button("Discard").clicked() {

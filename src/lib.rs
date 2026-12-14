@@ -20,7 +20,7 @@ const VERSION: &str = match option_env!("BIGTHOUGHTS_VERSION") {
 };
 
 #[cfg(not(target_os = "android"))]
-fn background_command(program: &str) -> std::process::Command {
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let command = std::process::Command::new(program);
     #[cfg(target_os = "windows")]
     let command = {
@@ -34,11 +34,14 @@ fn background_command(program: &str) -> std::process::Command {
 }
 
 pub fn run_desktop() -> eframe::Result {
-    eframe::run_native(
+    let result = eframe::run_native(
         "BigThoughts",
         options(),
         Box::new(|cc| Ok(Box::new(app::BigThoughts::new(cc)))),
-    )
+    );
+    #[cfg(target_os = "linux")]
+    app::restart_appimage();
+    result
 }
 fn options() -> eframe::NativeOptions {
     eframe::NativeOptions {
