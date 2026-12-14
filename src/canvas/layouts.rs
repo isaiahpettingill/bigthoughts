@@ -345,14 +345,15 @@ pub(super) fn separate_subtrees(doc: &Document, nodes: &mut [Node], children: &[
         .style
         .get("layout")
         .and_then(|v| v["lastMoved"].as_str());
-    if !nodes.iter().skip(1).any(|n| free(&doc.topics[n.i]))
+    let needs_room = |t: &Topic| free(t) || t.fields.get("reverseSide") == Some(&Value::Bool(true));
+    if !nodes.iter().skip(1).any(|n| needs_room(&doc.topics[n.i]))
         || nodes.iter().any(|n| !n.rect.is_finite())
     {
         return;
     }
     let mut bounds: Vec<_> = nodes.iter().map(|n| n.rect).collect();
     let mut offsets = vec![Vec2::ZERO; nodes.len()];
-    let mut manual: Vec<_> = nodes.iter().map(|n| free(&doc.topics[n.i])).collect();
+    let mut manual: Vec<_> = nodes.iter().map(|n| needs_room(&doc.topics[n.i])).collect();
     let mut moved: Vec<_> = nodes
         .iter()
         .map(|n| Some(doc.topics[n.i].id()) == moved_id)

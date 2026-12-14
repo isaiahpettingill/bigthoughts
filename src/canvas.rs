@@ -287,6 +287,18 @@ impl Layout {
             None
         };
         let numbering = layouts::numbering(doc);
+        let balanced = doc
+            .style
+            .get("layout")
+            .and_then(|v| v["balanced"].as_bool())
+            .unwrap_or(true);
+        let nested_side = |parent: f32, t: &Topic| {
+            if t.fields.get("reverseSide") == Some(&serde_json::Value::Bool(true)) {
+                -parent
+            } else {
+                parent
+            }
+        };
         let compact = doc
             .style
             .get("layout")
@@ -330,11 +342,8 @@ impl Layout {
                         Some("left") => -1.,
                         Some("right") => 1.,
                         _ => {
-                            if which % 2 == 0 {
-                                1.
-                            } else {
-                                -1.
-                            }
+                            // Manual layouts never derive a side from the insertion or display order.
+                            if !balanced || which % 2 == 0 { 1. } else { -1. }
                         }
                     };
                     let c = palette
@@ -419,11 +428,6 @@ impl Layout {
             .get("layout")
             .and_then(|v| v["direction"].as_str())
             .unwrap_or("balanced");
-        let balanced = doc
-            .style
-            .get("layout")
-            .and_then(|v| v["balanced"].as_bool())
-            .unwrap_or(true);
         let mut loads = [0f32; 2];
         let mut free = vec![];
         // Measure visible subtrees first. Place locked branches before allocating free ones.
@@ -488,11 +492,12 @@ impl Layout {
         if align {
             for i in 1..nodes.len() {
                 let parent = nodes[i].parent.unwrap();
-                if parent != 0 {
-                    nodes[i].side = nodes[parent].side;
-                }
                 let t = &doc.topics[nodes[i].i];
+                if parent != 0 {
+                    nodes[i].side = nested_side(nodes[parent].side, t);
+                }
                 grid[i] = grid[parent]
+                    && (parent == 0 || nodes[i].side == nodes[parent].side)
                     && !(t.fields.get("pinned").is_some_and(|v| v == true)
                         || matches!(t.string("kind"), Some("floating" | "callout" | "summary")));
                 if grid[i] {
@@ -510,9 +515,10 @@ impl Layout {
         }
         for i in 0..nodes.len() {
             let p = nodes[i].rect;
+            let parent_side = nodes[i].side;
             if i != 0 {
                 for &j in &children[i] {
-                    nodes[j].side = nodes[i].side;
+                    nodes[j].side = nested_side(parent_side, &doc.topics[nodes[j].i]);
                 }
             }
             for side in [-1., 1.] {
@@ -564,13 +570,16 @@ impl Layout {
                             _ => x.signum(),
                         };
                         let x = if i != 0 && t.string("kind") != Some("floating") {
-                            x * reference_side * side
+                            x * reference_side * parent_side
                         } else {
                             x
                         };
                         center = p.center() + vec2(x, a[1].as_f64().unwrap_or(0.) as f32);
                     }
-                    if i == 0 && center.x != p.center().x {
+                    let manual_position = t.fields.get("pinned")
+                        == Some(&serde_json::Value::Bool(true))
+                        && !matches!(t.string("kind"), Some("floating" | "callout" | "summary"));
+                    if (i == 0 || !balanced && manual_position) && center.x != p.center().x {
                         n.side = (center.x - p.center().x).signum();
                     }
                     n.rect = Rect::from_center_size(center, n.rect.size());

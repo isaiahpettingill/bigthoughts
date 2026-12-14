@@ -2475,18 +2475,17 @@ impl BigThoughts {
             let pos = n.rect.center() - layout.nodes[parent].rect.center()
                 + (d.current - d.start) / self.view.zoom;
             self.commit();
-            let aligned = self
-                .work
-                .doc
-                .style
-                .get("layout")
-                .is_some_and(|v| v["alignLevels"] == true);
+            let settings = self.work.doc.style.get("layout");
+            let aligned = settings.is_some_and(|v| v["alignLevels"] == true);
+            let manual = settings.is_some_and(|v| v["balanced"] == false);
+            let crossed = manual && !n.vertical && pos.x.abs() >= 1. && pos.x.signum() != n.side;
             if let Some(target) = hit.filter(|&i| i != d.index)
-                && !(aligned
-                    && layout
-                        .nodes
-                        .iter()
-                        .any(|n| n.i == target && n.parent == Some(parent)))
+                && !(crossed
+                    || (aligned || manual)
+                        && layout
+                            .nodes
+                            .iter()
+                            .any(|n| n.i == target && n.parent == Some(parent)))
                 && !ctx.input(|i| i.modifiers.alt)
                 && !matches!(
                     self.work.doc.topics[d.index].string("kind"),

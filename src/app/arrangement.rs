@@ -51,6 +51,8 @@ fn assign(doc: &mut Document, i: usize, key: &str) {
     f.remove("pinned");
     f.remove("pos");
     f.remove("posSide");
+    f.remove("frozen");
+    f.remove("reverseSide");
     if key == "auto" {
         f.remove("side");
         f.remove("sideLocked");
@@ -113,20 +115,36 @@ fn place_aligned(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> us
         doc.topics[i].fields.remove(key);
     }
     if layout.nodes[parent].i == 0 && !n.vertical {
-        let x = match direction(doc) {
-            "left" => -pos.x.abs().max(1.),
-            "right" => pos.x.abs().max(1.),
-            _ => pos.x,
+        let x = if automatic(doc) {
+            match direction(doc) {
+                "left" => -pos.x.abs().max(1.),
+                "right" => pos.x.abs().max(1.),
+                _ => pos.x,
+            }
+        } else if pos.x.abs() < 1. {
+            n.side
+        } else {
+            pos.x
         };
         return move_branch(doc, layout, i, vec2(x, pos.y));
     }
+    let target_side = if !automatic(doc) && !n.vertical && pos.x.abs() >= 1. {
+        let side = pos.x.signum();
+        let fields = &mut doc.topics[i].fields;
+        if side != layout.nodes[parent].side {
+            fields.insert("reverseSide".into(), json!(true));
+        } else {
+            fields.remove("reverseSide");
+        }
+        Some(side)
+    } else {
+        None
+    };
     let coordinate = |p: Pos2| if n.vertical { p.x } else { p.y };
     let mut at = i;
-    for sibling in layout
-        .nodes
-        .iter()
-        .filter(|s| s.parent == Some(parent) && s.i != i)
-    {
+    for sibling in layout.nodes.iter().filter(|s| {
+        s.parent == Some(parent) && s.i != i && target_side.is_none_or(|side| s.side == side)
+    }) {
         if matches!(
             doc.topics[sibling.i].string("kind"),
             Some("floating" | "callout" | "summary")
@@ -165,7 +183,8 @@ impl BigThoughts {
                     .unwrap_or_default() as f32,
             )
         } else if !auto || t.fields.get("sideLocked").is_some_and(|v| v == true) {
-            t.string("side").unwrap_or("auto")
+            t.string("side")
+                .unwrap_or(if auto { "auto" } else { "right" })
         } else {
             "auto"
         }
@@ -281,7 +300,8 @@ impl BigThoughts {
             if mode == "manual" {
                 let v = n.rect.center() - l.nodes[p].rect.center();
                 t.fields.insert("pos".into(), json!([v.x, v.y]));
-                t.fields.insert("posSide".into(), json!(side_name(n.side)));
+                t.fields
+                    .insert("posSide".into(), json!(side_name(l.nodes[p].side)));
                 t.fields.insert("pinned".into(), json!(true));
                 t.fields.insert("frozen".into(), true.into());
             } else if t.fields.remove("frozen").is_some() || mode == "full" {
@@ -338,23 +358,22 @@ impl BigThoughts {
         } else {
             previous
         };
-        let side = if previous != 0 {
-            doc.topics[previous].string("side")
-        } else {
-            None
-        }
-        .unwrap_or_else(|| {
-            if doc.topics[..at]
-                .iter()
-                .filter(|t| t.depth == 1)
-                .count()
-                .is_multiple_of(2)
-            {
-                "right"
-            } else {
-                "left"
+        let side = match direction(doc) {
+            mode @ ("left" | "right") => mode,
+            _ if previous == 0 => "right",
+            _ => {
+                let t = &doc.topics[previous];
+                if t.fields.get("pinned") == Some(&Value::Bool(true))
+                    && let Some(x) = t.fields.get("pos").and_then(|v| v[0].as_f64())
+                {
+                    side_name(x as f32)
+                } else {
+                    t.string("side")
+                        .filter(|s| matches!(*s, "left" | "right"))
+                        .unwrap_or("right")
+                }
             }
-        });
+        };
         let value = json!(side);
         doc.topics[at].fields.insert("side".into(), value);
     }
@@ -371,22 +390,36 @@ impl BigThoughts {
             self.reveal = true;
             return;
         }
+        let node = layout.nodes.iter().find(|n| n.i == i);
+        let crosses =
+            !automatic(doc) && pos.x.abs() >= 1. && node.is_some_and(|n| n.side != pos.x.signum());
         let manual = self.focus == 0
-            && !doc
-                .style
-                .get("layout")
-                .is_some_and(|v| v["auto"] == "manual")
+            && (crosses
+                || !doc
+                    .style
+                    .get("layout")
+                    .is_some_and(|v| v["auto"] == "manual"))
+            && !node.is_some_and(|n| n.vertical)
             && t.depth == 1
             && (!automatic(doc) || direction(doc) != "balanced")
             && branch(doc, i).is_some();
         if manual {
-            self.selected = move_branch(doc, layout, i, pos);
+            let x = if pos.x.abs() < 1. {
+                node.map_or(1., |n| n.side)
+            } else {
+                pos.x
+            };
+            self.selected = move_branch(doc, layout, i, vec2(x, pos.y));
         } else {
             let t = &mut doc.topics[i];
             t.fields.remove("frozen");
+            t.fields.remove("reverseSide");
             t.fields.insert("pos".into(), json!([pos.x, pos.y]));
-            if let Some(n) = layout.nodes.iter().find(|n| n.i == i) {
-                t.fields.insert("posSide".into(), json!(side_name(n.side)));
+            if let Some(parent) = node.and_then(|n| n.parent) {
+                t.fields.insert(
+                    "posSide".into(),
+                    json!(side_name(layout.nodes[parent].side)),
+                );
             }
             t.fields.insert("pinned".into(), true.into());
             let id = t.id().to_owned();
@@ -423,6 +456,75 @@ mod tests {
         assert!(d.topics[moved].fields.get("pinned").is_none());
         let l = Layout::build(&d, 0);
         assert_eq!(l.nodes[moved].rect.left(), l.nodes[moved - 1].rect.left());
+    }
+    #[test]
+    fn adding_a_right_branch_does_not_flip_existing_manual_branches() {
+        let mut d = Document::new();
+        for name in ["Left", "Existing right", "Existing unset"] {
+            d.insert(d.topics.len(), 1, name);
+        }
+        d.topics[1].fields.insert("side".into(), "left".into());
+        d.topics[2].fields.insert("side".into(), "right".into());
+        d.style.insert("layout".into(), json!({"balanced":false}));
+        let sides = |d: &Document| {
+            Layout::build(d, 0)
+                .nodes
+                .into_iter()
+                .skip(1)
+                .map(|n| (d.topics[n.i].title.clone(), n.side))
+                .collect::<HashMap<_, _>>()
+        };
+        let before = sides(&d);
+        let i = d.insert(1, 1, "New right");
+        d.topics[i].fields.insert("side".into(), "right".into());
+        let after = sides(&d);
+        assert_eq!(after["New right"], 1.);
+        for (name, side) in before {
+            assert_eq!(after[&name], side);
+        }
+    }
+    #[test]
+    fn manual_aligned_drag_can_cross_to_either_side_and_flip_descendants() {
+        let mut d = Document::new();
+        for (depth, name) in [
+            (1, "Moving"),
+            (2, "Pinned child"),
+            (3, "Leaf"),
+            (1, "Stays right"),
+        ] {
+            d.insert(d.topics.len(), depth, name);
+        }
+        d.topics[2].fields.insert("pinned".into(), true.into());
+        d.topics[2].fields.insert("pos".into(), json!([240, 40]));
+        d.topics[2].fields.insert("posSide".into(), "right".into());
+        d.style.insert(
+            "layout".into(),
+            json!({"direction":"right","balanced":false,"alignLevels":true}),
+        );
+        let mut moving = 1;
+        for target in [-1., 1.] {
+            let layout = Layout::build(&d, 0);
+            moving = place_aligned(&mut d, &layout, moving, vec2(target * 350., 90.));
+            let layout = Layout::build(&d, 0);
+            let node = |i| layout.nodes.iter().find(|n| n.i == i).unwrap();
+            for i in moving..=moving + 2 {
+                assert_eq!(node(i).side, target);
+            }
+            assert!(
+                (node(moving + 1).rect.center().x - node(moving).rect.center().x) * target > 0.
+            );
+            assert_eq!(
+                node(
+                    d.topics
+                        .iter()
+                        .position(|t| t.title == "Stays right")
+                        .unwrap()
+                )
+                .side,
+                1.
+            );
+        }
+        assert!(!automatic(&d));
     }
     #[test]
     fn moving_one_branch_out_of_a_one_sided_map_keeps_the_others_in_place() {

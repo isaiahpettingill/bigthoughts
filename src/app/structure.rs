@@ -7,7 +7,14 @@ fn parent(d: &Document, i: usize) -> usize {
         .unwrap_or(0)
 }
 fn clear_position(t: &mut Topic) {
-    for k in ["pinned", "pos", "side", "sideLocked"] {
+    for k in [
+        "pinned",
+        "pos",
+        "posSide",
+        "side",
+        "sideLocked",
+        "reverseSide",
+    ] {
         t.fields.remove(k);
     }
 }
@@ -43,7 +50,14 @@ fn insert_parent(d: &mut Document, i: usize) {
         t.depth += 1;
     }
     d.insert(i, depth, "");
-    for key in ["side", "pos", "pinned", "sideLocked"] {
+    for key in [
+        "side",
+        "pos",
+        "posSide",
+        "pinned",
+        "sideLocked",
+        "reverseSide",
+    ] {
         if let Some(v) = d.topics[i + 1].fields.remove(key) {
             d.topics[i].fields.insert(key.into(), v);
         }
@@ -263,7 +277,11 @@ impl BigThoughts {
                 t.fields.insert("pos".into(), json!([off.x, off.y]));
                 t.fields.insert(
                     "posSide".into(),
-                    json!(if n.side < 0. { "left" } else { "right" }),
+                    json!(if l.nodes[p].side < 0. {
+                        "left"
+                    } else {
+                        "right"
+                    }),
                 );
                 t.fields.insert("pinned".into(), json!(true));
             }
