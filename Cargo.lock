@@ -295,6 +295,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "android-activity",
+ "aws-lc-rs",
  "base64 0.22.1",
  "eframe",
  "egui_commonmark",

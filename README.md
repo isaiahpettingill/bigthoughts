@@ -65,7 +65,7 @@ Shortcuts follow [Mindroot’s keyboard workflow](https://github.com/falhad/mind
 
 Desktop release builds check the public GitHub Releases endpoint at startup. File → Check for updates runs a manual check. Updates require confirmation. Each push or manual run on `main` publishes a GitHub Release after all three signed packages pass verification. CI adds the workflow run number to the Cargo patch version (e.g. 0.1.0 + run 42 → v0.1.42) and embeds it in every package. A manually pushed version tag must match Cargo.toml. Rerunning a published build leaves its release intact. No credentials or map data are sent by the updater.
 
-Desktop downloads are size- and SHA-256-checked against GitHub metadata. Linux verifies the detached signature with `gpgv` and the bundled public key, replacing a running AppImage atomically for the next launch. Other Linux builds offer a verified AppImage download. Windows requires a trusted Authenticode signature matching the bundled certificate before starting the installer. Android checks manually and hands the APK download to the system for installation.
+Desktop downloads are size- and SHA-256-checked against GitHub metadata. Linux verifies the detached signature with `gpgv` and the bundled public key, replacing a running AppImage atomically for the next launch. Other Linux builds offer a verified AppImage download. Windows verifies a detached signature against the bundled release key before starting the Authenticode-signed installer. Android checks manually and hands the APK download to the system for installation.
 
 ## Platforms
 

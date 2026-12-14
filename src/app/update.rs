@@ -7,6 +7,9 @@ use std::{
     process::Command,
     sync::mpsc,
 };
+#[cfg(target_os = "windows")]
+mod windows_signature;
+
 const REPO: &str = "isaiahpettingill/bigthoughts";
 const CURRENT: &str = crate::VERSION;
 const IMAGE: &str = "BigThoughts-x86_64.AppImage";
@@ -39,8 +42,13 @@ fn parse(v: &Value, current: &str, asset: &'static str) -> Result<Option<Release
         .iter()
         .find(|a| a["name"] == asset)
         .ok_or("No package for this platform")?;
-    if asset == IMAGE && !assets.iter().any(|a| a["name"] == format!("{IMAGE}.asc")) {
-        return Err("Missing AppImage signature".into());
+    let signature = if asset == IMAGE {
+        "BigThoughts-x86_64.AppImage.asc"
+    } else {
+        "BigThoughts-x64-Setup.exe.sig"
+    };
+    if !assets.iter().any(|a| a["name"] == signature) {
+        return Err("Missing update signature".into());
     }
     let size = a["size"]
         .as_u64()
@@ -145,6 +153,10 @@ fn install(r: Release, target: PathBuf) -> Result<()> {
     );
     let bytes = fetch(&url, r.size)?;
     check_bytes(&r, &bytes)?;
+    #[cfg(target_os = "windows")]
+    if !windows_signature::verify(&bytes, &fetch(&format!("{url}.sig"), 4096)?) {
+        return Err("Invalid Windows update signature".into());
+    }
     let parent = target.parent().ok_or("Missing update folder")?;
     let dir = tempfile::tempdir_in(parent).map_err(err)?;
     let path = dir.path().join(r.asset);
@@ -174,23 +186,6 @@ fn install(r: Release, target: PathBuf) -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        let pinned = media::digest(include_bytes!("../../packaging/signing/windows.cer"));
-        let verify = r#"
-            $ErrorActionPreference='Stop'
-            $s=Get-AuthenticodeSignature -LiteralPath $env:BT_INSTALLER
-            $sha=[Security.Cryptography.SHA256]::Create()
-            $id=[BitConverter]::ToString($sha.ComputeHash($s.SignerCertificate.RawData)).Replace('-','')
-            if ($s.Status -ne 'Valid' -or $id -ne $env:BT_SIGNER) {exit 1}
-        "#;
-        let status = crate::background_command("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", verify])
-            .env("BT_INSTALLER", &path)
-            .env("BT_SIGNER", pinned)
-            .status()
-            .map_err(err)?;
-        if !status.success() {
-            return Err("Windows signature could not be verified".into());
-        }
         Command::new(&path).spawn().map_err(err)?;
         dir.keep();
     }
@@ -333,6 +328,16 @@ mod tests {
         v["tag_name"] = json!("v2.0.0");
         v["assets"].as_array_mut().unwrap().pop();
         assert!(parse(&v, "1.0.0", IMAGE).is_err());
+    }
+    #[test]
+    fn windows_installer_requires_detached_signature() {
+        let mut v = json!({"tag_name":"v1.1.0","assets":[{"name":SETUP,"digest":format!("sha256:{}",media::digest(b"package")),"size":7}]});
+        assert!(parse(&v, "1.0.0", SETUP).is_err());
+        v["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":format!("{SETUP}.sig")}));
+        assert!(parse(&v, "1.0.0", SETUP).unwrap().is_some());
     }
     #[cfg(target_os = "linux")]
     #[test]

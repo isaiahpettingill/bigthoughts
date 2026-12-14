@@ -141,6 +141,7 @@ jobs:
             Sign-Package 'dist/BigThoughts-x64.exe'
             & $makensis /V3 packaging/windows/bigthoughts.nsi
             Sign-Package 'dist/BigThoughts-x64-Setup.exe'
+            & ./packaging/windows/sign-update.ps1 -Installer 'dist/BigThoughts-x64-Setup.exe' -Pfx $pfx -Password $password
           } finally {
             Remove-Item $pfx, $rootPath -ErrorAction SilentlyContinue
           }
@@ -150,6 +151,7 @@ jobs:
           path: |
             dist/BigThoughts-x64.exe
             dist/BigThoughts-x64-Setup.exe
+            dist/BigThoughts-x64-Setup.exe.sig
           if-no-files-found: error
           compression-level: 0
 
@@ -263,7 +265,8 @@ jobs:
           if ! gh release create "$TAG" --title "BigThoughts $TAG" --generate-notes "${flags[@]}" \
             dist/BigThoughts-x86_64.AppImage dist/BigThoughts-x86_64.AppImage.asc \
             dist/BigThoughts-Linux-x86_64.tar.gz dist/BigThoughts-Linux-x86_64.tar.gz.asc \
-            dist/BigThoughts-x64.exe dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk; then
+            dist/BigThoughts-x64.exe dist/BigThoughts-x64-Setup.exe dist/BigThoughts-x64-Setup.exe.sig \
+            dist/BigThoughts-android-arm64.apk; then
             # A push can supersede this run while assets are being downloaded.
             if superseded && ! gh release view "$TAG" >/dev/null 2>&1; then
               echo "Skipping $TAG: main advanced before the release could be created."
