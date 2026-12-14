@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.bigthoughts.map">
+    <comment>BigThoughts Map</comment>
+    <icon name="io.github.isaiahpettingill.BigThoughts"/>
+    <glob pattern="*.bts"/>
+    <glob pattern="*.bigthoughts"/>
+  </mime-type>
+</mime-info>

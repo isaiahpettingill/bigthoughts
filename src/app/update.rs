@@ -130,7 +130,7 @@ fn keyring() -> Result<Vec<u8>> {
         .decode(key)
         .map_err(err)
 }
-fn running_appimage() -> Option<PathBuf> {
+pub(super) fn running_appimage() -> Option<PathBuf> {
     // Other AppImages can pass their environment on to applications they launch.
     let appdir = PathBuf::from(std::env::var_os("APPDIR")?);
     if fs::canonicalize(appdir.join("usr/bin/bigthoughts")).ok()? != std::env::current_exe().ok()? {

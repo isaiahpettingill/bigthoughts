@@ -19,6 +19,7 @@ chmod +x "$work/appimagetool"
 appdir="$work/BigThoughts.AppDir"
 install -Dm755 target/release/bigthoughts "$appdir/usr/bin/bigthoughts"
 install -Dm644 packaging/linux/bigthoughts.desktop "$appdir/bigthoughts.desktop"
+install -Dm644 packaging/linux/bigthoughts.xml "$appdir/usr/share/mime/packages/bigthoughts.xml"
 install -Dm644 assets/bigthoughts.png "$appdir/bigthoughts.png"
 install -Dm644 LICENSE "$appdir/usr/share/doc/bigthoughts/LICENSE"
 install -m644 assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$appdir/usr/share/doc/bigthoughts/"
@@ -28,6 +29,8 @@ ln -s usr/bin/bigthoughts "$appdir/AppRun"
 
 portable="$work/BigThoughts-Linux-x86_64"
 install -Dm755 "$appdir/usr/bin/bigthoughts" "$portable/bigthoughts"
+install -Dm644 packaging/linux/bigthoughts.desktop "$portable/share/applications/bigthoughts.desktop"
+install -Dm644 packaging/linux/bigthoughts.xml "$portable/share/mime/packages/bigthoughts.xml"
 cp -R "$appdir/usr/share/doc/bigthoughts" "$portable/licenses"
 
 mkdir -p dist

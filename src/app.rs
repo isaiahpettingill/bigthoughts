@@ -251,6 +251,8 @@ mod commands;
 use commands::Panel;
 #[cfg(not(target_os = "android"))]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod filetypes;
 mod images;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -450,6 +452,8 @@ impl BigThoughts {
         }
         #[cfg(not(target_os = "android"))]
         app.updater.check(&cc.egui_ctx, true);
+        #[cfg(target_os = "linux")]
+        std::thread::spawn(filetypes::register_bundled);
         app
     }
     fn dark_appearance(&self) -> bool {

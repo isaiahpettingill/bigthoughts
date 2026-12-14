@@ -18,6 +18,33 @@ RequestExecutionLevel user
 !insertmacro MUI_LANGUAGE "English"
 
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\BigThoughts"
+!define MapProgId "BigThoughts.Map"
+!define Capabilities "Software\BigThoughts\Capabilities"
+!define Application "Software\Classes\Applications\bigthoughts.exe"
+
+!macro RegisterMapExtension EXT
+    ; Keep an existing file association, but offer BigThoughts in Open with.
+    ReadRegStr $0 HKCU "Software\Classes\${EXT}" ""
+    ${If} $0 == ""
+        ReadRegStr $0 HKLM "Software\Classes\${EXT}" ""
+    ${EndIf}
+    ${If} $0 == ""
+        WriteRegStr HKCU "Software\Classes\${EXT}" "" "${MapProgId}"
+    ${EndIf}
+    WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${MapProgId}" ""
+    WriteRegStr HKCU "${Capabilities}\FileAssociations" "${EXT}" "${MapProgId}"
+    WriteRegStr HKCU "${Application}\SupportedTypes" "${EXT}" ""
+!macroend
+
+!macro UnregisterMapExtension EXT
+    ReadRegStr $0 HKCU "Software\Classes\${EXT}" ""
+    ${If} $0 == "${MapProgId}"
+        DeleteRegValue HKCU "Software\Classes\${EXT}" ""
+    ${EndIf}
+    DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "${MapProgId}"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${EXT}\OpenWithProgids"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${EXT}"
+!macroend
 
 Var UpdateExe
 Var UpdateMap
@@ -145,6 +172,20 @@ Section "BigThoughts"
     WriteRegStr HKCU "${UninstallKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegDWORD HKCU "${UninstallKey}" "NoModify" 1
     WriteRegDWORD HKCU "${UninstallKey}" "NoRepair" 1
+
+    WriteRegStr HKCU "Software\Classes\${MapProgId}" "" "BigThoughts Map"
+    WriteRegStr HKCU "Software\Classes\${MapProgId}\DefaultIcon" "" '"$INSTDIR\bigthoughts.exe",0'
+    WriteRegStr HKCU "Software\Classes\${MapProgId}\shell" "" "open"
+    WriteRegStr HKCU "Software\Classes\${MapProgId}\shell\open\command" "" '"$INSTDIR\bigthoughts.exe" "%1"'
+    WriteRegStr HKCU "Software\Classes\${MapProgId}\shell\edit\command" "" '"$INSTDIR\bigthoughts.exe" "%1"'
+    WriteRegStr HKCU "${Application}" "FriendlyAppName" "BigThoughts"
+    WriteRegStr HKCU "${Application}\shell\open\command" "" '"$INSTDIR\bigthoughts.exe" "%1"'
+    WriteRegStr HKCU "${Capabilities}" "ApplicationName" "BigThoughts"
+    WriteRegStr HKCU "${Capabilities}" "ApplicationDescription" "BigThoughts"
+    WriteRegStr HKCU "Software\RegisteredApplications" "BigThoughts" "${Capabilities}"
+    !insertmacro RegisterMapExtension ".bts"
+    !insertmacro RegisterMapExtension ".bigthoughts"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Uninstall"
@@ -160,4 +201,12 @@ Section "Uninstall"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "${UninstallKey}"
+    !insertmacro UnregisterMapExtension ".bts"
+    !insertmacro UnregisterMapExtension ".bigthoughts"
+    DeleteRegKey HKCU "Software\Classes\${MapProgId}"
+    DeleteRegKey HKCU "${Application}"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "BigThoughts"
+    DeleteRegKey HKCU "${Capabilities}"
+    DeleteRegKey /ifempty HKCU "Software\BigThoughts"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd

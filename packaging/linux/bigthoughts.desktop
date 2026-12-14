@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=BigThoughts
-Exec=bigthoughts
+Exec=bigthoughts %f
 Icon=bigthoughts
+MimeType=application/vnd.bigthoughts.map;
 Categories=Office;
 Terminal=false
