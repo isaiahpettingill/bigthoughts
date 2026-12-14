@@ -24,6 +24,12 @@ install -Dm644 LICENSE "$appdir/usr/share/doc/bigthoughts/LICENSE"
 install -m644 assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$appdir/usr/share/doc/bigthoughts/"
 ln -s usr/bin/bigthoughts "$appdir/AppRun"
 
+portable="$work/BigThoughts-Linux-x86_64"
+install -Dm755 "$appdir/usr/bin/bigthoughts" "$portable/bigthoughts"
+cp -R "$appdir/usr/share/doc/bigthoughts" "$portable/licenses"
+
 mkdir -p dist
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -czf dist/BigThoughts-Linux-x86_64.tar.gz -C "$work" "${portable##*/}"
 ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run --runtime-file "$work/runtime" \
     "$appdir" dist/BigThoughts-x86_64.AppImage

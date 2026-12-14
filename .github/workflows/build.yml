@@ -39,7 +39,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   linux:
-    name: Linux x86-64 AppImage
+    name: Linux x86-64 AppImage and tarball
     needs: version
     env:
       BIGTHOUGHTS_VERSION: ${{ needs.version.outputs.version }}
@@ -54,11 +54,11 @@ jobs:
           rustup default "$RUST_VERSION"
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev squashfs-tools desktop-file-utils
-      - name: Build AppImage
+      - name: Build Linux packages
         run: |
           cargo build --locked --release --bin bigthoughts
           bash packaging/linux/build.sh
-      - name: Sign and verify AppImage
+      - name: Sign and verify Linux packages
         env:
           LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
         run: |
@@ -67,16 +67,19 @@ jobs:
           trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
           unset LINUX_GPG_PRIVATE_KEY
-          image=dist/BigThoughts-x86_64.AppImage
-          gpg --batch --armor --detach-sign "$image"
           gpg --batch --dearmor < packaging/signing/linux.asc > "$GNUPGHOME/verify.gpg"
-          gpgv --keyring "$GNUPGHOME/verify.gpg" "$image.asc" "$image"
+          for package in dist/BigThoughts-x86_64.AppImage dist/BigThoughts-Linux-x86_64.tar.gz; do
+            gpg --batch --armor --detach-sign "$package"
+            gpgv --keyring "$GNUPGHOME/verify.gpg" "$package.asc" "$package"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: BigThoughts-Linux-x86_64
           path: |
             dist/BigThoughts-x86_64.AppImage
             dist/BigThoughts-x86_64.AppImage.asc
+            dist/BigThoughts-Linux-x86_64.tar.gz
+            dist/BigThoughts-Linux-x86_64.tar.gz.asc
           if-no-files-found: error
           compression-level: 0
 
@@ -239,4 +242,5 @@ jobs:
           fi
           gh release create "$TAG" --target "$GITHUB_SHA" --title "BigThoughts $TAG" --generate-notes "${flags[@]}" \
             dist/BigThoughts-x86_64.AppImage dist/BigThoughts-x86_64.AppImage.asc \
+            dist/BigThoughts-Linux-x86_64.tar.gz dist/BigThoughts-Linux-x86_64.tar.gz.asc \
             dist/BigThoughts-x64.exe dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk
