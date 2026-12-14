@@ -73,10 +73,11 @@ impl BigThoughts {
                 .pick_folder()
             {
                 self.store_view();
-                match git::init(&dir)
-                    .and_then(|_| self.work.create_git_map(&dir))
-                    .and_then(|_| git::commit(&dir))
-                {
+                match git::init(&dir).and_then(|_| {
+                    self.work.create_git_map(&dir)?;
+                    self.recent.remember(self.work.destination());
+                    git::commit(&dir)
+                }) {
                     Ok(()) => {
                         self.autosave.rearm();
                         self.sync.status = "Committed".into();

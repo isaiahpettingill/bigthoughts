@@ -263,6 +263,8 @@ struct SceneKey {
 mod keys;
 mod levels;
 mod outline;
+#[cfg(not(target_os = "android"))]
+mod recent;
 mod settings;
 mod structure;
 mod tasks;
@@ -283,6 +285,8 @@ pub struct BigThoughts {
     updater: update::Updater,
     #[cfg(not(target_os = "android"))]
     autosave: autosave::Autosave,
+    #[cfg(not(target_os = "android"))]
+    recent: recent::Recent,
     tools: tools::Tools,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
@@ -350,10 +354,16 @@ impl BigThoughts {
             .as_ref()
             .filter(|p| Workspace::protected(p))
             .cloned();
+        #[cfg(not(target_os = "android"))]
+        let mut recent = recent::Recent::load();
         let work = startup
             .filter(|_| unlock.is_none())
-            .and_then(|p| match Workspace::open(Path::new(&p)) {
-                Ok(w) => Some(w),
+            .and_then(|p| match Workspace::open(&p) {
+                Ok(w) => {
+                    #[cfg(not(target_os = "android"))]
+                    recent.remember(&p);
+                    Some(w)
+                }
                 Err(e) => {
                     notice = Some(e);
                     None
@@ -390,6 +400,8 @@ impl BigThoughts {
             updater: Default::default(),
             #[cfg(not(target_os = "android"))]
             autosave: autosave::Autosave::load(),
+            #[cfg(not(target_os = "android"))]
+            recent,
             tools: Default::default(),
             overlay: None,
             show: None,
@@ -554,7 +566,14 @@ impl BigThoughts {
                 self.tool_open("Password", 0);
                 return;
             }
-            Action::Open(path) => Workspace::open(&path),
+            Action::Open(path) => {
+                let result = Workspace::open(&path);
+                #[cfg(not(target_os = "android"))]
+                if result.is_ok() {
+                    self.recent.remember(&path);
+                }
+                result
+            }
             Action::Quit => {
                 self.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -729,7 +748,10 @@ impl BigThoughts {
             self.notice = Some(e);
         } else {
             #[cfg(not(target_os = "android"))]
-            self.autosave.rearm();
+            {
+                self.autosave.rearm();
+                self.recent.remember(self.work.destination());
+            }
             self.graphics.clear();
         }
     }
@@ -1325,6 +1347,8 @@ impl BigThoughts {
             ui.close();
             self.pick(&ctx, true);
         }
+        #[cfg(not(target_os = "android"))]
+        self.recent_menu(ui);
         ui.separator();
         if ui
             .add(egui::Button::new("Save").shortcut_text(self.keys.label("Save")))

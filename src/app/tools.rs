@@ -220,6 +220,10 @@ impl BigThoughts {
             };
             self.tools.open = None;
             self.tools.loading = None;
+            #[cfg(not(target_os = "android"))]
+            if let Ok(work) = &result {
+                self.recent.remember(work.destination());
+            }
             self.load_result(result, ctx);
             ctx.request_repaint();
             return;
