@@ -100,6 +100,11 @@ jobs:
           rustup toolchain install $env:RUST_VERSION --profile minimal
           rustup default $env:RUST_VERSION
           choco install nsis --yes --no-progress
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: x86_64-pc-windows-msvc-release-static-crt
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build Windows app
         run: cargo build --locked --release --bin bigthoughts --target x86_64-pc-windows-msvc
       - name: Sign app and build and sign installer
@@ -229,6 +234,16 @@ jobs:
             echo "::error::An unpublished draft for $TAG exists. Resolve it before retrying."
             exit 1
           fi
+          superseded() {
+            [[ "$GITHUB_REF" == refs/heads/main ]] || return 1
+            local head
+            head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) || return 1
+            [[ -n "$head" && "$head" != "$GITHUB_SHA" ]]
+          }
+          if superseded; then
+            echo "Skipping $TAG: a newer push to main will publish its own release."
+            exit 0
+          fi
           gh run download "$GITHUB_RUN_ID" -n BigThoughts-Linux-x86_64 -D dist
           gh run download "$GITHUB_RUN_ID" -n BigThoughts-Windows-x64 -D dist
           gh run download "$GITHUB_RUN_ID" -n BigThoughts-Android-arm64 -D dist
@@ -240,7 +255,19 @@ jobs:
           else
             flags+=(--latest)
           fi
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "BigThoughts $TAG" --generate-notes "${flags[@]}" \
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            flags+=(--target "$GITHUB_SHA")
+          else
+            flags+=(--verify-tag)
+          fi
+          if ! gh release create "$TAG" --title "BigThoughts $TAG" --generate-notes "${flags[@]}" \
             dist/BigThoughts-x86_64.AppImage dist/BigThoughts-x86_64.AppImage.asc \
             dist/BigThoughts-Linux-x86_64.tar.gz dist/BigThoughts-Linux-x86_64.tar.gz.asc \
-            dist/BigThoughts-x64.exe dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk
+            dist/BigThoughts-x64.exe dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk; then
+            # A push can supersede this run while assets are being downloaded.
+            if superseded && ! gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Skipping $TAG: main advanced before the release could be created."
+              exit 0
+            fi
+            exit 1
+          fi
