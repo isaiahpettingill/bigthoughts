@@ -15,7 +15,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dock {
     Style,
-    Vectors,
+    Clipart,
     Outline,
     Notes,
     Tasks,
@@ -1240,12 +1240,12 @@ impl BigThoughts {
                     if tool(
                         ui,
                         &mut self.icons,
-                        "shapes",
-                        "Vectors",
-                        self.dock == Some(Dock::Vectors),
+                        "images",
+                        "Clipart",
+                        self.dock == Some(Dock::Clipart),
                         sz,
                     ) {
-                        self.dock(Dock::Vectors);
+                        self.dock(Dock::Clipart);
                     }
                     if !compact && tool(ui, &mut self.icons, "image", "Insert image", false, sz) {
                         self.pick_attach(true);
@@ -1581,7 +1581,7 @@ impl BigThoughts {
             ("Outline", Dock::Outline),
             ("Notes pane", Dock::Notes),
             ("Tasks and tags", Dock::Tasks),
-            ("Vectors", Dock::Vectors),
+            ("Clipart", Dock::Clipart),
             ("Attachments", Dock::Files),
             ("Source", Dock::Source),
         ] {
@@ -1676,7 +1676,7 @@ impl BigThoughts {
                 Dock::Outline => "Outline",
                 Dock::Notes => "Notes",
                 Dock::Tasks => "Tasks and tags",
-                Dock::Vectors => "Vectors",
+                Dock::Clipart => "Clipart",
                 Dock::Files => "Attachments",
                 Dock::Source => "Source",
             });
@@ -1695,7 +1695,7 @@ impl BigThoughts {
             Dock::Tasks => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.tasks_ui(ui));
             }
-            Dock::Vectors => self.vector_ui(ui),
+            Dock::Clipart => self.clipart_library(ui),
             Dock::Notes => {
                 let topic = &self.work.doc.topics[self.selected];
                 let id = topic.id().to_owned();
@@ -2119,7 +2119,7 @@ impl BigThoughts {
             }
         }
     }
-    fn vector_ui(&mut self, ui: &mut Ui) {
+    fn clipart_library(&mut self, ui: &mut Ui) {
         use images::Collection;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(
@@ -2127,7 +2127,6 @@ impl BigThoughts {
                 Collection::Clipart,
                 "OpenClipArt",
             );
-            ui.selectable_value(&mut self.vector_collection, Collection::Lucide, "Lucide");
             ui.selectable_value(
                 &mut self.vector_collection,
                 Collection::Imported,
@@ -2136,15 +2135,14 @@ impl BigThoughts {
         });
         ui.add(
             egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search vectors")
+                .hint_text("Search clipart")
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(6.);
         let query = self.query.trim().to_lowercase();
-        match self.vector_collection {
-            Collection::Clipart => return self.clipart_ui(ui, &query),
-            Collection::Lucide => return self.lucide_ui(ui, &query),
-            Collection::Imported => {}
+        if self.vector_collection == Collection::Clipart {
+            self.clipart_ui(ui, &query);
+            return;
         }
         #[cfg(target_os = "android")]
         if ui.button("Import SVG…").clicked() {
@@ -2244,6 +2242,7 @@ impl BigThoughts {
             let art = &items[index];
             match media::copy_into(&self.work.path, art.file, art.bytes) {
                 Ok(path) => {
+                    self.commit();
                     self.snapshot();
                     self.work.doc.topics[self.selected]
                         .fields
@@ -2253,44 +2252,6 @@ impl BigThoughts {
                 Err(e) => self.notice = Some(e),
             }
         }
-    }
-    fn lucide_ui(&mut self, ui: &mut Ui, query: &str) {
-        let ctx = ui.ctx().clone();
-        let c = self.appearance_color("ink", tone);
-        let names: Vec<_> = self
-            .icons
-            .names()
-            .filter(|s| s.contains(query))
-            .map(str::to_owned)
-            .collect();
-        let cols = (ui.available_width() / 51.).floor().max(1.) as usize;
-        egui::ScrollArea::vertical().show_rows(ui, 44., names.len().div_ceil(cols), |ui, range| {
-            for row in range {
-                ui.horizontal(|ui| {
-                    for n in names.iter().skip(row * cols).take(cols) {
-                        if let Some(t) = self.icons.texture(&ctx, n, c) {
-                            let im = egui::Image::from_texture((t.id(), vec2(23., 23.)));
-                            let resp = ui
-                                .add_sized(
-                                    [42., 42.],
-                                    egui::Button::image(im)
-                                        .sense(Sense::click_and_drag())
-                                        .frame_when_inactive(false),
-                                )
-                                .on_hover_text(n);
-                            let clicked = resp.clicked();
-                            images::tile(ui, resp, Asset::Icon(n.clone()));
-                            if clicked {
-                                self.snapshot();
-                                self.work.doc.topics[self.selected]
-                                    .fields
-                                    .insert("icon".into(), json!(format!("lucide:{n}")));
-                            }
-                        }
-                    }
-                });
-            }
-        });
     }
     fn graphic(
         &mut self,

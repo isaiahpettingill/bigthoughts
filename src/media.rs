@@ -226,9 +226,6 @@ impl Icons {
             cache: HashMap::new(),
         }
     }
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.data.as_object().unwrap().keys().map(String::as_str)
-    }
     pub fn texture(
         &mut self,
         ctx: &egui::Context,

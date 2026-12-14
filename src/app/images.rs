@@ -104,7 +104,6 @@ impl Cache {
 }
 #[derive(Clone)]
 pub(super) enum Asset {
-    Icon(String),
     File(PathBuf),
     Clipart(usize),
 }
@@ -112,7 +111,6 @@ pub(super) enum Asset {
 pub(super) enum Collection {
     #[default]
     Clipart,
-    Lucide,
     Imported,
 }
 pub(super) fn tile(ui: &mut Ui, response: egui::Response, asset: Asset) {
@@ -245,14 +243,10 @@ impl BigThoughts {
         r: Rect,
         placement: &str,
     ) -> Result<(), String> {
-        let (key, value) = match asset {
-            Asset::Icon(name) => ("icon", format!("lucide:{name}")),
+        let value = match asset {
             Asset::Clipart(index) => {
                 let art = &crate::clipart::ITEMS[index];
-                (
-                    "graphic",
-                    media::copy_into(&self.work.path, art.file, art.bytes)?,
-                )
+                media::copy_into(&self.work.path, art.file, art.bytes)?
             }
             Asset::File(path) => {
                 let bytes = media::read_file(&path, media::MAX_FILE)?;
@@ -260,7 +254,7 @@ impl BigThoughts {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .ok_or("Invalid image name")?;
-                ("graphic", media::copy_into(&self.work.path, name, &bytes)?)
+                media::copy_into(&self.work.path, name, &bytes)?
             }
         };
         self.commit();
@@ -283,10 +277,8 @@ impl BigThoughts {
         };
         self.selected = i;
         let fields = &mut self.work.doc.topics[i].fields;
-        fields.insert(key.into(), json!(value));
-        if key == "graphic" {
-            fields.insert("imagePosition".into(), json!(placement));
-        }
+        fields.insert("graphic".into(), json!(value));
+        fields.insert("imagePosition".into(), json!(placement));
         Ok(())
     }
     pub(super) fn drops(
@@ -337,21 +329,18 @@ impl BigThoughts {
                 Stroke::new(2., c),
                 egui::StrokeKind::Outside,
             );
-            if !matches!(asset.as_deref(), Some(Asset::Icon(_))) {
-                let edge = match place {
-                    "left" => [rc.left_top(), rc.left_bottom()],
-                    "right" => [rc.right_top(), rc.right_bottom()],
-                    "bottom" => [rc.left_bottom(), rc.right_bottom()],
-                    _ => [rc.left_top(), rc.right_top()],
-                };
-                p.line_segment(edge, Stroke::new(4., c));
-            }
+            let edge = match place {
+                "left" => [rc.left_top(), rc.left_bottom()],
+                "right" => [rc.right_top(), rc.right_bottom()],
+                "bottom" => [rc.left_bottom(), rc.right_bottom()],
+                _ => [rc.left_top(), rc.right_top()],
+            };
+            p.line_segment(edge, Stroke::new(4., c));
         }
         let target = hit.map(|(i, _)| i);
         if let Some(a) = asset {
             let preview = Rect::from_center_size(pos + vec2(16., 16.), Vec2::splat(26.));
             match a.as_ref() {
-                Asset::Icon(name) => paint_icon(&mut self.icons, p, name, preview, c),
                 Asset::File(file) => {
                     if let Some(t) = self.vectors.get(file) {
                         p.image(t.id(), preview, UV, Color32::WHITE);
