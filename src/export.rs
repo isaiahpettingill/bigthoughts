@@ -236,16 +236,25 @@ fn svg(w: &Workspace) -> Result<String> {
             },
             t.title
         );
-        let chars = label.chars().collect::<Vec<_>>();
-        let chunks = chars.chunks((body.width() / (font * 0.56)).max(1.) as usize);
-        let mut baseline = y + font * 0.35 - (chunks.len() as f32 - 1.) * font * 0.6;
-        for chunk in chunks {
-            let _ = write!(
-                s,
-                r##"<text x="{x}" y="{baseline}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="#263b33">{}</text>"##,
-                esc(&chunk.iter().collect::<String>())
-            );
-            baseline += font * 1.2;
+        let capacity = (body.width() / (font * 0.56)).max(1.) as usize;
+        let lines = label.split('\n').map(|s| s.chars().collect::<Vec<_>>());
+        let rows: usize = lines
+            .clone()
+            .map(|line| line.len().div_ceil(capacity).max(1))
+            .sum();
+        let mut baseline = y + font * 0.35 - (rows as f32 - 1.) * font * 0.6;
+        for line in lines {
+            if line.is_empty() {
+                baseline += font * 1.2;
+            }
+            for chunk in line.chunks(capacity) {
+                let _ = write!(
+                    s,
+                    r##"<text x="{x}" y="{baseline}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="#263b33">{}</text>"##,
+                    esc(&chunk.iter().collect::<String>())
+                );
+                baseline += font * 1.2;
+            }
         }
     }
     s.push_str("</svg>");

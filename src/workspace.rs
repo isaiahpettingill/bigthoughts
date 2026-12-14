@@ -23,9 +23,11 @@ pub struct Workspace {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn native(path: &Path) -> bool {
+pub const DEFAULT_EXT: &str = "bts";
+pub const MAP_EXTENSIONS: &[&str] = &[DEFAULT_EXT, "bigthoughts"];
+pub fn native(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("bigthoughts"))
+        .is_some_and(|x| MAP_EXTENSIONS.iter().any(|ext| x.eq_ignore_ascii_case(ext)))
 }
 fn fingerprint(path: &Path) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
@@ -58,7 +60,7 @@ fn metadata(previous: Option<Value>) -> Value {
         m.shift_remove("document");
         m.shift_remove("title");
     }
-    v["lastEditor"] = json!(env!("CARGO_PKG_VERSION"));
+    v["lastEditor"] = json!(crate::VERSION);
     v
 }
 impl Workspace {
@@ -107,7 +109,7 @@ impl Workspace {
                     return Err("Project document may not be a symlink".into());
                 }
                 (file, Some(v), None)
-            } else if matches!(ext.as_str(), "zip" | "bigthoughts") {
+            } else if ext == "zip" || native(path) {
                 let (dir, file, v) = project::unpack(path)?;
                 (file, Some(v), Some(dir))
             } else {
@@ -225,7 +227,7 @@ impl Workspace {
     }
     pub fn copy_as(&self, dest: &Path) -> Result<Self> {
         if !native(dest) {
-            return Err("Choose a .bigthoughts filename".into());
+            return Err("Choose a .bts or .bigthoughts filename".into());
         }
         let mut next = Self::fresh(self.doc.clone())?;
         project::copy_assets(&self.path, &next.path)?;
@@ -325,7 +327,7 @@ mod tests {
             assert!(w.unsaved);
             assert!(w.save().is_err());
             assert!(w.save_as(&dir.path().join(name)).is_err());
-            let dest = dir.path().join(format!("{name}.bigthoughts"));
+            let dest = dir.path().join(format!("{name}.bts"));
             let id = w.manifest.as_ref().unwrap()["projectId"].clone();
             w.save_as(&dest).unwrap();
             let mut w = Workspace::open(&dest).unwrap();

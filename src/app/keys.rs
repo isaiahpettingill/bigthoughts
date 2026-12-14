@@ -35,11 +35,13 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Save", Key::S, 1),
     ("Save as", Key::S, 3),
     ("Undo", Key::Z, 1),
-    ("Redo", Key::Z, 3),
-    ("Redo alternate", Key::Y, 1),
+    ("Redo", Key::Y, 1),
+    ("Redo alternate", Key::Z, 3),
     ("Child", Key::Tab, 0),
     ("Sibling after", Key::Enter, 0),
-    ("Sibling before", Key::Enter, 2),
+    ("New line", Key::Enter, 2),
+    ("Sibling before", Key::Enter, 3),
+    ("Edit document", Key::Enter, 1),
     ("Edit", Key::F2, 0),
     ("Delete branch", Key::Delete, 0),
     ("Fold / unfold", Key::Space, 0),
@@ -53,6 +55,34 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Move up", Key::ArrowUp, 0),
     ("Move down", Key::ArrowDown, 0),
     ("Shortcuts", Key::F1, 0),
+    ("Command palette", Key::K, 1),
+    ("Find", Key::F, 1),
+    ("Select all", Key::A, 1),
+    ("Duplicate", Key::D, 1),
+    ("Copy", Key::C, 1),
+    ("Cut", Key::X, 1),
+    ("Paste", Key::V, 1),
+    ("Export", Key::E, 1),
+    ("Inspector", Key::I, 1),
+    ("Actual size", Key::Num1, 1),
+    ("Zoom in", Key::Equals, 1),
+    ("Zoom out", Key::Minus, 1),
+    ("Shortcut help", Key::Slash, 1),
+    ("Help", Key::Questionmark, 2),
+    ("Focus branch", Key::Period, 1),
+    ("Present topics", Key::F5, 0),
+    ("Present branches", Key::F5, 2),
+    ("Delete alternate", Key::Backspace, 0),
+    ("Central topic", Key::Home, 0),
+    ("Move up in list", Key::ArrowUp, 4),
+    ("Move down in list", Key::ArrowDown, 4),
+    ("Indent", Key::ArrowRight, 4),
+    ("Outdent", Key::ArrowLeft, 4),
+    ("Extend left", Key::ArrowLeft, 2),
+    ("Extend right", Key::ArrowRight, 2),
+    ("Extend up", Key::ArrowUp, 2),
+    ("Extend down", Key::ArrowDown, 2),
+    ("Quick capture", Key::Space, 6),
 ];
 #[derive(Default)]
 pub(super) struct Keys {
@@ -79,7 +109,18 @@ impl Keys {
         if let Ok(bytes) = media::read_file(&Self::path(), 65536)
             && let Ok(data) = serde_json::from_slice::<Value>(&bytes)
         {
+            let old_redo =
+                data["Redo"] == json!(["Z", 3]) && data["Redo alternate"] == json!(["Y", 1]);
             for (i, (name, _, _)) in DEFAULTS.iter().enumerate() {
+                if *name == "Sibling before"
+                    && data.get("Edit document").is_none()
+                    && (data[*name] == json!(["Enter", 1]) || data[*name] == json!(["Enter", 2]))
+                {
+                    continue;
+                }
+                if old_redo && matches!(*name, "Redo" | "Redo alternate") {
+                    continue;
+                }
                 if let Some(key) = data[*name][0].as_str().and_then(Key::from_name)
                     && let Some(flags @ 0..=7) = data[*name][1].as_u64()
                 {
@@ -103,6 +144,15 @@ impl Keys {
             .map(|e| e.to_string())
             .unwrap_or_default();
     }
+    pub fn newline(&self) -> egui::KeyboardShortcut {
+        let i = DEFAULTS.iter().position(|d| d.0 == "New line").unwrap();
+        let Chord { key, flags } = self.bindings[i];
+        let mut modifiers = egui::Modifiers::NONE;
+        modifiers.command = flags & 1 != 0;
+        modifiers.shift = flags & 2 != 0;
+        modifiers.alt = flags & 4 != 0;
+        egui::KeyboardShortcut::new(modifiers, key)
+    }
     pub fn label(&self, command: &str) -> String {
         DEFAULTS
             .iter()
@@ -124,11 +174,31 @@ impl Keys {
         })
     }
     pub fn command(&self, ctx: &egui::Context) -> Option<&'static str> {
-        let chord = Self::pressed(ctx)?;
+        let mut chord = Self::pressed(ctx)?;
+        if matches!(chord.key, Key::Plus | Key::Equals) && matches!(chord.flags, 1 | 3) {
+            chord = Chord {
+                key: Key::Equals,
+                flags: 1,
+            };
+        }
+        if (chord.key == Key::Slash && chord.flags == 2)
+            || (chord.key == Key::Questionmark && chord.flags == 0)
+        {
+            chord = Chord {
+                key: Key::Questionmark,
+                flags: 2,
+            };
+        }
         self.bindings
             .iter()
             .position(|&c| c == chord)
             .map(|i| DEFAULTS[i].0)
+    }
+    pub fn commands(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        DEFAULTS
+            .iter()
+            .zip(&self.bindings)
+            .map(|(d, k)| (d.0, k.label()))
     }
     pub fn dialog(&mut self, ctx: &egui::Context) {
         if let Some(chord) = Self::pressed(ctx) {
@@ -205,6 +275,31 @@ impl Keys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newline_shortcut() {
+        let keys = Keys {
+            bindings: Keys::defaults(),
+            ..Default::default()
+        };
+        assert_eq!(
+            keys.newline(),
+            egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter)
+        );
+    }
+    #[test]
+    fn history_shortcuts() {
+        let keys = Keys {
+            bindings: Keys::defaults(),
+            ..Default::default()
+        };
+        for (name, key, flags) in [
+            ("Undo", Key::Z, 1),
+            ("Redo", Key::Y, 1),
+            ("Redo alternate", Key::Z, 3),
+        ] {
+            assert_eq!(keys.label(name), Chord { key, flags }.label());
+        }
+    }
     #[test]
     fn defaults_are_distinct() {
         let keys = Keys::defaults();

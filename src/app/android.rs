@@ -8,12 +8,22 @@ pub(super) struct Saf {
 }
 impl BigThoughts {
     pub(super) fn request_document(&mut self, op: i32) {
+        self.request_file(op, crate::workspace::DEFAULT_EXT);
+    }
+    pub(super) fn export_as(&mut self, _name: &str, ext: &str) {
+        self.commit();
+        self.request_file(7, ext);
+    }
+    fn request_file(&mut self, op: i32, ext: &str) {
         let start = || -> Result<TempDir, String> {
             let dir = crate::project::scratch().map_err(|e| e.to_string())?;
             if op == 2 {
                 self.work.copy_as(&dir.path().join("out.bigthoughts"))?;
             }
-            let title = crate::picker::suggested_name(&self.work, "bigthoughts");
+            if op == 7 {
+                crate::export::save(&self.work, &dir.path().join("export"), ext)?;
+            }
+            let title = crate::picker::suggested_name(&self.work, ext);
             let app = self.activity.as_ref().ok_or("No active Android window")?;
             // AndroidApp owns the VM and activity global ref for the duration of android_main.
             let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
@@ -69,6 +79,7 @@ impl BigThoughts {
                         self.execute(action, ctx);
                     }
                 }
+                7 => {}
                 5 => match media::import_svg(&file) {
                     Ok(_) => self.files = media::vectors(),
                     Err(e) => self.notice = Some(e),

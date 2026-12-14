@@ -75,7 +75,7 @@ pub fn next_manifest(previous: Option<Value>, doc: &Path, title: &str) -> Result
     });
     v["document"] = json!(name);
     v["title"] = json!(title);
-    v["lastEditor"] = json!(env!("CARGO_PKG_VERSION"));
+    v["lastEditor"] = json!(crate::VERSION);
     Ok(v)
 }
 #[cfg(test)]

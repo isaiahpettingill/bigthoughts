@@ -16,14 +16,60 @@ public final class MapActivity extends NativeActivity {
         runOnUiThread(() -> {
             staging = new File(dir);
             operation = op;
+            if (op == 6) { new Thread(this::checkUpdate).start(); return; }
             try {
-                Intent intent = new Intent(op == 2 ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+                boolean writing = op == 2 || op == 7;
+                Intent intent = new Intent(writing ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType(op == 2 ? "application/vnd.bigthoughts.map" : op == 4 ? "image/*" : op == 5 ? "image/svg+xml" : "*/*");
-                if (op == 2) intent.putExtra(Intent.EXTRA_TITLE, title);
+                intent.setType(op == 2 ? "application/vnd.bigthoughts.map" : op == 7 ? exportMime(title) : op == 4 ? "image/*" : op == 5 ? "image/svg+xml" : "*/*");
+                if (writing) intent.putExtra(Intent.EXTRA_TITLE, title);
                 startActivityForResult(intent, 6182);
             } catch (RuntimeException e) { finishTransfer("error:" + e); }
         });
+    }
+    private static String exportMime(String title) {
+        if (title.endsWith(".md")) return "text/markdown";
+        if (title.endsWith(".opml")) return "text/x-opml";
+        if (title.endsWith(".json")) return "application/json";
+        if (title.endsWith(".svg")) return "image/svg+xml";
+        if (title.endsWith(".png")) return "image/png";
+        if (title.endsWith(".pdf")) return "application/pdf";
+        return "text/html";
+    }
+    private void checkUpdate() {
+        final String repo = "isaiahpettingill/bigthoughts";
+        final String packageName = "BigThoughts-android-arm64.apk";
+        try {
+            java.net.URL api = new java.net.URL("https://api.github.com/repos/" + repo + "/releases/latest");
+            javax.net.ssl.HttpsURLConnection c = (javax.net.ssl.HttpsURLConnection) api.openConnection();
+            c.setRequestProperty("User-Agent", "BigThoughts-Android");
+            c.setConnectTimeout(12000); c.setReadTimeout(12000);
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            try (InputStream in = c.getInputStream()) { copy(in, data, 1024 * 1024); }
+            finally { c.disconnect(); }
+            org.json.JSONObject release = new org.json.JSONObject(data.toString("UTF-8"));
+            String tag = release.getString("tag_name");
+            if (!tag.matches("v?[0-9]+\\.[0-9]+\\.[0-9]+") || release.optBoolean("draft") || release.optBoolean("prerelease")) throw new IOException("No stable release");
+            String[] current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName.split("\\.");
+            String[] latest = tag.replaceFirst("^v", "").split("\\.");
+            int diff = 0;
+            for (int i=0; i<3 && diff==0; i++) diff = Integer.compare(Integer.parseInt(latest[i]),Integer.parseInt(current[i]));
+            if (diff <= 0) { finishTransfer("BigThoughts is up to date."); return; }
+            org.json.JSONArray assets = release.getJSONArray("assets");
+            for (int i=0; i<assets.length(); i++) {
+                if (!packageName.equals(assets.getJSONObject(i).getString("name"))) continue;
+                Uri url = Uri.parse("https://github.com/" + repo + "/releases/download/" + tag + "/" + packageName);
+                runOnUiThread(() -> new android.app.AlertDialog.Builder(this).setTitle("BigThoughts " + tag)
+                    .setNegativeButton("Later", (dialog, which) -> finishTransfer("cancel"))
+                    .setOnCancelListener(dialog -> finishTransfer("cancel"))
+                    .setPositiveButton("Download APK", (dialog, which) -> {
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, url)); finishTransfer("cancel"); }
+                        catch (RuntimeException e) { finishTransfer("error:" + e); }
+                    }).show());
+                return;
+            }
+            throw new IOException("Missing Android package");
+        } catch (Exception e) { finishTransfer("Update: " + e); }
     }
     private void finishTransfer(String message) {
         File tmp = new File(staging, "pending");
@@ -58,8 +104,8 @@ public final class MapActivity extends NativeActivity {
         new Thread(() -> {
             try {
                 String name = "";
-                if (operation == 2) {
-                    try (InputStream in = new FileInputStream(new File(staging, "out.bigthoughts")); OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (operation == 2 || operation == 7) {
+                    try (InputStream in = new FileInputStream(new File(staging, operation == 2 ? "out.bigthoughts" : "export")); OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                         copy(in, out, Long.MAX_VALUE);
                     }
                 } else {

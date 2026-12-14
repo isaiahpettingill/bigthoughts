@@ -108,11 +108,12 @@ pub fn image_rect(t: &Topic, body: &mut Rect, z: f32) -> Rect {
     };
     Rect::from_center_size(center, s)
 }
-fn size(doc: &Document, t: &Topic) -> Vec2 {
+fn size(doc: &Document, t: &Topic, title: &str) -> Vec2 {
     let image = image_size(t);
     let root = t.depth == 0;
     let font = text_size(doc, t);
-    let count = t.title.chars().count().max(3) as f32;
+    let counts = title.split('\n').map(|line| line.chars().count());
+    let count = counts.clone().max().unwrap_or_default().max(3) as f32;
     let extra = if t.string("icon").is_some() { 26. } else { 0. }
         + if t.checked.is_some() { 22. } else { 0. }
         + if t.attachments().next().is_some() {
@@ -142,12 +143,15 @@ fn size(doc: &Document, t: &Topic) -> Vec2 {
     } else {
         32.
     };
-    let lines = (count * font * 0.53 / tw).ceil().clamp(1., 10.);
+    let lines = counts
+        .map(|n| (n as f32 * font * 0.53 / tw).ceil().max(1.))
+        .sum::<f32>()
+        .min(256.);
     let height = height + (lines - 1.) * font * 1.2;
     if image == Vec2::ZERO {
         return vec2(width, height);
     }
-    if t.title.is_empty() && extra == 0. {
+    if title.is_empty() && extra == 0. {
         return image + Vec2::splat(16.);
     }
     if matches!(t.string("imagePosition"), Some("left" | "right")) {
@@ -176,8 +180,24 @@ pub struct Layout {
 }
 impl Layout {
     pub fn build(doc: &Document, focus: usize) -> Self {
+        Self::with_draft(doc, focus, None)
+    }
+    pub fn with_draft(doc: &Document, focus: usize, draft: Option<(usize, &str)>) -> Self {
+        Self::build_visible(doc, focus, draft, None)
+    }
+    pub fn present(doc: &Document, end: usize) -> Self {
+        Self::build_visible(doc, 0, None, Some(end))
+    }
+    fn build_visible(
+        doc: &Document,
+        focus: usize,
+        draft: Option<(usize, &str)>,
+        reveal: Option<usize>,
+    ) -> Self {
         let root = focus.min(doc.topics.len() - 1);
-        let end = doc.branch_end(root);
+        let end = reveal
+            .unwrap_or_else(|| doc.branch_end(root))
+            .min(doc.topics.len());
         let mut nodes = vec![];
         let mut stack: Vec<usize> = vec![];
         let mut hidden = None;
@@ -191,7 +211,11 @@ impl Layout {
             if hidden.is_some_and(|depth| d > depth) {
                 continue;
             }
-            hidden = if t.folded() { Some(d) } else { None };
+            hidden = if reveal.is_none() && t.folded() {
+                Some(d)
+            } else {
+                None
+            };
             stack.truncate(d);
             let parent = stack.last().copied();
             let idx = nodes.len();
@@ -223,7 +247,10 @@ impl Layout {
                 }
             };
             let color = style(doc, t, "stroke").map(|v| color(v, c)).unwrap_or(c);
-            let size = size(doc, t);
+            let title = draft
+                .filter(|(index, _)| *index == i)
+                .map_or(t.title.as_str(), |(_, s)| s);
+            let size = size(doc, t, title);
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -718,6 +745,20 @@ impl Drop for GpuCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiline_draft_reserves_blank_and_trailing_lines() {
+        let mut d = Document::new();
+        d.topics[0].title = "First line".into();
+        let single = Layout::build(&d, 0).nodes[0].rect;
+        let title = "First line\n\nSecond\n";
+        let editing = Layout::with_draft(&d, 0, Some((0, title))).nodes[0].rect;
+        assert_eq!(single.width(), editing.width());
+        assert!(editing.height() >= single.height() + 3. * text_size(&d, &d.topics[0]));
+        d.topics[0].title = title.into();
+        let reopened = crate::records::parse(&crate::records::encode(&d).unwrap()).unwrap();
+        assert_eq!(reopened.topics[0].title, title);
+        assert_eq!(Layout::build(&reopened, 0).nodes[0].rect, editing);
+    }
     #[test]
     fn align_levels_uses_widest_topic_and_keeps_pins() {
         let mut d = Document::new();

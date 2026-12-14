@@ -241,17 +241,10 @@ impl BigThoughts {
                 .unwrap_or("")
                 .to_lowercase();
             if path.is_dir()
+                || crate::workspace::native(&path)
                 || matches!(
                     ext.as_str(),
-                    "md" | "jsonl"
-                        | "json"
-                        | "zip"
-                        | "bigthoughts"
-                        | "xmind"
-                        | "canvas"
-                        | "mm"
-                        | "opml"
-                        | "itmz"
+                    "md" | "jsonl" | "json" | "zip" | "xmind" | "canvas" | "mm" | "opml" | "itmz"
                 )
             {
                 self.action(Action::Open(path), ctx);

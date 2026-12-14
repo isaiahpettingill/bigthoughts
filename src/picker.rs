@@ -1,3 +1,5 @@
+#[cfg(any(not(target_os = "android"), test))]
+use crate::workspace::DEFAULT_EXT;
 use crate::workspace::Workspace;
 #[cfg(any(not(target_os = "android"), test))]
 use std::path::{Path, PathBuf};
@@ -59,9 +61,10 @@ impl Picker {
                 .add_filter(
                     "Mind maps",
                     &[
+                        DEFAULT_EXT,
+                        "bigthoughts",
                         "jsonl",
                         "zip",
-                        "bigthoughts",
                         "md",
                         "itmz",
                         "json",
@@ -72,7 +75,7 @@ impl Picker {
                         "txt",
                     ],
                 )
-                .add_filter("BigThoughts", &["bigthoughts"])
+                .add_filter("BigThoughts", crate::workspace::MAP_EXTENSIONS)
                 .add_filter(
                     "Outlines and mind maps",
                     &["opml", "mm", "xmind", "canvas", "txt", "md", "itmz"],
@@ -85,14 +88,14 @@ impl Picker {
     pub fn destination(&mut self, work: &Workspace) -> Result<Option<PathBuf>, String> {
         let Some(mut path) = self
             .projects(work, "Save map")
-            .set_file_name(suggested_name(work, "bigthoughts"))
-            .add_filter("BigThoughts", &["bigthoughts"])
+            .set_file_name(suggested_name(work, DEFAULT_EXT))
+            .add_filter("BigThoughts", crate::workspace::MAP_EXTENSIONS)
             .save_file()
         else {
             return Ok(None);
         };
         if path.extension().is_none() {
-            path.set_extension("bigthoughts");
+            path.set_extension(DEFAULT_EXT);
             if path.exists() {
                 return Err(format!(
                     "{} already exists. Select it to replace it.",
@@ -111,8 +114,8 @@ mod tests {
     fn native_file() {
         let mut w = Workspace::open(Path::new("docs/examples/estuary.md")).unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(suggested_name(&w, "bigthoughts"));
-        assert_eq!(path.file_name().unwrap(), "Estuary restoration.bigthoughts");
+        let path = tmp.path().join(suggested_name(&w, DEFAULT_EXT));
+        assert_eq!(path.file_name().unwrap(), "Estuary restoration.bts");
         w.save_as(&path).unwrap();
         let w = Workspace::open(&path).unwrap();
         assert_eq!(w.doc.topics.len(), 23);

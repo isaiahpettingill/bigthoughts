@@ -1,0 +1,293 @@
+use super::*;
+
+fn direction(doc: &Document) -> &str {
+    doc.style
+        .get("layout")
+        .and_then(|v| v["direction"].as_str())
+        .unwrap_or("balanced")
+}
+fn automatic(doc: &Document) -> bool {
+    doc.style
+        .get("layout")
+        .and_then(|v| v["balanced"].as_bool())
+        .unwrap_or(true)
+}
+fn branch(doc: &Document, i: usize) -> Option<usize> {
+    (1..=i)
+        .rev()
+        .find(|&j| doc.topics[j].depth == 1)
+        .filter(|&j| !matches!(doc.topics[j].string("kind"), Some("floating" | "callout")))
+}
+fn side_name(x: f32) -> &'static str {
+    if x < 0. { "left" } else { "right" }
+}
+
+// Store preferences separately from explicit locks so that re-enabling automatic
+// balancing can move previously automatic branches, but not user-assigned ones.
+fn freeze(doc: &mut Document, layout: &Layout) {
+    for n in layout.nodes.iter().filter(|n| n.parent == Some(0)) {
+        let t = &mut doc.topics[n.i];
+        if !t.fields.get("sideLocked").is_some_and(|v| v == true)
+            && !matches!(t.string("kind"), Some("floating" | "callout"))
+        {
+            t.fields.insert("side".into(), json!(side_name(n.side)));
+        }
+    }
+}
+fn assign(doc: &mut Document, i: usize, key: &str) {
+    // Moving a single branch out of a one-sided layout must not redistribute
+    // its neighbors when the map switches back to two sides.
+    if matches!(direction(doc), "left" | "right") {
+        let original = direction(doc).to_owned();
+        for t in doc.topics.iter_mut().filter(|t| t.depth == 1) {
+            if !matches!(t.string("kind"), Some("floating" | "callout")) {
+                t.fields.insert("side".into(), json!(original));
+                t.fields.remove("sideLocked");
+            }
+        }
+        doc.style.get_mut("layout").unwrap()["balanced"] = json!(false);
+    }
+    let f = &mut doc.topics[i].fields;
+    f.remove("pinned");
+    f.remove("pos");
+    if key == "auto" {
+        f.remove("side");
+        f.remove("sideLocked");
+    } else {
+        f.insert("side".into(), json!(key));
+        f.insert("sideLocked".into(), true.into());
+    }
+    let layout = doc.style.entry("layout").or_insert_with(|| json!({}));
+    if !layout.is_object() {
+        *layout = json!({});
+    }
+    layout["direction"] = json!("balanced");
+}
+
+// Reorder whole subtrees, never just the parent. Other branches retain their sides.
+fn move_branch(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> usize {
+    let side = side_name(pos.x);
+    let end = doc.branch_end(i);
+    let mut at = i;
+    for n in layout
+        .nodes
+        .iter()
+        .filter(|n| n.parent == Some(0) && n.i != i && side_name(n.side) == side)
+    {
+        if matches!(doc.topics[n.i].string("kind"), Some("floating" | "callout")) {
+            continue;
+        }
+        if pos.y < n.rect.center().y {
+            at = n.i;
+            break;
+        }
+        at = doc.branch_end(n.i);
+    }
+    if direction(doc) != side {
+        assign(doc, i, side);
+    }
+    if at < i {
+        doc.topics[at..end].rotate_right(end - i);
+        at
+    } else if at > end {
+        doc.topics[i..at].rotate_left(end - i);
+        at - (end - i)
+    } else {
+        i
+    }
+}
+
+impl BigThoughts {
+    pub(super) fn has_branch(&self) -> bool {
+        branch(&self.work.doc, self.selected).is_some()
+    }
+    pub(super) fn branch_side(&mut self, ui: &mut Ui) {
+        let Some(i) = branch(&self.work.doc, self.selected) else {
+            return;
+        };
+        let doc = &self.work.doc;
+        let t = &doc.topics[i];
+        let mode = direction(doc);
+        let both = mode == "balanced";
+        let auto = both && automatic(doc);
+        let side = if mode != "balanced" {
+            mode
+        } else if t.fields.get("pinned").is_some_and(|v| v == true) {
+            side_name(
+                t.fields
+                    .get("pos")
+                    .and_then(|v| v[0].as_f64())
+                    .unwrap_or_default() as f32,
+            )
+        } else if !auto || t.fields.get("sideLocked").is_some_and(|v| v == true) {
+            t.string("side").unwrap_or("auto")
+        } else {
+            "auto"
+        }
+        .to_owned();
+        for (key, label) in [("left", "Left"), ("auto", "Auto"), ("right", "Right")] {
+            if !auto && key == "auto" {
+                continue;
+            }
+            if ui.selectable_label(side == key, label).clicked() && (side != key || both) {
+                self.commit();
+                self.snapshot();
+                assign(&mut self.work.doc, i, key);
+                self.focus = 0;
+                self.view.fit = true;
+            }
+        }
+    }
+    pub(super) fn layout_menu(&mut self, ui: &mut Ui) {
+        self.layout_controls(ui, false);
+        if self.has_branch() {
+            ui.separator();
+            ui.strong("Branch side");
+            ui.horizontal(|ui| self.branch_side(ui));
+        }
+    }
+    pub(super) fn layout_controls(&mut self, ui: &mut Ui, inline: bool) {
+        let mode = direction(&self.work.doc).to_owned();
+        let both = mode == "balanced";
+        if !inline {
+            ui.strong("Branch layout");
+        }
+        ui.horizontal(|ui| {
+            for (key, label) in [
+                ("left", "Left"),
+                ("balanced", "Both sides"),
+                ("right", "Right"),
+            ] {
+                if ui.selectable_label(mode == key, label).clicked() && key != mode {
+                    self.commit();
+                    self.set_map_style("layout", "direction", json!(key));
+                    self.view.fit = true;
+                }
+            }
+        });
+        let mut on = both && automatic(&self.work.doc);
+        if ui.checkbox(&mut on, "Auto-balance").changed() {
+            self.commit();
+            let layout = (!on).then(|| Layout::build(&self.work.doc, 0));
+            self.set_map_style("layout", "balanced", json!(on));
+            if let Some(layout) = layout {
+                freeze(&mut self.work.doc, &layout);
+            } else if let Some(v) = self
+                .work
+                .doc
+                .style
+                .get_mut("layout")
+                .and_then(Value::as_object_mut)
+            {
+                v.insert("direction".into(), json!("balanced"));
+            }
+            self.view.fit = true;
+        }
+        self.align_levels(ui);
+    }
+    pub(super) fn new_branch_side(&mut self, previous: usize, at: usize) {
+        let doc = &mut self.work.doc;
+        if automatic(doc) || doc.topics[at].depth != 1 {
+            return;
+        }
+        let previous = if previous >= at {
+            previous + 1
+        } else {
+            previous
+        };
+        let side = if previous != 0 {
+            doc.topics[previous].string("side")
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            if doc.topics[..at]
+                .iter()
+                .filter(|t| t.depth == 1)
+                .count()
+                .is_multiple_of(2)
+            {
+                "right"
+            } else {
+                "left"
+            }
+        });
+        let value = json!(side);
+        doc.topics[at].fields.insert("side".into(), value);
+    }
+    pub(super) fn place_dragged(&mut self, layout: &Layout, i: usize, pos: Vec2) {
+        let doc = &mut self.work.doc;
+        let t = &doc.topics[i];
+        let manual = self.focus == 0
+            && t.depth == 1
+            && (!automatic(doc) || direction(doc) != "balanced")
+            && branch(doc, i).is_some();
+        if manual {
+            self.selected = move_branch(doc, layout, i, pos);
+        } else {
+            let t = &mut doc.topics[i];
+            t.fields.insert("pos".into(), json!([pos.x, pos.y]));
+            t.fields.insert("pinned".into(), true.into());
+            self.selected = i;
+            self.view.fit = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moving_one_branch_out_of_a_one_sided_map_keeps_the_others_in_place() {
+        let mut d = Document::new();
+        for name in ["A", "B", "C"] {
+            d.insert(d.topics.len(), 1, name);
+        }
+        d.style.insert(
+            "layout".into(),
+            json!({"direction":"right","balanced":true,"alignLevels":true}),
+        );
+        assign(&mut d, 2, "left");
+        assert_eq!(
+            Layout::build(&d, 0)
+                .nodes
+                .iter()
+                .skip(1)
+                .map(|n| n.side)
+                .collect::<Vec<_>>(),
+            [1., -1., 1.]
+        );
+        assert_eq!(d.style["layout"]["alignLevels"], true);
+        assert!(!automatic(&d));
+    }
+    #[test]
+    fn manual_branch_sides_survive_alignment_and_reopen() {
+        let mut d = Document::new();
+        for name in ["A", "B", "C", "D"] {
+            d.insert(d.topics.len(), 1, name);
+            d.insert(d.topics.len(), 2, "Leaf");
+        }
+        let l = Layout::build(&d, 0);
+        freeze(&mut d, &l);
+        d.style.insert(
+            "layout".into(),
+            json!({"direction":"balanced","balanced":false}),
+        );
+        let i = move_branch(&mut d, &l, 1, vec2(-300., 1000.));
+        assert_eq!(d.topics[i].title, "A");
+        assert_eq!(d.topics[i + 1].title, "Leaf");
+        for align in [true, false] {
+            d.style.get_mut("layout").unwrap()["alignLevels"] = json!(align);
+            let saved = crate::records::parse(&crate::records::encode(&d).unwrap()).unwrap();
+            let layout = Layout::build(&saved, 0);
+            let left = layout
+                .nodes
+                .iter()
+                .filter(|n| n.parent == Some(0) && n.side < 0.)
+                .map(|n| saved.topics[n.i].title.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(left, ["B", "D", "A"]);
+            assert!(!automatic(&saved));
+        }
+    }
+}

@@ -1,4 +1,4 @@
-name: Build signed packages
+name: Build and release signed packages
 
 on:
   push:
@@ -14,9 +14,35 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  version:
+    name: Determine release version
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          set -euo pipefail
+          base=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable Cargo version'; exit 1; }
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            # The run number stays constant when GitHub retries a failed build.
+            version="${base%.*}.$(( ${base##*.} + GITHUB_RUN_NUMBER ))"
+          else
+            [[ "$GITHUB_REF_NAME" == "v$base" ]] || { echo 'Tag must match Cargo.toml'; exit 1; }
+            version="$base"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Linux x86-64 AppImage
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs: version
+    env:
+      BIGTHOUGHTS_VERSION: ${{ needs.version.outputs.version }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +82,9 @@ jobs:
 
   windows:
     name: Windows x64 NSIS installer
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs: version
+    env:
+      BIGTHOUGHTS_VERSION: ${{ needs.version.outputs.version }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,7 +143,9 @@ jobs:
 
   android:
     name: Android ARM64 APK
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs: version
+    env:
+      BIGTHOUGHTS_VERSION: ${{ needs.version.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,3 +196,43 @@ jobs:
           path: dist/BigThoughts-android-arm64.apk
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish signed release packages
+    needs: [version, linux, windows, android]
+    concurrency: publish-bigthoughts
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish BigThoughts v${{ needs.version.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Never replace a published release, including on a workflow rerun.
+          if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$state" == false ]]; then
+              echo "$TAG is already published."
+              exit 0
+            fi
+            echo "::error::An unpublished draft for $TAG exists. Resolve it before retrying."
+            exit 1
+          fi
+          gh run download "$GITHUB_RUN_ID" -n BigThoughts-Linux-x86_64 -D dist
+          gh run download "$GITHUB_RUN_ID" -n BigThoughts-Windows-x64 -D dist
+          gh run download "$GITHUB_RUN_ID" -n BigThoughts-Android-arm64 -D dist
+          # An older build finishing late must not move the updater backwards.
+          latest=$(gh release list --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          flags=()
+          if [[ -n "$latest" && $(printf '%s\n' "$latest" "$TAG" | sort -V | tail -1) != "$TAG" ]]; then
+            flags+=(--latest=false)
+          else
+            flags+=(--latest)
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "BigThoughts $TAG" --generate-notes "${flags[@]}" \
+            dist/BigThoughts-x86_64.AppImage dist/BigThoughts-x86_64.AppImage.asc \
+            dist/BigThoughts-x64-Setup.exe dist/BigThoughts-android-arm64.apk

@@ -1,0 +1,112 @@
+use super::*;
+
+impl BigThoughts {
+    pub(super) fn outline_command(&mut self, ctx: &egui::Context, cmd: Option<&str>) -> bool {
+        if self.dock != Some(Dock::Outline) || !self.outline_active {
+            return false;
+        }
+        let key = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some((*key, *modifiers)),
+                _ => None,
+            })
+        });
+        let Some((key, mods)) = key else {
+            return false;
+        };
+        if key == Key::Tab && !mods.command && !mods.alt {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, .. }))
+            });
+            let editing = self.draft.is_some();
+            self.commit();
+            self.restructure(if mods.shift { "Outdent" } else { "Indent" });
+            if editing {
+                self.edit();
+            }
+            return true;
+        }
+        if self.draft.is_none() {
+            return false;
+        }
+        if let Some(action @ ("Move up in list" | "Move down in list" | "Indent" | "Outdent")) = cmd
+        {
+            self.commit();
+            self.restructure(action);
+            self.edit();
+            return true;
+        }
+        if !mods.is_none() {
+            return false;
+        }
+        match key {
+            Key::Enter => self.add(false, false),
+            Key::Escape => self.commit(),
+            Key::Backspace
+                if self.selected != 0
+                    && self.work.doc.branch_end(self.selected) == self.selected + 1
+                    && self.draft.as_ref().is_some_and(|d| d.text.is_empty()) =>
+            {
+                self.delete()
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub(super) fn outline_ui(&mut self, ui: &mut Ui) {
+        let mut pick = None;
+        let mut finish = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (i, t) in self.work.doc.topics.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_space(t.depth.min(12) as f32 * 13.);
+                    if self.outline_active
+                        && let Some(d) = self.draft.as_mut().filter(|d| d.index == i)
+                    {
+                        let response = ui.add(
+                            egui::TextEdit::multiline(&mut d.text)
+                                .id_salt(("outline", t.id()))
+                                .return_key(self.keys.newline())
+                                .desired_rows(1)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if d.begin {
+                            response.request_focus();
+                            response.scroll_to_me(None);
+                            d.begin = false;
+                        } else if response.lost_focus() {
+                            finish = true;
+                        }
+                        if response.changed() {
+                            self.layout_cache = None;
+                        }
+                    } else {
+                        let row = ui.selectable_label(self.selected == i, &t.title);
+                        if row.clicked() {
+                            pick = Some((i, row.double_clicked()));
+                        }
+                        if i == self.selected && self.reveal {
+                            row.scroll_to_me(None);
+                        }
+                    }
+                });
+            }
+        });
+        if finish {
+            self.commit();
+        }
+        if let Some((i, edit)) = pick {
+            self.jump_to(i);
+            self.outline_active = true;
+            if edit {
+                self.edit();
+            }
+        }
+    }
+}

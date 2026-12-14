@@ -18,6 +18,7 @@ enum Dock {
     Vectors,
     Outline,
     Notes,
+    Tasks,
     Files,
     Source,
 }
@@ -107,6 +108,32 @@ fn tex_index(g: &media::Graphic, elapsed: f64) -> (usize, Option<Duration>) {
     }
     (0, Some(g.frames[0].delay))
 }
+fn take_initial_text(events: &mut Vec<egui::Event>) -> Option<String> {
+    let mut text = String::new();
+    for event in events.iter() {
+        if let egui::Event::Text(s) = event {
+            text.push_str(s);
+        }
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    Some(text)
+}
+
+#[test]
+fn typing_starts_with_the_entire_input_batch() {
+    let mut events = vec![
+        egui::Event::Text("A".into()),
+        egui::Event::Text("lph".into()),
+        egui::Event::Text("aβ".into()),
+        egui::Event::Copy,
+    ];
+    assert_eq!(take_initial_text(&mut events).as_deref(), Some("Alphaβ"));
+    assert!(matches!(events.as_slice(), [egui::Event::Copy]));
+}
+
 fn title_galley(
     p: &egui::Painter,
     text: &str,
@@ -119,7 +146,17 @@ fn title_galley(
     job.wrap.max_width = width;
     job.halign = egui::Align::Center;
     let (mut bold, mut italic, mut strike, mut link) = (false, false, false, false);
-    for ev in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH) {
+    // Keep explicit and blank lines even when Markdown would collapse them.
+    let events = text.split('\n').enumerate().flat_map(|(i, line)| {
+        (i != 0)
+            .then_some(Event::HardBreak)
+            .into_iter()
+            .chain(Parser::new_ext(
+                line,
+                Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH,
+            ))
+    });
+    for ev in events {
         let (s, mono, math) = match ev {
             Event::Start(Tag::Strong) => {
                 bold = true;
@@ -153,6 +190,7 @@ fn title_galley(
                 link = false;
                 continue;
             }
+            Event::HardBreak | Event::SoftBreak => ("\n".into(), false, false),
             Event::Code(s) => (s, true, false),
             Event::InlineMath(s) | Event::DisplayMath(s) => (s, false, true),
             Event::Text(s) | Event::InlineHtml(s) => (s, false, false),
@@ -190,6 +228,10 @@ fn title_galley(
 }
 #[cfg(target_os = "android")]
 mod android;
+mod arrangement;
+mod branches;
+mod commands;
+use commands::Panel;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 mod images;
@@ -205,12 +247,25 @@ struct SceneKey {
 }
 mod keys;
 mod levels;
+mod outline;
+mod settings;
+mod tasks;
+#[cfg(not(target_os = "android"))]
+mod update;
+mod writer;
 use images::Asset;
 pub struct BigThoughts {
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Receiver>,
     scene_cache: Option<(SceneKey, egui::TextureId)>,
     keys: keys::Keys,
+    writer: Option<writer::Writer>,
+    #[cfg(not(target_os = "android"))]
+    updater: update::Updater,
+    overlay: Option<commands::Overlay>,
+    show: Option<commands::Show>,
+    extra: HashSet<String>,
+    clip: Option<branches::Clip>,
     note_open: bool,
     note_focus: bool,
     drop_pos: Option<Pos2>,
@@ -230,14 +285,15 @@ pub struct BigThoughts {
     focus: usize,
     view: View,
     dock: Option<Dock>,
+    outline_active: bool,
     dark: bool,
     gpu: Option<GpuCanvas>,
     icons: Icons,
     graphics: images::Cache,
     playing: HashMap<String, Play>,
     draft: Option<Draft>,
-    undo: Vec<(Document, usize)>,
-    redo: Vec<(Document, usize)>,
+    undo: Vec<(Document, usize, usize)>,
+    redo: Vec<(Document, usize, usize)>,
     notice: Option<String>,
     pending: Option<Action>,
     closing: bool,
@@ -292,6 +348,7 @@ impl BigThoughts {
             focus: 0,
             view: View::default(),
             dock: None,
+            outline_active: false,
             dark: false,
             gpu,
             icons: Icons::new(),
@@ -300,6 +357,13 @@ impl BigThoughts {
             wayland: wayland::Receiver::new(cc),
             scene_cache: None,
             keys: keys::Keys::load(),
+            writer: None,
+            #[cfg(not(target_os = "android"))]
+            updater: Default::default(),
+            overlay: None,
+            show: None,
+            extra: HashSet::new(),
+            clip: None,
             note_open: false,
             note_focus: false,
             drop_pos: None,
@@ -328,7 +392,10 @@ impl BigThoughts {
         if let Some(n) = app.work.notice.take().filter(|s| !s.is_empty()) {
             app.notice = Some(n);
         }
-        app.theme(&cc.egui_ctx);
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        app.restore_view(&cc.egui_ctx);
+        #[cfg(not(target_os = "android"))]
+        app.updater.check(&cc.egui_ctx, true);
         app
     }
     fn theme(&self, ctx: &egui::Context) {
@@ -363,19 +430,24 @@ impl BigThoughts {
         });
     }
     fn snapshot(&mut self) {
+        self.extra.clear();
         self.layout_cache = None;
         // Cap the number of cloned topic records as well as the number of edits.
         let max_steps = (120_000 / self.work.doc.topics.len().max(1)).clamp(4, 60);
         while self.undo.len() >= max_steps {
             self.undo.remove(0);
         }
-        self.undo.push((self.work.doc.clone(), self.selected));
+        self.undo
+            .push((self.work.doc.clone(), self.selected, self.focus));
         self.redo.clear();
         self.work.dirty = true;
         #[cfg(not(target_os = "android"))]
         self.sync.status.clear();
     }
     fn history(&mut self, redo: bool) {
+        self.extra.clear();
+        // Store the actual title, not the empty placeholder created by add().
+        self.commit();
         self.layout_cache = None;
         self.note_open = false;
         let (from, to) = if redo {
@@ -383,11 +455,17 @@ impl BigThoughts {
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        if let Some((doc, i)) = from.pop() {
-            to.push((std::mem::replace(&mut self.work.doc, doc), self.selected));
+        if let Some((doc, i, focus)) = from.pop() {
+            to.push((
+                std::mem::replace(&mut self.work.doc, doc),
+                self.selected,
+                self.focus,
+            ));
             self.selected = i.min(self.work.doc.topics.len() - 1);
-            self.focus = 0;
-            self.draft = None;
+            self.focus = focus.min(self.work.doc.topics.len() - 1);
+            self.reveal = true;
+            self.drag = None;
+            self.resize = None;
             self.link_from = None;
             self.work.dirty = true;
         }
@@ -418,17 +496,20 @@ impl BigThoughts {
             Ok(mut work) => {
                 self.notice = work.notice.take().filter(|s| !s.is_empty());
                 self.work = work;
+                self.clip = None;
+                self.outline_active = false;
+                self.extra.clear();
+                self.overlay = None;
+                self.show = None;
                 self.layout_cache = None;
                 self.note_open = false;
                 #[cfg(not(target_os = "android"))]
                 self.sync.status.clear();
-                self.selected = 0;
-                self.focus = 0;
+                self.restore_view(ctx);
                 self.dock = None;
                 self.undo.clear();
                 self.redo.clear();
                 self.draft = None;
-                self.view = View::default();
                 self.graphics.clear();
                 self.playing.clear();
                 self.drag = None;
@@ -479,6 +560,7 @@ impl BigThoughts {
             self.work.doc.branch_end(i)
         };
         self.selected = self.work.doc.insert(at, depth, "");
+        self.new_branch_side(i, at);
         self.draft = Some(Draft {
             index: at,
             text: String::new(),
@@ -488,29 +570,10 @@ impl BigThoughts {
         self.link_from = None;
     }
     fn delete(&mut self) {
-        let i = self.selected;
-        if i == 0 {
-            return;
-        }
-        self.snapshot();
-        let end = self.work.doc.branch_end(i);
-        let ids = self
-            .work
-            .doc
-            .topics
-            .drain(i..end)
-            .map(|t| t.id().to_owned())
-            .collect::<HashSet<_>>();
-        self.work.doc.notes.retain(|n| !ids.contains(&n.id));
-        self.work.doc.links.retain(|l| {
-            !["from", "to"]
-                .iter()
-                .any(|k| l[*k].as_str().is_some_and(|id| ids.contains(id)))
-        });
-        self.selected = i - 1;
-        self.focus = 0;
-        self.draft = None;
+        self.commit();
+        self.remove_selected();
         self.link_from = None;
+        self.note_open = false;
     }
     fn fold(&mut self, i: usize) {
         if self.work.doc.branch_end(i) == i + 1 {
@@ -523,6 +586,15 @@ impl BigThoughts {
         self.selected = i;
     }
     fn select(&mut self, i: usize) {
+        self.select_more(i, false);
+    }
+    fn select_more(&mut self, i: usize, extend: bool) {
+        if extend {
+            self.extra
+                .insert(self.work.doc.topics[self.selected].id().to_owned());
+        } else {
+            self.extra.clear();
+        }
         if self.selected != i {
             self.note_open = false;
         }
@@ -546,11 +618,13 @@ impl BigThoughts {
         self.commit();
         self.note_open = false;
         self.dock = if self.dock == Some(d) { None } else { Some(d) };
+        self.outline_active = self.dock == Some(Dock::Outline);
         if d == Dock::Source {
             self.reload_source();
         }
     }
     fn reload_source(&mut self) {
+        self.store_view();
         match crate::records::encode_project(&self.work.doc, self.work.manifest.as_ref()) {
             Ok(s) => self.source = s,
             Err(e) => self.notice = Some(e),
@@ -558,6 +632,7 @@ impl BigThoughts {
     }
     fn save(&mut self, as_new: bool) {
         self.commit();
+        self.store_view();
         let res = if cfg!(target_os = "android") || as_new || self.work.unsaved {
             #[cfg(not(target_os = "android"))]
             {
@@ -692,47 +767,66 @@ impl BigThoughts {
         }
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending.is_some() || self.notice.is_some() {
+        if self.pending.is_some() || self.notice.is_some() || self.writer.is_some() {
             return;
         }
-        if self.keys.open {
+        if self.keys.open || self.overlay.is_some() || self.show.is_some() {
             return;
+        }
+        if self.draft.is_none() && !ctx.text_edit_focused() {
+            let event = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .find(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Cut | egui::Event::Copy | egui::Event::Paste(_)
+                        )
+                    })
+                    .cloned()
+            });
+            match event {
+                Some(egui::Event::Copy) => return self.copy_branches(ctx, "Copy"),
+                Some(egui::Event::Cut) => return self.copy_branches(ctx, "Cut"),
+                Some(egui::Event::Paste(s)) => return self.paste_branches(&s),
+                _ => {}
+            }
         }
         if self.draft.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.note_open {
                 self.note_open = false;
             } else if self.link_from.take().is_none() {
+                self.extra.clear();
                 self.dock = None;
+                if self.focus != 0 {
+                    self.view.fit = true;
+                }
                 self.focus = 0;
             }
             return;
         }
-        let Some(command) = self.keys.command(ctx) else {
+        let command = self.keys.command(ctx);
+        if self.outline_command(ctx, command) {
+            return;
+        }
+        let Some(command) = command else {
             if self.draft.is_none()
                 && !ctx.egui_wants_keyboard_input()
                 && !self.note_open
-                && let Some(text) = ctx.input(|i| {
-                    i.events
-                        .iter()
-                        .filter_map(|e| {
-                            if let egui::Event::Text(s) = e {
-                                Some(s.as_str())
-                            } else {
-                                None
-                            }
-                        })
-                        .reduce(|_, s| s)
-                        .filter(|s| !s.trim().is_empty())
-                        .map(str::to_owned)
-                })
+                && let Some(text) = ctx.input_mut(|i| take_initial_text(&mut i.events))
             {
                 self.edit();
                 if let Some(d) = &mut self.draft {
                     d.text = text;
+                    self.layout_cache = None;
                 }
             }
             return;
         };
+        if command == "Edit document" {
+            self.open_writer(ctx);
+            return;
+        }
         if self.draft.is_some()
             && command == "Child"
             && ctx.input(|i| i.key_pressed(Key::Tab) || i.modifiers.command)
@@ -740,28 +834,113 @@ impl BigThoughts {
             self.add(true, false);
             return;
         }
+        if command == "New line" {
+            if self.draft.is_none() && !ctx.text_edit_focused() {
+                self.edit();
+                if let Some(d) = &mut self.draft {
+                    d.text.push('\n');
+                }
+                self.layout_cache = None;
+            }
+            // An active multiline editor inserts the break at its cursor.
+            return;
+        }
         if self.draft.is_some()
             && command == "Sibling before"
-            && ctx.input(|i| i.key_pressed(Key::Enter))
+            && ctx.input(|i| i.key_pressed(Key::Enter) || i.modifiers.command)
         {
             self.add(false, true);
             return;
         }
-        let typing = self.draft.is_some() || ctx.egui_wants_keyboard_input();
+        // Inline titles are map edits; notes, source and other text fields own
+        // their text undo. A focused button or canvas must not block history.
+        if matches!(command, "Undo" | "Redo" | "Redo alternate") {
+            if self.draft.is_some() || !ctx.text_edit_focused() {
+                if let Some(id) = ctx.memory(|m| m.focused()) {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                self.history(command != "Undo");
+            }
+            return;
+        }
+        if matches!(command, "Find" | "Command palette") {
+            self.run_command(ctx, command);
+            return;
+        }
+        let typing = self.draft.is_some() || ctx.text_edit_focused();
         if typing
             && !(ctx.input(|i| i.modifiers.command)
-                && matches!(command, "Save" | "Save as" | "Topic note"))
+                && matches!(command, "Save" | "Save as" | "Topic note" | "Outline"))
         {
             return;
         }
+        self.run_command(ctx, command);
+    }
+    fn run_command(&mut self, ctx: &egui::Context, command: &str) {
         let key = match command {
+            "Find" => return self.popup(Panel::Find),
+            "Command palette" => return self.popup(Panel::Palette),
+            "Export" => return self.popup(Panel::Export),
+            "Quick capture" => return self.popup(Panel::Capture),
+            "Inspector" => return self.dock(Dock::Style),
+            "Tasks and tags" => return self.dock(Dock::Tasks),
+            "Edit document" => return self.open_writer(ctx),
+            "Undo" => return self.history(false),
+            "Redo" | "Redo alternate" => return self.history(true),
+            "New line" => {
+                self.edit();
+                if let Some(d) = &mut self.draft {
+                    d.text.push('\n');
+                }
+                self.layout_cache = None;
+                return;
+            }
+            "Central topic" => {
+                self.focus = 0;
+                self.select(0);
+                self.view.pan = Vec2::ZERO;
+                self.reveal = true;
+                return;
+            }
+            "Focus branch" => {
+                self.focus = if self.focus == 0 { self.selected } else { 0 };
+                self.view.fit = true;
+                return;
+            }
+            "Actual size" | "Zoom in" | "Zoom out" => {
+                let old = self.view.zoom;
+                self.view.fit = false;
+                self.view.zoom = match command {
+                    "Actual size" => 1.,
+                    "Zoom in" => (old * 1.25).min(4.),
+                    _ => (old / 1.25).max(0.05),
+                };
+                self.view.pan *= self.view.zoom / old;
+                return;
+            }
+            "Present topics" | "Present branches" => {
+                return self.present(command == "Present branches");
+            }
+            "Select all" => {
+                self.extra = self
+                    .work
+                    .doc
+                    .topics
+                    .iter()
+                    .map(|t| t.id().to_owned())
+                    .collect();
+                return;
+            }
+            "Move up in list" | "Move down in list" | "Indent" | "Outdent" => {
+                return self.restructure(command);
+            }
+            "Copy" | "Cut" | "Duplicate" => return self.copy_branches(ctx, command),
+            "Paste" => return ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
             "Save" => return self.save(false),
             "Save as" => return self.save(true),
             "New" => return self.action(Action::New, ctx),
             "Open" => return self.pick(ctx, false),
             "Outline" => return self.dock(Dock::Outline),
-            "Undo" => return self.history(false),
-            "Redo" | "Redo alternate" => return self.history(true),
             "Fit map" => {
                 self.view.fit = true;
                 return;
@@ -776,16 +955,16 @@ impl BigThoughts {
             "Sibling before" => return self.add(false, true),
             "Sibling after" => return self.add(false, false),
             "Edit" => return self.edit(),
-            "Delete branch" => return self.delete(),
+            "Delete branch" | "Delete alternate" => return self.delete(),
             "Fold / unfold" => return self.fold(self.selected),
-            "Shortcuts" => {
+            "Shortcuts" | "Shortcut help" | "Help" => {
                 self.keys.open = true;
                 return;
             }
-            "Move left" => Key::ArrowLeft,
-            "Move right" => Key::ArrowRight,
-            "Move up" => Key::ArrowUp,
-            "Move down" => Key::ArrowDown,
+            "Move left" | "Extend left" => Key::ArrowLeft,
+            "Move right" | "Extend right" => Key::ArrowRight,
+            "Move up" | "Extend up" => Key::ArrowUp,
+            "Move down" | "Extend down" => Key::ArrowDown,
             _ => return,
         };
         {
@@ -813,7 +992,7 @@ impl BigThoughts {
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                 {
-                    self.select(i);
+                    self.select_more(i, command.starts_with("Extend"));
                     self.reveal = true;
                 }
             }
@@ -841,6 +1020,7 @@ impl BigThoughts {
                             }
                         });
                         ui.menu_button("Topic", |ui| self.topic_menu(ui));
+                        ui.menu_button("Layout", |ui| self.layout_menu(ui));
                         ui.menu_button("View", |ui| self.view_menu(ui));
                         #[cfg(not(target_os = "android"))]
                         ui.menu_button("Git", |ui| self.git_menu(ui));
@@ -869,6 +1049,7 @@ impl BigThoughts {
                             #[cfg(not(target_os = "android"))]
                             ui.menu_button("Git", |ui| self.git_menu(ui));
                             ui.separator();
+                            ui.menu_button("Layout", |ui| self.layout_menu(ui));
                             self.topic_menu(ui);
                             ui.separator();
                             self.view_menu(ui);
@@ -962,6 +1143,10 @@ impl BigThoughts {
                     if !compact && tool(ui, &mut self.icons, "image", "Insert image", false, sz) {
                         self.pick_attach(true);
                     }
+                    if !compact && ui.available_width() > 560. {
+                        ui.separator();
+                        self.layout_controls(ui, true);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tool(
                             ui,
@@ -1033,6 +1218,19 @@ impl BigThoughts {
             ui.separator();
             self.export_menu(ui);
         }
+        #[cfg(target_os = "android")]
+        if ui.button("Export…").clicked() {
+            ui.close();
+            self.popup(Panel::Export);
+        }
+        ui.separator();
+        if ui.button("Check for updates…").clicked() {
+            ui.close();
+            #[cfg(not(target_os = "android"))]
+            self.updater.check(&ctx, false);
+            #[cfg(target_os = "android")]
+            self.request_document(6);
+        }
     }
     fn toggle_note(&mut self) {
         self.commit();
@@ -1082,6 +1280,13 @@ impl BigThoughts {
     }
     fn topic_menu(&mut self, ui: &mut Ui) {
         if ui
+            .add(egui::Button::new("Edit document").shortcut_text(self.keys.label("Edit document")))
+            .clicked()
+        {
+            ui.close();
+            self.open_writer(ui.ctx());
+        }
+        if ui
             .add(egui::Button::new("Topic note").shortcut_text(self.keys.label("Topic note")))
             .clicked()
         {
@@ -1095,7 +1300,7 @@ impl BigThoughts {
             self.link_from = Some(self.selected);
             ui.close();
         }
-        if self.work.doc.topics[self.selected].depth == 1 {
+        if self.has_branch() {
             ui.menu_button("Branch side", |ui| self.branch_side(ui));
         }
         ui.separator();
@@ -1132,6 +1337,10 @@ impl BigThoughts {
                 };
             }
         }
+        if ui.button("Tasks and tags…").clicked() {
+            ui.close();
+            self.dock(Dock::Tasks);
+        }
         if ui.button("Attach file…").clicked() {
             ui.close();
             self.pick_attach(false);
@@ -1143,6 +1352,12 @@ impl BigThoughts {
         if ui.button("Delete branch").clicked() {
             ui.close();
             self.delete();
+        }
+    }
+    fn appearance(&mut self, ui: &mut Ui) {
+        if ui.checkbox(&mut self.dark, "Dark appearance").changed() {
+            self.work.dirty = true;
+            self.theme(ui.ctx());
         }
     }
     fn align_levels(&mut self, ui: &mut Ui) {
@@ -1158,6 +1373,21 @@ impl BigThoughts {
         }
     }
     fn view_menu(&mut self, ui: &mut Ui) {
+        for name in [
+            "Command palette",
+            "Find",
+            "Present topics",
+            "Present branches",
+        ] {
+            if ui
+                .add(egui::Button::new(name).shortcut_text(self.keys.label(name)))
+                .clicked()
+            {
+                ui.close();
+                self.run_command(ui.ctx(), name);
+            }
+        }
+        ui.separator();
         self.align_levels(ui);
         ui.menu_button("Show levels", |ui| {
             for (label, depth) in [
@@ -1189,6 +1419,7 @@ impl BigThoughts {
             ("Style", Dock::Style),
             ("Outline", Dock::Outline),
             ("Notes pane", Dock::Notes),
+            ("Tasks and tags", Dock::Tasks),
             ("Vectors", Dock::Vectors),
             ("Attachments", Dock::Files),
             ("Source", Dock::Source),
@@ -1198,10 +1429,10 @@ impl BigThoughts {
                 self.dock(d);
             }
         }
-        if ui.checkbox(&mut self.dark, "Dark appearance").changed() {
-            self.theme(ui.ctx());
+        self.appearance(ui);
+        if ui.checkbox(&mut self.reduced, "Reduce motion").changed() {
+            self.work.dirty = true;
         }
-        ui.checkbox(&mut self.reduced, "Reduce motion");
     }
     fn bottom(&mut self, ui: &mut Ui, compact: bool) {
         egui::Panel::bottom("status")
@@ -1246,6 +1477,11 @@ impl BigThoughts {
                             }
                         ));
                     }
+                    if !compact && ui.available_width() > 400. && self.has_branch() {
+                        ui.separator();
+                        ui.label("Branch side");
+                        self.branch_side(ui);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let s = if self.work.dirty || self.work.unsaved {
                             "Unsaved"
@@ -1274,6 +1510,7 @@ impl BigThoughts {
                 Dock::Style => "Style",
                 Dock::Outline => "Outline",
                 Dock::Notes => "Notes",
+                Dock::Tasks => "Tasks and tags",
                 Dock::Vectors => "Vectors",
                 Dock::Files => "Attachments",
                 Dock::Source => "Source",
@@ -1290,26 +1527,12 @@ impl BigThoughts {
         });
         ui.separator();
         match which {
-            Dock::Outline => {
-                let mut pick = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (i, t) in self.work.doc.topics.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(t.depth.min(12) as f32 * 13.);
-                            if ui.selectable_label(self.selected == i, &t.title).clicked() {
-                                pick = Some(i);
-                            }
-                        });
-                    }
-                });
-                if let Some(i) = pick {
-                    self.select(i);
-                    self.focus = 0;
-                    self.view.fit = true;
-                }
-            }
+            Dock::Outline => self.outline_ui(ui),
             Dock::Style => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.style_ui(ui));
+            }
+            Dock::Tasks => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.tasks_ui(ui));
             }
             Dock::Vectors => self.vector_ui(ui),
             Dock::Notes => {
@@ -1389,9 +1612,7 @@ impl BigThoughts {
                             Ok(doc) => {
                                 self.snapshot();
                                 self.work.doc = doc;
-                                self.selected = 0;
-                                self.focus = 0;
-                                self.view.fit = true;
+                                self.restore_view(ui.ctx());
                                 self.link_from = None;
                             }
                             Err(e) => self.notice = Some(e),
@@ -1445,40 +1666,6 @@ impl BigThoughts {
             .entry(group)
             .or_insert_with(|| json!({}))[key] = value;
     }
-    fn branch_side(&mut self, ui: &mut Ui) {
-        let i = self.selected;
-        let topic = &self.work.doc.topics[i];
-        let side = topic
-            .string("side")
-            .filter(|_| topic.fields.get("sideLocked").is_some_and(|v| v == true))
-            .unwrap_or("auto")
-            .to_owned();
-        for (key, label) in [("auto", "Auto"), ("left", "Left"), ("right", "Right")] {
-            if ui.selectable_label(side == key, label).clicked() {
-                self.snapshot();
-                let f = &mut self.work.doc.topics[i].fields;
-                f.remove("pinned");
-                f.remove("pos");
-                if key == "auto" {
-                    f.remove("side");
-                    f.remove("sideLocked");
-                } else {
-                    f.insert("side".into(), json!(key));
-                    f.insert("sideLocked".into(), true.into());
-                }
-                if let Some(v) = self
-                    .work
-                    .doc
-                    .style
-                    .get_mut("layout")
-                    .and_then(Value::as_object_mut)
-                {
-                    v.insert("direction".into(), json!("balanced"));
-                }
-                self.view.fit = true;
-            }
-        }
-    }
     fn style_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.style_tab, 0, "Map");
@@ -1495,60 +1682,7 @@ impl BigThoughts {
             return self.levels(ui);
         }
         if self.style_tab == 0 {
-            ui.strong("Branch layout");
-            let mode = self
-                .work
-                .doc
-                .style
-                .get("layout")
-                .and_then(|v| v["direction"].as_str())
-                .unwrap_or("balanced")
-                .to_owned();
-            ui.horizontal_wrapped(|ui| {
-                for (key, label) in [
-                    ("balanced", "Both sides"),
-                    ("left", "Left"),
-                    ("right", "Right"),
-                ] {
-                    if ui.selectable_label(mode == key, label).clicked() {
-                        self.set_map_style("layout", "direction", json!(key));
-                        self.view.fit = true;
-                    }
-                }
-            });
-            let mut balanced = self
-                .work
-                .doc
-                .style
-                .get("layout")
-                .and_then(|v| v["balanced"].as_bool())
-                .unwrap_or(true);
-            if ui
-                .add_enabled(
-                    mode == "balanced",
-                    egui::Checkbox::new(&mut balanced, "Auto-balance branches"),
-                )
-                .changed()
-            {
-                let current = (!balanced).then(|| Layout::build(&self.work.doc, 0));
-                self.set_map_style("layout", "balanced", json!(balanced));
-                if let Some(layout) = current {
-                    for n in layout.nodes.iter().filter(|n| n.parent == Some(0)) {
-                        let topic = &mut self.work.doc.topics[n.i];
-                        if !topic.fields.get("sideLocked").is_some_and(|v| v == true)
-                            && !topic.fields.contains_key("pinned")
-                            && !matches!(topic.string("kind"), Some("floating" | "callout"))
-                        {
-                            topic.fields.insert(
-                                "side".into(),
-                                json!(if n.side < 0. { "left" } else { "right" }),
-                            );
-                        }
-                    }
-                }
-                self.view.fit = true;
-            }
-            self.align_levels(ui);
+            self.layout_controls(ui, false);
             ui.separator();
             ui.strong("Connectors");
             let mut w = self
@@ -1611,11 +1745,9 @@ impl BigThoughts {
                     json!(if dots { "dots" } else { "none" }),
                 );
             }
-            if ui.checkbox(&mut self.dark, "Dark appearance").changed() {
-                self.theme(ui.ctx());
-            }
+            self.appearance(ui);
         } else {
-            if self.work.doc.topics[self.selected].depth == 1 {
+            if self.has_branch() {
                 ui.strong("Branch side");
                 ui.horizontal(|ui| self.branch_side(ui));
                 ui.separator();
@@ -1917,7 +2049,15 @@ impl BigThoughts {
         if r.width() < 2. || r.height() < 2. {
             return;
         }
-        let response = ui.allocate_rect(r, Sense::click_and_drag());
+        let presenting = self.show.is_some();
+        let response = ui.allocate_rect(
+            r,
+            if presenting {
+                Sense::hover()
+            } else {
+                Sense::click_and_drag()
+            },
+        );
         let p = ui.painter_at(r);
         let ctx = ui.ctx().clone();
         self.graphics.begin();
@@ -1929,7 +2069,11 @@ impl BigThoughts {
             self.scene_cache = None;
             self.layout_cache = Some((
                 self.focus,
-                std::sync::Arc::new(Layout::build(&self.work.doc, self.focus)),
+                std::sync::Arc::new(Layout::with_draft(
+                    &self.work.doc,
+                    self.focus,
+                    self.draft.as_ref().map(|d| (d.index, d.text.as_str())),
+                )),
             ));
         }
         let layout = self.layout_cache.as_ref().unwrap().1.clone();
@@ -2041,12 +2185,11 @@ impl BigThoughts {
         {
             let pos = n.rect.center() - layout.nodes[parent].rect.center()
                 + (d.current - d.start) / self.view.zoom;
+            self.commit();
             self.snapshot();
-            let t = &mut self.work.doc.topics[d.index];
-            t.fields.insert("pos".into(), json!([pos.x, pos.y]));
-            t.fields.insert("pinned".into(), true.into());
-            self.selected = d.index;
-            self.view.fit = false;
+            self.place_dragged(&layout, d.index, pos);
+            ctx.request_repaint();
+            return;
         }
         let bg = canvas::background(&self.work.doc, self.dark);
         p.rect_filled(r, 0., bg);
@@ -2132,7 +2275,8 @@ impl BigThoughts {
             if !rc.intersects(r) {
                 continue;
             }
-            let sel = n.i == self.selected;
+            let sel = !presenting
+                && (n.i == self.selected || self.extra.contains(self.work.doc.topics[n.i].id()));
             if rc.height() < 7. && !sel {
                 continue;
             }
@@ -2143,7 +2287,8 @@ impl BigThoughts {
                 continue;
             }
             let t = self.work.doc.topics[n.i].clone();
-            let editing = self.draft.as_ref().is_some_and(|d| d.index == n.i);
+            let editing = self.draft.as_ref().is_some_and(|d| d.index == n.i)
+                && (!self.outline_active || self.dock != Some(Dock::Outline));
             let c = if self.dark {
                 canvas::mix(n.color, Color32::WHITE, 0.55)
             } else {
@@ -2231,14 +2376,19 @@ impl BigThoughts {
                 body.min.x += 24. * z;
             }
             if let Some(done) = t.checked {
+                let task_rect = Rect::from_center_size(
+                    pos2(body.right() - 7. * z, body.center().y),
+                    Vec2::splat(15. * z),
+                );
+                if clicked && pointer.is_some_and(|pos| task_rect.expand(4.).contains(pos)) {
+                    self.toggle_task(n.i);
+                    taken = true;
+                }
                 paint_icon(
                     &mut self.icons,
                     &p,
                     if done { "square-check" } else { "square" },
-                    Rect::from_center_size(
-                        pos2(body.right() - 7. * z, body.center().y),
-                        Vec2::splat(15. * z),
-                    ),
+                    task_rect,
                     c,
                 );
                 body.max.x -= 19. * z;
@@ -2333,7 +2483,17 @@ impl BigThoughts {
         {
             self.note_popup(&ctx, r, self.view.rect(r, n.rect));
         }
-        self.drops(&ctx, &p, &layout, r);
+        if presenting {
+            return;
+        }
+        if self.writer.is_none()
+            && self.overlay.is_none()
+            && self.pending.is_none()
+            && self.notice.is_none()
+            && !self.keys.open
+        {
+            self.drops(&ctx, &p, &layout, r);
+        }
         if let Some(d) = &self.drag
             && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
         {
@@ -2354,8 +2514,12 @@ impl BigThoughts {
             self.dock(Dock::Files);
         }
         if clicked && !taken {
+            if self.outline_active {
+                self.commit();
+                self.outline_active = false;
+            }
             if let Some(i) = hit {
-                self.select(i);
+                self.select_more(i, ctx.input(|i| i.modifiers.shift || i.modifiers.command));
                 if response.double_clicked() {
                     self.edit();
                 }
@@ -2370,6 +2534,13 @@ impl BigThoughts {
                     self.add(true, false);
                     let t = &mut self.work.doc.topics[self.selected];
                     t.fields.insert("kind".into(), json!("floating"));
+                    if ctx.input(|i| i.modifiers.shift) {
+                        t.fields.insert(
+                            "style".into(),
+                            json!({"shape":"rectangle","fill":"#F6E6AA","textColor":"#423924"}),
+                        );
+                        t.fields.insert("sticky".into(), json!(true));
+                    }
                     let off = (pos - r.center() - self.view.pan) / z;
                     t.fields.insert("pos".into(), json!([off.x, off.y]));
                 }
@@ -2381,7 +2552,8 @@ impl BigThoughts {
             self.select(i);
         }
         response.context_menu(|ui| self.topic_menu(ui));
-        if let Some(d) = &mut self.draft
+        if (!self.outline_active || self.dock != Some(Dock::Outline))
+            && let Some(d) = &mut self.draft
             && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
         {
             let node = self.view.rect(r, n.rect);
@@ -2392,11 +2564,32 @@ impl BigThoughts {
             let width = body.width().max(1.);
             let font = (canvas::text_size(&self.work.doc, &self.work.doc.topics[d.index]) * z)
                 .clamp(10., 42.);
-            let box_rect = Rect::from_center_size(body.center(), vec2(width, font * 1.4));
+            let box_rect =
+                Rect::from_center_size(body.center(), vec2(width, body.height().max(font * 1.4)));
+            let enter = ctx.input(|i| {
+                i.events.iter().any(|e| match e {
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => modifiers.is_none(),
+                    _ => false,
+                })
+            });
+            let id = ui.make_persistent_id(("topic title", self.work.doc.topics[d.index].id()));
+            if d.begin {
+                // A previous edit of this topic may have left its caret at zero.
+                // Reset only on entry, never while the user is moving the caret.
+                egui::text_edit::TextEditState::default().store(&ctx, id);
+            }
             let edit = ui.put(
                 box_rect,
-                egui::TextEdit::singleline(&mut d.text)
-                    .id_salt(("topic title", self.work.doc.topics[d.index].id()))
+                egui::TextEdit::multiline(&mut d.text)
+                    .desired_rows(1)
+                    .return_key(self.keys.newline())
+                    .id(id)
+                    .cursor_at_end(true)
                     .frame(egui::Frame::NONE)
                     .margin(0)
                     .align(egui::Align2::CENTER_CENTER)
@@ -2404,23 +2597,23 @@ impl BigThoughts {
                     .font(FontId::proportional(font))
                     .desired_width(width),
             );
+            if edit.changed() {
+                self.layout_cache = None;
+                ctx.request_repaint();
+            }
             if d.begin {
                 edit.request_focus();
                 d.begin = false;
             } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                let created = d.created;
-                self.draft = None;
-                if created {
-                    self.history(false);
-                }
-            } else if edit.lost_focus() || ctx.input(|i| i.key_pressed(Key::Enter)) {
-                if d.created && d.text.trim().is_empty() && ctx.input(|i| i.key_pressed(Key::Enter))
-                {
-                    self.draft = None;
-                    self.history(false);
-                } else {
-                    self.commit();
-                }
+                edit.surrender_focus();
+                self.commit();
+            } else if d.created && d.text.is_empty() && enter {
+                edit.surrender_focus();
+                self.add(false, false);
+                ctx.request_repaint();
+            } else if edit.lost_focus() || enter {
+                edit.surrender_focus();
+                self.commit();
             }
         }
     }
@@ -2439,6 +2632,9 @@ impl eframe::App for BigThoughts {
         if self.poll_document(&ctx) {
             return;
         }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.finish_writer();
+        }
         let compact = ui.available_width() < 700.;
         let caption = format!(
             "{}{} — BigThoughts",
@@ -2456,25 +2652,32 @@ impl eframe::App for BigThoughts {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Action::Quit);
         }
-        self.shortcuts(&ctx);
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())) {
+        if self.pending.is_none() && self.show.is_some() {
+            self.show_ui(ui);
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        let updating = self.updater.prompt();
+        #[cfg(target_os = "android")]
+        let updating = false;
+        if !updating {
+            self.shortcuts(&ctx);
+        }
+        if self.writer.is_none()
+            && !updating
+            && self.overlay.is_none()
+            && let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+        {
             let ext = p
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_lowercase();
             if p.is_dir()
+                || crate::workspace::native(&p)
                 || matches!(
                     ext.as_str(),
-                    "md" | "itmz"
-                        | "bigthoughts"
-                        | "zip"
-                        | "mm"
-                        | "opml"
-                        | "xmind"
-                        | "json"
-                        | "jsonl"
-                        | "canvas"
+                    "md" | "itmz" | "zip" | "mm" | "opml" | "xmind" | "json" | "jsonl" | "canvas"
                 )
             {
                 self.action(Action::Open(p), &ctx);
@@ -2501,7 +2704,25 @@ impl eframe::App for BigThoughts {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
-        if self.keys.open {
+        #[cfg(not(target_os = "android"))]
+        if self.writer.is_none()
+            && self.pending.is_none()
+            && self.overlay.is_none()
+            && self.notice.is_none()
+            && !self.keys.open
+            && self.draft.is_none()
+            && let Some(msg) = self.updater.poll(&ctx)
+        {
+            self.notice = Some(msg);
+        }
+        if self.pending.is_some() {
+            self.overlay = None;
+        }
+        if self.overlay.is_some() {
+            self.overlay_ui(&ctx);
+        } else if self.writer.is_some() {
+            self.writer_dialog(&ctx);
+        } else if self.keys.open {
             self.keys.dialog(&ctx);
         } else if let Some(msg) = self.notice.clone() {
             egui::Modal::new(egui::Id::unique("notice")).show(&ctx, |ui| {

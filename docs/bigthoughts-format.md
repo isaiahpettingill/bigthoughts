@@ -1,10 +1,18 @@
-# BigThoughts Markdown v1 — proposed native format
+# BigThoughts map format
+
+The default extension is `.bts`. Both `.bts` and `.bigthoughts` use the same self-contained ZIP container. Its `bigthoughts.json` manifest is `{"format":"bigthoughts","version":2,"document":"map.records"}`. The `map.records` stream uses the record schema below; `map.media/` contains embedded files. Project identity and metadata live in the map record. Saving replaces the complete package via a temporary sibling. [Example](examples/estuary.bigthoughts).
+
+`style.layout.alignLevels` aligns column centers by visible depth independently on each side. It defaults to false. `style.layout.balanced` controls branch balancing separately.
+
+`style.view` stores the last explicitly saved view: `dark`, `reduceMotion`, `focus` and `selected` topic IDs, and `fit`. Manual views also store `zoom` and a two-number `pan` relative to the canvas center. Fit mode recomputes bounds for the receiving window. Navigation by itself does not mark a map as modified. Window chrome, open panels, shortcut bindings and library preferences remain outside the document.
+
+## Legacy Markdown import (v1)
 
 BigThoughts stores a UTF-8 `.md` file and adjacent media. They can stand alone or travel in a project folder or ZIP archive. In a Markdown viewer the map reads as a heading and an ordered-by-position outline; only the optional links/style blocks and notes follow it. A text editor or LLM can add a bullet, change a note, or link two topics without recomputing layout. The [Estuary example](examples/estuary.md) is a complete design fixture, with its [adjacent SVG](examples/estuary.media/estuary-section.svg).
 
 ## Project envelope v1
 
-New maps default to `.zip`. A folder and its `.zip` or legacy `.bigthoughts` archive have identical relative paths, with **no enclosing directory** in the ZIP. In addition to the files below, the root contains `bigthoughts.json`. Example:
+Legacy maps may use `.zip`. A folder and its `.zip` or legacy `.bigthoughts` archive have identical relative paths, with **no enclosing directory** in the ZIP. In addition to the files below, the root contains `bigthoughts.json`. Example:
 
 ```json
 {"format":"bigthoughts","version":1,"projectId":"7e24e412834524fa9c82662a","document":"estuary.md","title":"Estuary restoration","lastEditor":"0.1.0","metadata":{}}
@@ -12,11 +20,11 @@ New maps default to `.zip`. A folder and its `.zip` or legacy `.bigthoughts` arc
 
 `version` identifies the envelope schema. `lastEditor` is the writing app version. Saving a project preserves its identity, metadata and unknown manifest fields. `document` names a single root file. Other archive files must be below its matching media directory. The reader limits the manifest to 64 KiB, Markdown to 16 MiB, each attachment to 128 MiB, and the expanded archive to 256 MiB and 10,000 entries.
 
-The current writer patches topic lines when the topic count, notes, relationships and map style are unchanged. It assigns missing IDs and preserves unchanged lines, including CRLF. Other edits can still reformat the document. Before writing, it parses the result and checks for semantic changes, ignoring surrounding blank lines in note bodies. `literalTaskPrefix:true` distinguishes a title beginning with `[x] ` or `[ ] ` from a task. The ZIP contains no parallel JSONL document.
+The legacy test writer patches topic lines when the topic count, notes, relationships and map style are unchanged. It assigns missing IDs and preserves unchanged lines, including CRLF. Other edits can still reformat the document. Before writing, it parses the result and checks for semantic changes, ignoring surrounding blank lines in note bodies. `literalTaskPrefix:true` distinguishes a title beginning with `[x] ` or `[ ] ` from a task. The ZIP contains no parallel JSONL document.
 
 ## Git working format
 
-An alternative to the portable ZIP, not a sidecar. Each working repository holds `map.jsonl` and optional `map.media/`. File → Save writes this working copy; Git → Commit records a revision. Save as ZIP converts back to Markdown and copies assets, retaining project identity. No archive is committed by the editor.
+A dedicated Git working repository stores the unpacked `map.records` and optional `map.media/` for readable diffs. File → Save writes this working copy; Git → Commit records a revision. Save As creates a portable `.bts` package by default. Older `map.jsonl` files can be imported via File → Open.
 
 The first line is a `map` record (`bigthoughts:1`, root ID, map style and project metadata). Sorted `node` records contain `id`, `parentId`, ordered `children`, Markdown `text`, `checked` and `fields`. Notes and relationships have their own records. Newly created topics and relationships use random IDs. A rename changes one record. This is BigThoughts JSONL, **not** Mindroot's native schema.
 
@@ -26,7 +34,7 @@ Commit and sync fetches `origin/main`, fast-forwards when possible and otherwise
 
 Sync is manual. Create the first map in an empty directory and connect it to an empty remote. On another device, clone that repository with Git and open the clone. Pre-existing Git identity and noninteractive authentication are required. History can restore map records or the selected topic from the last 40 map revisions into the editor. It does not roll back media files.
 
-## Physical files
+## Legacy Markdown reference: physical files
 
 ```text
 estuary.md
@@ -39,7 +47,7 @@ estuary.media/
 
 - The media root is the filename stem plus `.media/`. Omit it when no media is used. Use relative paths with `/`; normal Markdown link destinations use standard percent-encoding for spaces. JSON path values use literal paths. Resolve them relative to the Markdown file. Media-backed canvas, topic vectors, note images and attachments all follow these rules. Attachments can contain arbitrary document bytes; only explicitly embedded supported media is rendered in the map. Do not use absolute paths, UNC paths, `..`, symlink escapes or network URLs for embedded media. An ordinary external hyperlink is distinct from an embed; don't fetch it during parsing or preview.
 - The Markdown file is authoritative. Never edit a shared-library SVG in place through a document. Insertions from the global imported library copy a sanitized SVG into the document media folder, deduping by content hash. The persisted reference is to that copy. `lucide:<slug>` is the exception: it resolves from the bundled versioned icon set. Preserve unresolved slugs and show a missing icon rather than a wrong substitute.
-- Single file save: write media additions before referencing them, write Markdown to a temporary sibling, then atomically replace the document where supported. Never auto-delete unreferenced media on save. Save As can copy the media root and rewrite its prefix; a plain filesystem rename of a paired document requires renaming the folder and adjusting links too. Share the Markdown and its media together. Last viewport, selection, library favorites and OS chrome preferences are local app state, not file contents.
+- Single file save: write media additions before referencing them, write Markdown to a temporary sibling, then atomically replace the document where supported. Never auto-delete unreferenced media on save. Save As can copy the media root and rewrite its prefix; a plain filesystem rename of a paired document requires renaming the folder and adjusting links too. Share the Markdown and its media together. The legacy Markdown format did not store the viewport or selection.
 
 ## Document grammar
 

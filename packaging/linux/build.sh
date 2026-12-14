@@ -21,7 +21,7 @@ install -Dm755 target/release/bigthoughts "$appdir/usr/bin/bigthoughts"
 install -Dm644 packaging/linux/bigthoughts.desktop "$appdir/bigthoughts.desktop"
 install -Dm644 assets/bigthoughts.png "$appdir/bigthoughts.png"
 install -Dm644 LICENSE "$appdir/usr/share/doc/bigthoughts/LICENSE"
-install -Dm644 assets/LUCIDE-LICENSE.txt "$appdir/usr/share/doc/bigthoughts/LUCIDE-LICENSE.txt"
+install -m644 assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE}.txt "$appdir/usr/share/doc/bigthoughts/"
 ln -s usr/bin/bigthoughts "$appdir/AppRun"
 
 mkdir -p dist

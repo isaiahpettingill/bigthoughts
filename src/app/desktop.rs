@@ -31,35 +31,38 @@ impl BigThoughts {
             for (name, ext) in export::FORMATS {
                 if ui.button(format!("{name}…")).clicked() {
                     ui.close();
-                    self.commit();
-                    if let Some(mut path) = self
-                        .picker
-                        .dialog(&format!("Export {name}"))
-                        .set_file_name(picker::suggested_name(&self.work, ext))
-                        .add_filter(name, &[ext])
-                        .save_file()
-                    {
-                        if path.extension().is_none() {
-                            path.set_extension(ext);
-                            if path.exists() {
-                                self.notice = Some("Select the existing file to replace it".into());
-                                return;
-                            }
-                        }
-                        if !path
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-                        {
-                            self.notice = Some(format!("Expected .{ext}"));
-                            return;
-                        }
-                        if let Err(e) = export::save(&self.work, &path, ext) {
-                            self.notice = Some(e);
-                        }
-                    }
+                    self.export_as(name, ext);
                 }
             }
         });
+    }
+    pub(super) fn export_as(&mut self, name: &str, ext: &str) {
+        self.commit();
+        if let Some(mut path) = self
+            .picker
+            .dialog(&format!("Export {name}"))
+            .set_file_name(picker::suggested_name(&self.work, ext))
+            .add_filter(name, &[ext])
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension(ext);
+                if path.exists() {
+                    self.notice = Some("Select the existing file to replace it".into());
+                    return;
+                }
+            }
+            if !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            {
+                self.notice = Some(format!("Expected .{ext}"));
+                return;
+            }
+            if let Err(e) = export::save(&self.work, &path, ext) {
+                self.notice = Some(e);
+            }
+        }
     }
     pub(super) fn git_menu(&mut self, ui: &mut Ui) {
         if ui.button("Create Git map…").clicked() {
@@ -70,6 +73,7 @@ impl BigThoughts {
                 .dialog("New Git map · empty folder")
                 .pick_folder()
             {
+                self.store_view();
                 match git::init(&dir)
                     .and_then(|_| self.work.create_git_map(&dir))
                     .and_then(|_| git::commit(&dir))
@@ -113,6 +117,7 @@ impl BigThoughts {
                 if ui.button(label).clicked() {
                     ui.close();
                     self.commit();
+                    self.store_view();
                     if let Err(e) = self.work.save() {
                         self.notice = Some(e);
                         return;
@@ -225,10 +230,8 @@ impl BigThoughts {
                 self.snapshot();
                 if restore {
                     self.work.doc = old;
-                    self.focus = 0;
-                    self.selected = 0;
+                    self.restore_view(ctx);
                     self.link_from = None;
-                    self.view.fit = true;
                 } else {
                     let t = &mut self.work.doc.topics[self.selected];
                     let id = t.id().to_owned();

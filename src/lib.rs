@@ -1,7 +1,6 @@
 mod app;
 mod canvas;
 mod document;
-#[cfg(not(target_os = "android"))]
 mod export;
 #[cfg(not(target_os = "android"))]
 mod git;
@@ -12,6 +11,11 @@ mod picker;
 mod project;
 mod records;
 mod workspace;
+
+const VERSION: &str = match option_env!("BIGTHOUGHTS_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 pub fn run_desktop() -> eframe::Result {
     eframe::run_native(
