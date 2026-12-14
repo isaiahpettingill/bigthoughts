@@ -7,13 +7,16 @@ use eframe::{
 use std::collections::HashMap;
 use vello::{
     Scene,
-    kurbo::{Affine, BezPath, Circle, Line, RoundedRect, Stroke},
+    kurbo::{Affine, BezPath, Circle, RoundedRect, Stroke},
     peniko::Color,
     peniko::Fill,
 };
 
 mod geometry;
+mod layouts;
+mod relations;
 pub use geometry::{boundary, connector, content, outline, shape};
+pub use layouts::matches;
 
 pub const PALETTE: [&str; 6] = [
     "#A36E47", "#726C91", "#637E68", "#4E817C", "#547C9E", "#A67663",
@@ -43,12 +46,22 @@ fn vc(c: Color32) -> Color {
     Color::from_rgba8(r, g, b, a)
 }
 pub fn style<'a>(doc: &'a Document, t: &'a Topic, key: &str) -> Option<&'a serde_json::Value> {
-    t.fields.get("style").and_then(|v| v.get(key)).or_else(|| {
-        doc.style
-            .get("levels")?
-            .get(t.depth.min(9).to_string())?
-            .get(key)
-    })
+    doc.style
+        .get("rules")
+        .and_then(|v| v.as_array())
+        .and_then(|rules| {
+            rules.iter().rev().find_map(|rule| {
+                let value = rule.get("set")?.get(key)?;
+                matches(t, rule.get("when")?.as_str()?).then_some(value)
+            })
+        })
+        .or_else(|| t.fields.get("style").and_then(|v| v.get(key)))
+        .or_else(|| {
+            doc.style
+                .get("levels")?
+                .get(t.depth.min(9).to_string())?
+                .get(key)
+        })
 }
 pub fn text_size(doc: &Document, t: &Topic) -> f32 {
     let size = match t.depth {
@@ -56,11 +69,15 @@ pub fn text_size(doc: &Document, t: &Topic) -> f32 {
         1 => 16.,
         _ => 15.,
     };
-    style(doc, t, "fontSize")
+    let factor = style(doc, t, "fontScale")
         .and_then(|v| v.as_f64())
-        .map(|n| n as f32)
-        .unwrap_or(size)
-        .clamp(9., 44.)
+        .unwrap_or(1.) as f32;
+    (factor
+        * style(doc, t, "fontSize")
+            .and_then(|v| v.as_f64())
+            .map(|n| n as f32)
+            .unwrap_or(size))
+    .clamp(9., 88.)
 }
 pub fn image_size(t: &Topic) -> Vec2 {
     if t.string("graphic").is_none() {
@@ -69,6 +86,7 @@ pub fn image_size(t: &Topic) -> Vec2 {
     let w = t
         .fields
         .get("imageWidth")
+        .or_else(|| t.fields.get("style")?.get("imageWidth"))
         .and_then(|v| v.as_f64())
         .unwrap_or(if t.depth == 0 { 140. } else { 112. })
         .clamp(32., 960.) as f32;
@@ -78,7 +96,11 @@ pub fn image_size(t: &Topic) -> Vec2 {
         .and_then(|v| v.as_f64())
         .unwrap_or(if t.depth == 0 { 0.44 } else { 0.69 })
         .clamp(0.1, 5.) as f32;
-    vec2(w, w * ratio)
+    if matches!(t.string("crop"), Some("circle" | "square")) {
+        Vec2::splat(w)
+    } else {
+        vec2(w, w * ratio)
+    }
 }
 pub fn image_rect(t: &Topic, body: &mut Rect, z: f32) -> Rect {
     let s = image_size(t) * z;
@@ -111,7 +133,7 @@ pub fn image_rect(t: &Topic, body: &mut Rect, z: f32) -> Rect {
     };
     Rect::from_center_size(center, s)
 }
-fn document_heading(body: &str) -> Option<String> {
+pub fn document_heading(body: &str) -> Option<String> {
     use pulldown_cmark::{Event, Parser};
     let line = body.lines().find(|s| !s.trim().is_empty())?;
     let mut text = String::new();
@@ -130,7 +152,7 @@ fn document_heading(body: &str) -> Option<String> {
     }
     Some(title)
 }
-fn size(doc: &Document, t: &Topic, title: &str) -> Vec2 {
+fn size(doc: &Document, t: &Topic, title: &str, formula: Option<&crate::formula::LineBox>) -> Vec2 {
     let image = image_size(t);
     let root = t.depth == 0;
     let font = text_size(doc, t);
@@ -150,7 +172,15 @@ fn size(doc: &Document, t: &Topic, title: &str) -> Vec2 {
     } else {
         220.
     };
-    let tw = (count * font * 0.56).clamp(56., max_width);
+    let custom = style(doc, t, "textWidth")
+        .and_then(|v| v.as_f64())
+        .map(|v| v.clamp(48., 1200.) as f32);
+    let tw = custom.unwrap_or_else(|| {
+        formula.map_or_else(
+            || (count * font * 0.56).clamp(56., max_width),
+            |l| l.size.x.max(56.),
+        )
+    });
     let width = (tw + extra + 30.).max(if root {
         165.
     } else if t.depth == 1 {
@@ -169,7 +199,11 @@ fn size(doc: &Document, t: &Topic, title: &str) -> Vec2 {
         .map(|n| (n as f32 * font * 0.53 / tw).ceil().max(1.))
         .sum::<f32>()
         .min(256.);
-    let height = height + (lines - 1.) * font * 1.2;
+    let height = if let Some(l) = formula {
+        (height as f32).max(l.size.y + 16.)
+    } else {
+        (height as f32).max(font * 1.25 + 12.) + (lines - 1.) * font * 1.2
+    };
     if image == Vec2::ZERO {
         return vec2(width, height);
     }
@@ -191,6 +225,9 @@ pub struct Node {
     pub color: Color32,
     pub children: bool,
     pub preview: Option<String>,
+    pub formula: Option<crate::formula::LineBox>,
+    pub rib: Option<Pos2>,
+    pub vertical: bool,
 }
 impl Node {
     pub fn fold_center(&self) -> Pos2 {
@@ -199,6 +236,8 @@ impl Node {
 }
 pub struct Layout {
     pub nodes: Vec<Node>,
+    pub decorations: Vec<layouts::Decoration>,
+    pub relations: Vec<relations::Relation>,
     pub bounds: Rect,
 }
 impl Layout {
@@ -221,6 +260,16 @@ impl Layout {
         let end = reveal
             .unwrap_or_else(|| doc.branch_end(root))
             .min(doc.topics.len());
+        let filter = if reveal.is_none() && draft.is_none() {
+            layouts::visible(doc, root, end)
+        } else {
+            None
+        };
+        let numbering = layouts::numbering(doc);
+        let compact = doc
+            .style
+            .get("layout")
+            .is_some_and(|v| v["compact"] == true);
         let mut nodes = vec![];
         let mut stack: Vec<usize> = vec![];
         let mut hidden = None;
@@ -236,10 +285,16 @@ impl Layout {
         for i in root..end {
             let t = &doc.topics[i];
             let d = t.depth - doc.topics[root].depth;
-            if hidden.is_some_and(|depth| d > depth) {
+            if filter.as_ref().is_some_and(|v| !v[i]) || hidden.is_some_and(|depth| d > depth) {
                 continue;
             }
-            hidden = if reveal.is_none() && t.folded() {
+            hidden = if reveal.is_none()
+                && t.folded()
+                && !doc
+                    .style
+                    .get("filter")
+                    .is_some_and(|v| v["query"].as_str().is_some_and(|q| !q.trim().is_empty()))
+            {
                 Some(d)
             } else {
                 None
@@ -275,15 +330,33 @@ impl Layout {
                 }
             };
             let color = style(doc, t, "stroke").map(|v| color(v, c)).unwrap_or(c);
-            let preview = if t.title.trim().is_empty() {
+            let mut preview = if t.title.trim().is_empty() {
                 notes.get(t.id()).and_then(|body| document_heading(body))
             } else {
                 None
             };
+            if let Some(num) = numbering.get(&i) {
+                preview = Some(format!("{num} {}", preview.as_deref().unwrap_or(&t.title)));
+            }
             let title = draft
                 .filter(|(index, _)| *index == i)
                 .map_or(preview.as_deref().unwrap_or(&t.title), |(_, s)| s);
-            let size = geometry::outer(size(doc, t, title), shape(doc, t, parent.is_none()));
+            let formula = if draft.is_some_and(|(idx, _)| i == idx) {
+                None
+            } else {
+                crate::formula::typeset(
+                    title,
+                    text_size(doc, t),
+                    style(doc, t, "textWidth")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(220.)
+                        .clamp(48., 1200.) as f32,
+                )
+            };
+            let size = geometry::outer(
+                size(doc, t, title, formula.as_ref()),
+                shape(doc, t, parent.is_none()),
+            );
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -294,16 +367,19 @@ impl Layout {
                 color,
                 children: has,
                 preview,
+                formula,
+                rib: None,
+                vertical: false,
             });
             if let Some(parent) = parent {
                 children[parent].push(idx);
             }
             children.push(Vec::new());
             span.push(
-                if matches!(t.string("kind"), Some("floating" | "callout")) {
+                if matches!(t.string("kind"), Some("floating" | "callout" | "summary")) {
                     0.
                 } else {
-                    size.y + 16.
+                    size.y + if compact { 7. } else { 16. }
                 },
             );
             stack.push(idx);
@@ -335,7 +411,7 @@ impl Layout {
         // Measure visible subtrees first. Place locked branches before allocating free ones.
         for &j in &children[0] {
             let t = &doc.topics[nodes[j].i];
-            if matches!(t.string("kind"), Some("floating" | "callout")) {
+            if matches!(t.string("kind"), Some("floating" | "callout" | "summary")) {
                 continue;
             }
             let pinned = t.fields.get("pinned").and_then(|v| v.as_bool()) == Some(true);
@@ -400,7 +476,7 @@ impl Layout {
                 let t = &doc.topics[nodes[i].i];
                 grid[i] = grid[parent]
                     && !(t.fields.get("pinned").is_some_and(|v| v == true)
-                        || matches!(t.string("kind"), Some("floating" | "callout")));
+                        || matches!(t.string("kind"), Some("floating" | "callout" | "summary")));
                 if grid[i] {
                     let depth = t.depth - doc.topics[root].depth;
                     if depth == columns.len() {
@@ -438,7 +514,13 @@ impl Layout {
                     } else {
                         note_width(&doc.topics[n.i])
                     };
-                    let gap = label_space.max(if i == 0 { 112. } else { 50. });
+                    let gap = label_space.max(if compact {
+                        if i == 0 { 60. } else { 28. }
+                    } else if i == 0 {
+                        112.
+                    } else {
+                        50.
+                    });
                     let widths = if grid[j] {
                         let d = doc.topics[n.i].depth - doc.topics[root].depth;
                         let s = usize::from(side > 0.);
@@ -472,8 +554,16 @@ impl Layout {
                 }
             }
         }
-        let bounds = nodes.iter().fold(Rect::NOTHING, |b, n| b.union(n.rect));
-        Self { nodes, bounds }
+        layouts::arrange(doc, &mut nodes, &children);
+        let (decorations, extra) = layouts::decorate(doc, &mut nodes);
+        let mut bounds = nodes.iter().fold(extra, |b, n| b.union(n.rect));
+        let relations = relations::build(doc, &nodes, &mut bounds);
+        Self {
+            nodes,
+            decorations,
+            relations,
+            bounds,
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -531,7 +621,28 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
     let tr = Affine::scale(ppp as f64)
         * Affine::translate(pt(r.center() + view.pan - r.min.to_vec2()))
         * Affine::scale(view.zoom as f64);
-    if doc.style.get("canvas").and_then(|v| v["pattern"].as_str()) == Some("dots") {
+    let pattern = doc.style.get("canvas").and_then(|v| v["pattern"].as_str());
+    if matches!(pattern, Some("grid" | "linen" | "ruled")) {
+        let linen = pattern == Some("linen");
+        let step = if linen { 4. } else { 22. };
+        let mut path = BezPath::new();
+        for i in 0..=(r.height() / step) as i32 {
+            let y = (view.pan.y.rem_euclid(step) + i as f32 * step) as f64;
+            path.move_to((0., y));
+            path.line_to((r.width() as f64, y));
+        }
+        if pattern != Some("ruled") {
+            for i in 0..=(r.width() / step) as i32 {
+                let x = (view.pan.x.rem_euclid(step) + i as f32 * step) as f64;
+                path.move_to((x, 0.));
+                path.line_to((x, r.height() as f64));
+            }
+        }
+        let shade = if dark { 235 } else { 49 };
+        let c = Color::from_rgba8(shade, shade, shade, if linen { 12 } else { 25 });
+        scene.stroke(&Stroke::new(0.8), Affine::scale(ppp as f64), c, None, &path);
+    }
+    if pattern == Some("dots") {
         let t = Affine::scale(ppp as f64);
         let dot = if dark {
             Color::from_rgb8(48, 60, 56)
@@ -556,6 +667,13 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             }
         }
     }
+    for a in &layout.decorations {
+        let mut stroke = Stroke::new(1.8);
+        if a.dashed {
+            stroke = stroke.with_dashes(0., [6., 4.]);
+        }
+        scene.stroke(&stroke, tr, vc(a.color), None, &a.path);
+    }
     for n in &layout.nodes {
         let Some(parent) = n.parent else { continue };
         if doc.topics[n.i].string("kind") == Some("floating") {
@@ -568,11 +686,16 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         let Some(edge) = connector(doc, layout, n) else {
             continue;
         };
+        let mut paint = n.color;
+        if let Some(cfg) = doc.style.get("connectors") {
+            paint = color(&cfg["color"], paint)
+                .gamma_multiply(cfg["opacity"].as_f64().unwrap_or(1.).clamp(0., 1.) as f32);
+        }
         if edge.filled {
             let paint = if edge.tail {
                 node_fill(doc, n, dark)
             } else {
-                n.color
+                paint
             };
             scene.fill(Fill::NonZero, tr, vc(paint), None, &edge.path);
         } else {
@@ -580,49 +703,16 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             if edge.dashed {
                 stroke = stroke.with_dashes(0., [5., 4.]);
             }
-            scene.stroke(&stroke, tr, vc(n.color), None, &edge.path);
+            scene.stroke(&stroke, tr, vc(paint), None, &edge.path);
         }
     }
-    let lookup: HashMap<_, _> = layout
-        .nodes
-        .iter()
-        .map(|n| (doc.topics[n.i].id(), n.rect))
-        .collect();
-    for link in &doc.links {
-        if let (Some(a), Some(b)) = (
-            lookup.get(link["from"].as_str().unwrap_or("")),
-            lookup.get(link["to"].as_str().unwrap_or("")),
-        ) {
-            let a = a.center_bottom();
-            let b = b.center_top();
-            let diff = b - a;
-            let c = vc(color(&link["color"], Color32::from_rgb(123, 147, 161)));
-            let mut path = BezPath::new();
-            path.move_to(pt(a));
-            path.curve_to(
-                pt(a + vec2(0., diff.y * 0.5)),
-                pt(b - vec2(0., diff.y * 0.5)),
-                pt(b),
-            );
-            let style = if link["stroke"] == "dashed" {
-                Stroke::new(1.5).with_dashes(0., [5., 4.])
-            } else {
-                Stroke::new(1.5)
-            };
-            scene.stroke(&style, tr, c, None, &path);
-            if link["end"] == "arrow" {
-                let dy = if diff.y < 0. { 7. } else { -7. };
-                for dx in [-4., 4.] {
-                    scene.stroke(
-                        &Stroke::new(1.5),
-                        tr,
-                        c,
-                        None,
-                        &Line::new(pt(b), pt(b + vec2(dx, dy))),
-                    );
-                }
-            }
+    for link in &layout.relations {
+        let mut stroke = Stroke::new(link.width);
+        if link.dashed {
+            stroke = stroke.with_dashes(0., [5., 4.]);
         }
+        scene.stroke(&stroke, tr, vc(link.color), None, &link.path);
+        scene.fill(Fill::NonZero, tr, vc(link.color), None, &link.markers);
     }
     for n in &layout.nodes {
         let t = &doc.topics[n.i];
@@ -636,7 +726,13 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             continue;
         }
         let (body, filled) = outline(k, rc, root);
-        if !filled {
+        if !filled
+            || doc
+                .style
+                .get("canvas")
+                .is_some_and(|v| v["wireframe"] == true)
+                && t.string("kind") != Some("callout")
+        {
             scene.stroke(&Stroke::new(1.2), tr, vc(n.color), None, &body);
             continue;
         }
@@ -753,6 +849,81 @@ impl Drop for GpuCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filtered_layout_rules_and_numbering_are_nondestructive() {
+        use serde_json::json;
+        let mut d = Document::new();
+        d.insert(1, 1, "Parent");
+        d.insert(2, 2, "Source");
+        d.insert(3, 1, "Other");
+        d.topics[0]
+            .fields
+            .insert("numbering".into(), json!("decimal"));
+        d.topics[1].fields.insert("folded".into(), json!(true));
+        d.topics[2]
+            .fields
+            .insert("task".into(), json!({"priority":2}));
+        d.style.insert(
+            "rules".into(),
+            json!([{"when":"priority=2","set":{"fontScale":1.5,"shape":"oval"}}]),
+        );
+        d.style
+            .insert("filter".into(), json!({"query":"priority=2 !done=true"}));
+        let l = Layout::build(&d, 0);
+        assert_eq!(l.nodes.len(), 3);
+        assert_eq!(l.nodes[2].preview.as_deref(), Some("1.1 Source"));
+        assert_eq!(text_size(&d, &d.topics[2]), 22.5);
+        assert_eq!(shape(&d, &d.topics[2], false), "oval");
+        d.style.clear();
+        assert!(d.topics[1].folded());
+        assert_eq!(text_size(&d, &d.topics[2]), 15.);
+    }
+    #[test]
+    fn layout_modes_annotations_and_relations() {
+        use serde_json::json;
+        let mut d = Document::new();
+        for (depth, name) in [
+            (1, "One"),
+            (2, "Child"),
+            (1, "Two"),
+            (1, "Three"),
+            (1, "Summary"),
+        ] {
+            d.insert(d.topics.len(), depth, name);
+        }
+        d.topics[1].fields.insert("boundary".into(), json!(true));
+        for i in [1, 3] {
+            d.topics[i].fields.insert("group".into(), json!("a"));
+        }
+        let members = json!([d.topics[1].id(), d.topics[3].id()]);
+        d.topics[5].fields.insert("members".into(), members);
+        d.topics[5].fields.insert("kind".into(), json!("summary"));
+        d.links.push(json!({"from":d.topics[1].id(),"to":d.topics[3].id(),"start":"ball","end":"arrow","bend":[23,17]}));
+        for mode in [
+            "horizontal",
+            "vertical",
+            "topDown",
+            "fishbone",
+            "up",
+            "down",
+            "outline",
+        ] {
+            d.style
+                .insert("layout".into(), json!({"mode":mode,"direction":"right"}));
+            let l = Layout::build(&d, 0);
+            assert!(l.bounds.is_finite());
+            assert!(l.decorations.len() >= 3);
+            let edge = &l.relations[0];
+            assert!(edge.near(edge.mid, 1.));
+            assert!(!edge.markers.elements().is_empty());
+            if mode == "fishbone" {
+                assert!(l.nodes[1].rib.is_some());
+            }
+            if mode == "topDown" {
+                assert!(l.nodes[2].rect.top() > l.nodes[1].rect.bottom());
+            }
+        }
+    }
     #[test]
     fn callout_tail_and_document_survive_round_trip() {
         use serde_json::json;

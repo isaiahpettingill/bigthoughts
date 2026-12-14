@@ -20,7 +20,57 @@ fn list(s: &str) -> Value {
     )
 }
 impl BigThoughts {
+    pub(super) fn task_stats(
+        &self,
+        i: usize,
+    ) -> (
+        usize,
+        u64,
+        std::collections::BTreeMap<String, f64>,
+        std::collections::BTreeMap<String, f64>,
+    ) {
+        let mut progress = 0;
+        let mut count = 0;
+        let mut costs = std::collections::BTreeMap::new();
+        let mut efforts = std::collections::BTreeMap::new();
+        for t in &self.work.doc.topics[i + 1..self.work.doc.branch_end(i)] {
+            let task = t.fields.get("task");
+            if task.is_some_and(|v| v["rollup"] == true) || t.checked.is_none() && task.is_none() {
+                continue;
+            }
+            count += 1;
+            progress += task
+                .and_then(|v| v["progress"].as_u64())
+                .unwrap_or(if t.checked == Some(true) { 100 } else { 0 })
+                .min(100);
+            if let Some(v) = task {
+                for (key, totals) in [("effort", &mut efforts), ("cost", &mut costs)] {
+                    let raw = v[key].as_str().unwrap_or_default().trim();
+                    let num = raw.trim_end_matches(|c: char| c.is_alphabetic()).trim_end();
+                    if let Ok(n) = num.parse::<f64>()
+                        && n.is_finite()
+                        && n >= 0.
+                    {
+                        let unit = if key == "cost" {
+                            v["currency"].as_str().unwrap_or_default()
+                        } else {
+                            raw[num.len()..].trim()
+                        };
+                        *totals.entry(unit.to_string()).or_insert(0.) += n;
+                    }
+                }
+            }
+        }
+        (count, progress / (count.max(1) as u64), costs, efforts)
+    }
     pub(super) fn toggle_task(&mut self, i: usize) {
+        if self.work.doc.topics[i]
+            .fields
+            .get("task")
+            .is_some_and(|v| v["rollup"] == true)
+        {
+            return;
+        }
         self.commit();
         self.snapshot();
         let t = &mut self.work.doc.topics[i];
@@ -83,6 +133,40 @@ impl BigThoughts {
             tags_changed = input(ui, "Tags", &mut tags);
             changed |= ui.checkbox(&mut enabled, "Task").changed();
             if enabled {
+                let mut rollup = task.get("rollup") == Some(&json!(true));
+                if ui.checkbox(&mut rollup, "Roll up descendants").changed() {
+                    task.insert("rollup".into(), json!(rollup));
+                    changed = true;
+                }
+                if rollup {
+                    let (count, p, costs, efforts) = self.task_stats(i);
+                    ui.label(format!("{count} tasks · {p}%"));
+                    for (key, data) in [("Cost", costs), ("Effort", efforts)] {
+                        for (unit, n) in data {
+                            ui.label(format!("{key}: {n:.2} {unit}"));
+                        }
+                    }
+                }
+                for (key, label) in [
+                    ("start", "Start"),
+                    ("effort", "Effort"),
+                    ("cost", "Cost"),
+                    ("currency", "Currency"),
+                ] {
+                    let mut val = task
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if input(ui, label, &mut val) {
+                        if val.is_empty() {
+                            task.remove(key);
+                        } else {
+                            task.insert(key.into(), json!(val));
+                        }
+                        changed = true;
+                    }
+                }
                 if input(ui, "Due", &mut due) {
                     if due.is_empty() {
                         task.remove("due");
@@ -110,13 +194,14 @@ impl BigThoughts {
                     }
                     changed = true;
                 }
-                if ui
-                    .add(
-                        egui::Slider::new(&mut progress, 0..=100)
-                            .suffix("%")
-                            .text("Progress"),
-                    )
-                    .changed()
+                if !rollup
+                    && ui
+                        .add(
+                            egui::Slider::new(&mut progress, 0..=100)
+                                .suffix("%")
+                                .text("Progress"),
+                        )
+                        .changed()
                 {
                     task.insert("progress".into(), json!(progress));
                     changed = true;

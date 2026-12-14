@@ -7,23 +7,46 @@ pub(super) struct Saf {
     opened: Option<TempDir>,
 }
 impl BigThoughts {
+    pub(super) fn android_url(&mut self, url: &str) {
+        let Some(app) = self.activity.as_ref() else {
+            return;
+        };
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        if let Err(e) = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            let link = env.new_string(url)?;
+            env.call_method(
+                &activity,
+                jni_str!("openWeb"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&link)],
+            )?;
+            Ok(())
+        }) {
+            self.notice = Some(e.to_string());
+        }
+    }
     pub(super) fn request_document(&mut self, op: i32) {
-        self.request_file(op, crate::workspace::DEFAULT_EXT);
+        self.request_file(op, crate::workspace::DEFAULT_EXT, 0);
     }
-    pub(super) fn export_as(&mut self, _name: &str, ext: &str) {
+    pub(super) fn export_as(&mut self, _name: &str, ext: &str, root: usize) {
         self.commit();
-        self.request_file(7, ext);
+        self.request_file(7, ext, root);
     }
-    fn request_file(&mut self, op: i32, ext: &str) {
+    fn request_file(&mut self, op: i32, ext: &str, root: usize) {
         let start = || -> Result<TempDir, String> {
             let dir = crate::project::scratch().map_err(|e| e.to_string())?;
             if op == 2 {
                 self.work.copy_as(&dir.path().join("out.bigthoughts"))?;
             }
             if op == 7 {
-                crate::export::save(&self.work, &dir.path().join("export"), ext)?;
+                crate::export::save(&self.work, &dir.path().join("export"), ext, root)?;
             }
-            let title = crate::picker::suggested_name(&self.work, ext);
+            let title = if root == 0 {
+                crate::picker::suggested_name(&self.work, ext)
+            } else {
+                crate::picker::topic_name(&self.work.doc.topics[root].title, ext)
+            };
             let app = self.activity.as_ref().ok_or("No active Android window")?;
             // AndroidApp owns the VM and activity global ref for the duration of android_main.
             let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };

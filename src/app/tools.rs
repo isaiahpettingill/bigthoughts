@@ -1,0 +1,523 @@
+use super::*;
+#[derive(Default)]
+pub(super) struct Tools {
+    pub open: Option<&'static str>,
+    data: Value,
+    a: String,
+    b: String,
+    index: usize,
+    back: Vec<String>,
+    forward: Vec<String>,
+    pub fit: bool,
+    pub bend: Option<usize>,
+    pub unlock: Option<PathBuf>,
+    loading: Option<std::sync::mpsc::Receiver<Result<Workspace, String>>>,
+    #[cfg(not(target_os = "android"))]
+    preview: Option<tempfile::TempDir>,
+}
+fn flag(ui: &mut Ui, data: &mut Value, key: &str, label: &str) {
+    let mut on = data[key] == true;
+    if ui.checkbox(&mut on, label).changed() {
+        data[key] = json!(on);
+    }
+}
+fn choose(ui: &mut Ui, data: &mut Value, key: &str, label: &str, choices: &[(&str, &str)]) {
+    if let Some(v) = levels::choose(ui, label, choices, data[key].as_str().unwrap_or_default()) {
+        if v.is_empty() {
+            if let Some(obj) = data.as_object_mut() {
+                obj.remove(key);
+            }
+        } else {
+            data[key] = json!(v);
+        }
+    }
+}
+fn color(ui: &mut Ui, data: &mut Value, key: &str, label: &str) {
+    ui.horizontal(|ui| {
+        let mut c = canvas::color(&data[key], Color32::from_rgb(100, 137, 121));
+        if ui.color_edit_button_srgba(&mut c).changed() {
+            data[key] = json!(canvas::hex(c));
+        }
+        ui.label(label);
+        if !data[key].is_null() && ui.button("×").clicked() {
+            data.as_object_mut().unwrap().remove(key);
+        }
+    });
+}
+fn string(ui: &mut Ui, v: &mut Value, key: &str, label: &str) {
+    ui.label(label);
+    let mut text = v[key].as_str().unwrap_or_default().to_string();
+    if ui.text_edit_singleline(&mut text).changed() {
+        v[key] = json!(text);
+    }
+}
+fn number(
+    ui: &mut Ui,
+    v: &mut Value,
+    key: &str,
+    label: &str,
+    default: f64,
+    range: std::ops::RangeInclusive<f64>,
+) {
+    let mut x = v[key].as_f64().unwrap_or(default);
+    if ui
+        .add(egui::Slider::new(&mut x, range).text(label))
+        .changed()
+    {
+        v[key] = json!(x);
+    }
+}
+fn rule(ui: &mut Ui, v: &mut Value, d: &Document) {
+    string(ui, v, "when", "Query");
+    let count = d
+        .topics
+        .iter()
+        .filter(|t| canvas::matches(t, v["when"].as_str().unwrap_or_default()))
+        .count();
+    ui.weak(format!("{count} matches"));
+    let set = &mut v["set"];
+    if !set.is_object() {
+        *set = json!({});
+    }
+    choose(ui, set, "shape", "Shape", levels::SHAPES);
+    color(ui, set, "fill", "Fill");
+    color(ui, set, "textColor", "Text");
+    number(ui, set, "fontScale", "Font scale", 1., 0.5..=3.);
+    ui.horizontal_wrapped(|ui| {
+        for (k, l) in [
+            ("bold", "Bold"),
+            ("italic", "Italic"),
+            ("underline", "Underline"),
+            ("strike", "Strike"),
+        ] {
+            flag(ui, set, k, l);
+        }
+    });
+}
+fn edge(ui: &mut Ui, v: &mut Value) {
+    string(ui, v, "label", "Connector note");
+    choose(
+        ui,
+        v,
+        "route",
+        "Route",
+        &[
+            ("curved", "Curved"),
+            ("straight", "Straight"),
+            ("angled", "Right angle"),
+        ],
+    );
+    for (key, label) in [("start", "Start"), ("end", "End")] {
+        choose(
+            ui,
+            v,
+            key,
+            label,
+            &[("none", "None"), ("arrow", "Arrow"), ("ball", "Ball")],
+        );
+    }
+    flag(ui, v, "dashed", "Dashed");
+    color(ui, v, "color", "Line");
+    number(ui, v, "width", "Width", 1.5, 0.5..=8.);
+    ui.horizontal(|ui| {
+        if ui.button("Reverse").clicked() {
+            let a = v["from"].take();
+            v["from"] = v["to"].take();
+            v["to"] = a;
+        }
+        if ui.button("Reset bend").clicked() {
+            v["bend"] = Value::Null;
+        }
+    });
+}
+impl BigThoughts {
+    pub(super) fn tool_open(&mut self, kind: &'static str, index: usize) {
+        self.commit();
+        let d = &self.work.doc;
+        let t = &d.topics[self.selected];
+        self.tools.open = Some(kind);
+        self.tools.index = index;
+        self.tools.a = String::new();
+        self.tools.b = String::new();
+        self.tools.data = match kind {
+            "Hyperlink" => {
+                self.tools.a = t.string("link").unwrap_or_default().into();
+                json!({})
+            }
+            "Relationship" => d.links[index].clone(),
+            "Filter" => d
+                .style
+                .get("filter")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or(json!({})),
+            "Slides" | "Rules" => d
+                .style
+                .get(&kind.to_lowercase())
+                .filter(|v| v.is_array())
+                .cloned()
+                .unwrap_or(json!([])),
+            _ => json!({}),
+        };
+    }
+    pub(super) fn history_jump(&mut self, back: bool) {
+        let h = &mut self.tools;
+        let (from, to) = if back {
+            (&mut h.back, &mut h.forward)
+        } else {
+            (&mut h.forward, &mut h.back)
+        };
+        while let Some(id) = from.pop() {
+            if let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == id) {
+                to.push(self.work.doc.topics[self.selected].id().to_owned());
+                self.jump_to(i);
+                break;
+            }
+        }
+    }
+    pub(super) fn go_link(&mut self, url: &str) {
+        if let Some(id) = url.strip_prefix('#') {
+            if let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == id) {
+                self.tools
+                    .back
+                    .push(self.work.doc.topics[self.selected].id().to_string());
+                self.tools.forward.clear();
+                self.jump_to(i);
+            } else {
+                self.notice = Some("Topic not found".into());
+            }
+        } else {
+            self.follow_link(url);
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn print_preview(&mut self) {
+        self.commit();
+        let run = || -> Result<tempfile::TempDir, String> {
+            let dir = crate::project::scratch().map_err(|e| e.to_string())?;
+            let file = dir.path().join("BigThoughts.pdf");
+            crate::export::save(&self.work, &file, "pdf", 0)?;
+            open::that_detached(&file).map_err(|e| e.to_string())?;
+            Ok(dir)
+        };
+        match run() {
+            Ok(dir) => self.tools.preview = Some(dir),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+    fn password_ui(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.tools.loading {
+            egui::Modal::new(egui::Id::unique("map-unlock")).show(ctx, |ui| {
+                ui.spinner();
+            });
+            let result = match rx.try_recv() {
+                Ok(w) => w,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    return;
+                }
+                Err(_) => Err("Unable to unlock map".into()),
+            };
+            self.tools.open = None;
+            self.tools.loading = None;
+            self.load_result(result, ctx);
+            ctx.request_repaint();
+            return;
+        }
+        let unlock = self.tools.unlock.is_some();
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut remove = false;
+        let mut apply = false;
+        egui::Modal::new(egui::Id::unique("map-password")).show(ctx, |ui| {
+            ui.heading(if unlock { "Unlock map" } else { "Set password" });
+            let first = ui.add(
+                egui::TextEdit::singleline(&mut self.tools.a)
+                    .password(true)
+                    .hint_text("Password"),
+            );
+            if self.tools.a.is_empty() && !ctx.text_edit_focused() {
+                first.request_focus();
+            }
+            if !unlock {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.tools.b)
+                        .password(true)
+                        .hint_text("Confirm password"),
+                );
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+                if !unlock && self.work.password.is_some() && ui.button("Remove password").clicked()
+                {
+                    remove = true;
+                }
+                let valid = !self.tools.a.is_empty() && (unlock || self.tools.a == self.tools.b);
+                apply = ui
+                    .add_enabled(
+                        valid,
+                        egui::Button::new(if unlock { "Unlock" } else { "Save" }),
+                    )
+                    .clicked()
+                    || (valid && ctx.input(|i| i.key_pressed(Key::Enter)));
+            });
+        });
+        if close || apply || remove {
+            self.tools.open = None;
+            let password = std::mem::take(&mut self.tools.a);
+            self.tools.b = String::new();
+            let path = self.tools.unlock.take();
+            if !close {
+                if let Some(path) = path {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.tools.open = Some("Password");
+                    self.tools.loading = Some(rx);
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(Workspace::unlock(&path, password));
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.work.password = if remove {
+                        None
+                    } else {
+                        Some(age::secrecy::SecretString::from(password))
+                    };
+                    self.work.dirty = true;
+                    self.save(false);
+                }
+            }
+        }
+    }
+    pub(super) fn tools_ui(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.tools.open else { return };
+        if kind == "Password" {
+            return self.password_ui(ctx);
+        }
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut apply = false;
+        let mut remove = false;
+        let mut play = false;
+        let Tools {
+            data: v,
+            a,
+            b,
+            index,
+            ..
+        } = &mut self.tools;
+        let d = &self.work.doc;
+        egui::Modal::new(egui::Id::unique(("map tool", kind))).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.).clamp(195., 440.));
+            ui.heading(kind);
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 160.).max(90.))
+                .show(ui, |ui| match kind {
+                    "Hyperlink" => {
+                        ui.text_edit_singleline(a);
+                        egui::ComboBox::from_label("Topic")
+                            .selected_text("Internal link")
+                            .show_ui(ui, |ui| {
+                                for t in &d.topics {
+                                    ui.selectable_value(a, format!("#{}", t.id()), &t.title);
+                                }
+                            });
+                    }
+                    "Relationship" => {
+                        edge(ui, v);
+                        if ui.button("Delete relationship").clicked() {
+                            remove = true;
+                            apply = true;
+                        }
+                    }
+                    "Filter" => {
+                        string(ui, v, "query", "Query");
+                        flag(ui, v, "completed", "Hide completed tasks");
+                        flag(ui, v, "callouts", "Hide callouts");
+                        flag(ui, v, "adornments", "Hide adornments");
+                        if ui.button("Clear").clicked() {
+                            *v = json!({});
+                        }
+                    }
+                    "Find and replace" => {
+                        ui.label("Find");
+                        ui.text_edit_singleline(a);
+                        ui.label("Replace with");
+                        ui.text_edit_singleline(b);
+                        flag(ui, v, "notes", "Include notes");
+                        flag(ui, v, "branch", "Selected branch only");
+                    }
+                    "Rules" | "Slides" => {
+                        let rules = kind == "Rules";
+                        let entries = v.as_array_mut().unwrap();
+                        let mut delete = None;
+                        let mut swap = None;
+                        for (i, item) in entries.iter().enumerate() {
+                            let name = if rules {
+                                item["when"].as_str()
+                            } else {
+                                d.topics
+                                    .iter()
+                                    .find(|t| item == t.id())
+                                    .map(|t| t.title.as_str())
+                            }
+                            .unwrap_or("—");
+                            ui.horizontal(|ui| {
+                                if ui.small_button("↑").clicked() && i > 0 {
+                                    swap = Some((i, i - 1));
+                                }
+                                if ui.small_button("↓").clicked() && i + 1 < entries.len() {
+                                    swap = Some((i, i + 1));
+                                }
+                                if ui.small_button("×").clicked() {
+                                    delete = Some(i);
+                                }
+                                ui.selectable_value(index, i, format!("{}. {name}", i + 1));
+                            });
+                        }
+                        if let Some(i) = delete {
+                            entries.remove(i);
+                            *index = index.saturating_sub(1);
+                        } else if let Some((i, j)) = swap {
+                            entries.swap(i, j);
+                            *index = j;
+                        }
+                        if ui
+                            .button(if rules {
+                                "New rule"
+                            } else {
+                                "Add selected branch"
+                            })
+                            .clicked()
+                        {
+                            *index = entries.len();
+                            entries.push(if rules {
+                                json!({"when":"priority=2","set":{"bold":true}})
+                            } else {
+                                json!(d.topics[self.selected].id())
+                            });
+                        }
+                        if rules {
+                            if let Some(item) = entries.get_mut(*index) {
+                                if !item.is_object() {
+                                    *item = json!({});
+                                }
+                                ui.separator();
+                                rule(ui, item, d);
+                            }
+                        } else if !entries.is_empty() && ui.button("Present").clicked() {
+                            play = true;
+                            apply = true;
+                        }
+                    }
+                    _ => {}
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+                if ui
+                    .add_enabled(
+                        kind != "Find and replace" || !a.is_empty(),
+                        egui::Button::new(if kind == "Find and replace" {
+                            "Replace all"
+                        } else {
+                            "Apply"
+                        }),
+                    )
+                    .clicked()
+                {
+                    apply = true;
+                }
+            });
+        });
+        if apply {
+            let (value, i, a, b) = (v.take(), *index, std::mem::take(a), std::mem::take(b));
+            self.snapshot();
+            let d = &mut self.work.doc;
+            match kind {
+                "Hyperlink" => {
+                    let t = &mut d.topics[self.selected];
+                    if a.trim().is_empty() {
+                        t.fields.remove("link");
+                    } else {
+                        t.fields.insert("link".into(), json!(a.trim()));
+                    }
+                }
+                "Relationship" => {
+                    if remove {
+                        d.links.remove(i);
+                    } else {
+                        d.links[i] = value;
+                    }
+                }
+                "Find and replace" => {
+                    let start = if value["branch"] == true {
+                        self.selected
+                    } else {
+                        0
+                    };
+                    let end = d.branch_end(start);
+                    let mut ids = HashSet::new();
+                    for t in &mut d.topics[start..end] {
+                        t.title = t.title.replace(&a, &b);
+                        ids.insert(t.id().to_string());
+                    }
+                    if value["notes"] == true {
+                        for n in &mut d.notes {
+                            if ids.contains(&n.id) {
+                                n.body = n.body.replace(&a, &b);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let key = kind.to_lowercase();
+                    if value == json!({}) || value == json!([]) {
+                        d.style.remove(&key);
+                    } else {
+                        d.style.insert(key, value);
+                    }
+                    if kind == "Filter" {
+                        self.view.fit = true;
+                        self.selected = self.focus;
+                    }
+                }
+            }
+            if play {
+                self.present_saved();
+            }
+            close = true;
+        }
+        if close {
+            self.tools.open = None;
+            ctx.request_repaint();
+        }
+    }
+    pub(super) fn extra_view(&mut self, ui: &mut Ui) {
+        for (name, kind) in [
+            ("Find and replace…", "Find and replace"),
+            ("Filter…", "Filter"),
+            ("Conditional formatting…", "Rules"),
+            ("Slides…", "Slides"),
+        ] {
+            if ui.button(name).clicked() {
+                ui.close();
+                self.tool_open(kind, 0);
+            }
+        }
+        if ui.button("Fit selection").clicked() {
+            ui.close();
+            self.tools.fit = true;
+        }
+        ui.horizontal(|ui| {
+            for (name, back) in [("Back", true), ("Forward", false)] {
+                if ui.button(name).clicked() {
+                    ui.close();
+                    self.history_jump(back);
+                }
+            }
+        });
+    }
+}

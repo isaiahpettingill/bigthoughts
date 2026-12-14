@@ -2,6 +2,7 @@ mod app;
 mod canvas;
 mod document;
 mod export;
+mod formula;
 #[cfg(not(target_os = "android"))]
 mod git;
 mod import;

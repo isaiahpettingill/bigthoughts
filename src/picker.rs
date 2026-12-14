@@ -4,7 +4,10 @@ use crate::workspace::Workspace;
 #[cfg(any(not(target_os = "android"), test))]
 use std::path::{Path, PathBuf};
 pub fn suggested_name(work: &Workspace, ext: &str) -> String {
-    let title = work.doc.topics[0].title.trim();
+    topic_name(&work.doc.topics[0].title, ext)
+}
+pub fn topic_name(title: &str, ext: &str) -> String {
+    let title = title.trim();
     let clean: String = title
         .chars()
         .take(90)

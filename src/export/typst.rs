@@ -1,0 +1,115 @@
+use super::*;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+// User text is data, not Typst source. In particular, never pass through raw
+// HTML, # expressions, untrusted links, or code hidden in LaTeX commands.
+fn quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+fn math(s: &mut String, tex: &str, inline: bool) {
+    if crate::formula::allowed(tex) && !tex.contains(['#', '$']) {
+        let result = tylax::latex_to_typst(&crate::formula::expand(tex.trim()));
+        let converted = result.trim();
+        if !converted.is_empty() && !converted.contains(['#', '$', '\n']) {
+            let gap = if inline { "" } else { " " };
+            let _ = write!(s, "${gap}{converted}{gap}$");
+            return;
+        }
+    }
+    let _ = write!(s, "#raw({})", quoted(tex));
+}
+fn markdown(s: &mut String, source: &str) {
+    let mut code = false;
+    for ev in Parser::new_ext(
+        source,
+        Options::ENABLE_MATH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TABLES,
+    ) {
+        match ev {
+            Event::InlineMath(tex) => math(s, &tex, true),
+            Event::DisplayMath(tex) => math(s, &tex, false),
+            Event::Text(t) if code => {
+                let _ = writeln!(s, "#raw({}, block: true)", quoted(&t));
+            }
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                let _ = write!(s, "#text({})", quoted(&t));
+            }
+            Event::Code(t) => {
+                let _ = write!(s, "#raw({})", quoted(&t));
+            }
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Start(Tag::Strong | Tag::Heading { .. } | Tag::TableHead) => {
+                s.push_str("#strong[")
+            }
+            Event::Start(Tag::Emphasis) => s.push_str("#emph["),
+            Event::Start(Tag::Strikethrough) => s.push_str("#strike["),
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => s.push(']'),
+            Event::End(TagEnd::Heading(_) | TagEnd::TableHead) => s.push_str("]\n\n"),
+            Event::Start(Tag::Item) => s.push_str("\n- "),
+            Event::TaskListMarker(done) => s.push_str(if done { "☑ " } else { "☐ " }),
+            Event::End(TagEnd::TableCell) => s.push_str("  "),
+            Event::End(TagEnd::Paragraph | TagEnd::TableRow | TagEnd::List(_)) => {
+                s.push_str("\n\n")
+            }
+            Event::HardBreak | Event::SoftBreak => s.push_str("#linebreak()"),
+            _ => {}
+        }
+    }
+}
+pub(super) fn document(d: &Document) -> String {
+    let notes: HashMap<_, _> = d
+        .notes
+        .iter()
+        .map(|n| (n.id.as_str(), n.body.as_str()))
+        .collect();
+    let mut out = String::from("#set page(margin: 22mm)\n#set text(size: 11pt)\n\n");
+    for t in &d.topics {
+        let _ = write!(out, "#heading(level: {})[", t.depth + 1);
+        if let Some(done) = t.checked {
+            out.push_str(if done { "☑ " } else { "☐ " });
+        }
+        let mut title = String::new();
+        markdown(&mut title, &t.title);
+        out.push_str(title.trim());
+        out.push_str("]\n\n");
+        if let Some(label) = t.string("connectorNote") {
+            let _ = writeln!(out, "#emph[ #text({}) ]\n", quoted(label));
+        }
+        if let Some(body) = notes.get(t.id()) {
+            markdown(&mut out, body);
+            out.push_str("\n\n");
+        }
+    }
+    out
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn math_is_converted_only_outside_code() {
+        let mut d = Document::new();
+        d.topics[0].title = r"Area $\pi r^2$ and `code $x$`".into();
+        d.notes.push(document::Note{id:d.topics[0].id().into(),title:String::new(),body:"# Fish\n\n$$ \\frac{1}{2} \\int_a^b r^2 \\d\\theta $$\n\n**Cost** $x^2$ and `#include`".into()});
+        let s = document(&d);
+        assert!(s.contains("integral") && s.contains("theta"));
+        assert!(
+            s.contains("pi") && s.contains("$x^(2)$") && s.contains("$ ") && !s.contains("\\frac")
+        );
+        assert!(s.contains("#raw(\"code $x$\")"));
+    }
+}

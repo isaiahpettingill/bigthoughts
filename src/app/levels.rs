@@ -140,8 +140,10 @@ impl BigThoughts {
             let Some(t) = self.work.doc.topics.iter().find(|t| other == t.id()) else {
                 continue;
             };
-            ui.label(format!("Link · {}", t.title));
             let mut text = link["label"].as_str().unwrap_or_default().to_owned();
+            if ui.link(format!("Link · {}…", t.title)).clicked() {
+                self.tool_open("Relationship", i);
+            }
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut text)

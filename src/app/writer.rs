@@ -1,6 +1,6 @@
 use super::*;
+use crate::formula::formula;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use latex_rust::{MathFont, SvgOptions};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 // Keep the original source (including whitespace) instead of round-tripping a
@@ -55,43 +55,20 @@ fn can_split(s: &str) -> bool {
             || s.trim_start_matches(|c: char| c.is_ascii_digit())
                 .starts_with(". "))
 }
-fn formula(tex: &str, inline: bool) -> Option<(String, Vec2)> {
-    if tex.len() > 2048 || tex.matches('\\').count() > 128 || tex.matches('{').count() > 128 {
-        return None;
-    }
-    let options = SvgOptions {
-        display: !inline,
-        font_size_pt: latex_rust::Dim::from_i64(if inline { 13 } else { 17 }),
-        color: latex_rust::Color::rgb(255, 255, 255),
-    };
-    // A common calculus shorthand, not a built-in TeX command. Expand only
-    // the standalone token when rendering, never commands such as \delta.
-    let mut expanded = String::new();
-    let mut rest = tex;
-    while let Some((prefix, tail)) = rest.split_once(r"\d") {
-        expanded.push_str(prefix);
-        expanded.push_str(if tail.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            r"\d"
-        } else {
-            r"\mathrm{d}"
-        });
-        rest = tail;
-    }
-    expanded.push_str(rest);
-    let svg =
-        latex_rust::latex_to_svg(&expanded, &MathFont::stix_two_math().ok()?, &options).ok()?;
-    let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).ok()?;
-    let size = vec2(tree.size().width(), tree.size().height());
-    Some((svg, size))
-}
-type MathCache = std::rc::Rc<std::cell::RefCell<HashMap<egui::Id, (egui::TextureHandle, Vec2)>>>;
-fn math(cache: &MathCache, ui: &mut Ui, tex: &str, inline: bool) {
+pub(super) type MathCache =
+    std::rc::Rc<std::cell::RefCell<HashMap<egui::Id, (egui::TextureHandle, Vec2)>>>;
+pub(super) fn texture(
+    cache: &MathCache,
+    ctx: &egui::Context,
+    tex: &str,
+    inline: bool,
+) -> Option<(egui::TextureHandle, Vec2)> {
     let id = egui::Id::unique(("tex", tex, inline));
     let cached = cache.borrow().get(&id).cloned();
-    let rendered = cached.or_else(|| {
+    cached.or_else(|| {
         let (svg, size) = formula(tex, inline)?;
         let edge = (size.max_elem() * 2.5).ceil().clamp(16., 1536.) as u32;
-        let texture = media::svg_texture(ui.ctx(), "TeX", svg.as_bytes(), edge).ok()?;
+        let texture = media::svg_texture(ctx, "TeX", svg.as_bytes(), edge).ok()?;
         let mut c = cache.borrow_mut();
         if c.len() >= 128
             || c.values().map(|(t, _)| t.byte_size()).sum::<usize>() + texture.byte_size()
@@ -101,8 +78,10 @@ fn math(cache: &MathCache, ui: &mut Ui, tex: &str, inline: bool) {
         }
         c.insert(id, (texture.clone(), size));
         Some((texture, size))
-    });
-    if let Some((t, size)) = rendered {
+    })
+}
+fn math(cache: &MathCache, ui: &mut Ui, tex: &str, inline: bool) {
+    if let Some((t, size)) = texture(cache, ui.ctx(), tex, inline) {
         let size = size * (ui.max_rect().width() / size.x).min(1.);
         let color = ui.visuals().text_color();
         ui.add(egui::Image::new((t.id(), size)).tint(color))

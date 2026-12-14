@@ -83,6 +83,15 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Extend up", Key::ArrowUp, 2),
     ("Extend down", Key::ArrowDown, 2),
     ("Quick capture", Key::Space, 6),
+    ("Insert parent", Key::Insert, 2),
+    ("Delete topic", Key::Delete, 1),
+    ("Group", Key::G, 1),
+    ("Summary", Key::G, 3),
+    ("Find and replace", Key::F, 5),
+    ("Hyperlink", Key::K, 3),
+    ("Fit selection", Key::Num0, 3),
+    ("Back", Key::OpenBracket, 1),
+    ("Forward", Key::CloseBracket, 1),
 ];
 #[derive(Default)]
 pub(super) struct Keys {

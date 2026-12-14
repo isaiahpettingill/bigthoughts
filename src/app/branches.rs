@@ -68,6 +68,29 @@ fn insert(d: &mut Document, mut forest: Document, at: usize, depth: usize) {
         }
         t.depth += depth;
     }
+    let mut groups = HashMap::new();
+    for t in &mut forest.topics {
+        if let Some(group) = t.string("group") {
+            let fresh = groups
+                .entry(group.to_owned())
+                .or_insert_with(|| format!("g{:016x}", getrandom::u64().expect("group id")));
+            t.fields.insert("group".into(), json!(fresh));
+        }
+        if let Some(link) = t
+            .string("link")
+            .and_then(|s| s.strip_prefix('#'))
+            .and_then(|id| ids.get(id))
+        {
+            t.fields.insert("link".into(), json!(format!("#{link}")));
+        }
+        if let Some(members) = t.fields.get_mut("members").and_then(Value::as_array_mut) {
+            for item in members {
+                if let Some(id) = item.as_str().and_then(|k| ids.get(k)) {
+                    *item = json!(id);
+                }
+            }
+        }
+    }
     for mut n in forest.notes {
         if let Some(id) = ids.get(&n.id) {
             n.id = id.clone();

@@ -186,7 +186,7 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
     let parent = n.parent?;
     let p = &layout.nodes[parent];
     let t = &doc.topics[n.i];
-    if t.string("kind") == Some("floating") {
+    if matches!(t.string("kind"), Some("floating" | "summary")) {
         return None;
     }
     let callout = t.string("kind") == Some("callout");
@@ -221,6 +221,20 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
     if k == "triangle" {
         return tail(doc, p, n);
     }
+    if let Some(rib) = n.rib {
+        let b = boundary(doc, n, rib);
+        let mut path = BezPath::new();
+        path.move_to(pt(rib));
+        path.line_to(pt(b));
+        return Some(Connector {
+            path,
+            filled: false,
+            tail: false,
+            dashed: k == "dashed",
+            label: rib.lerp(b, 0.5),
+            width,
+        });
+    }
     let k = if k == "tapered-curve" { "taper" } else { k };
     let side = if n.rect.center().x < p.rect.center().x {
         -1.
@@ -229,7 +243,7 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
     };
     let mut a = anchor(p.rect, shape(doc, &doc.topics[p.i], parent == 0), side);
     let mut b = anchor(n.rect, shape(doc, t, false), -side);
-    let vertical = (b.x - a.x) * side < 0.;
+    let vertical = n.vertical || (b.x - a.x) * side < 0.;
     if vertical {
         (a, b) = if n.rect.center().y < p.rect.center().y {
             (p.rect.center_top(), n.rect.center_bottom())

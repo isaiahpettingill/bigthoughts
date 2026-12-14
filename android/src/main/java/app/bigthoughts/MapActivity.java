@@ -12,6 +12,13 @@ import java.nio.charset.StandardCharsets;
 public final class MapActivity extends NativeActivity {
     private File staging;
     private int operation;
+    public void openWeb(String link) {
+        if (!link.startsWith("https://") && !link.startsWith("http://")) return;
+        runOnUiThread(() -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))); }
+            catch (android.content.ActivityNotFoundException ignored) { }
+        });
+    }
     public void pickDocument(int op, String dir, String title) {
         runOnUiThread(() -> {
             staging = new File(dir);
@@ -28,6 +35,9 @@ public final class MapActivity extends NativeActivity {
         });
     }
     private static String exportMime(String title) {
+        if (title.endsWith(".bts")) return "application/vnd.bigthoughts.map";
+        if (title.endsWith(".itmz")) return "application/zip";
+        if (title.endsWith(".typ")) return "text/plain";
         if (title.endsWith(".md")) return "text/markdown";
         if (title.endsWith(".opml")) return "text/x-opml";
         if (title.endsWith(".json")) return "application/json";

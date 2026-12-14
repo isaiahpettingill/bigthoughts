@@ -18,6 +18,7 @@ pub struct Workspace {
     pub notice: Option<String>,
     _scratch: Option<TempDir>,
     archive: Option<PathBuf>,
+    pub password: Option<age::secrecy::SecretString>,
     source_hash: Option<[u8; 32]>,
 }
 fn err(e: impl std::fmt::Display) -> String {
@@ -70,6 +71,7 @@ impl Workspace {
             doc,
             path: dir.path().join(project::RECORDS),
             archive: None,
+            password: None,
             manifest: Some(metadata(None)),
             dirty: false,
             unsaved: true,
@@ -77,6 +79,31 @@ impl Workspace {
             _scratch: Some(dir),
             source_hash: None,
         })
+    }
+    pub fn protected(path: &Path) -> bool {
+        use std::io::Read;
+        let mut head = [0; 21];
+        native(path)
+            && std::fs::File::open(path)
+                .and_then(|mut f| f.read_exact(&mut head))
+                .is_ok()
+            && head == *b"age-encryption.org/v1"
+    }
+    pub fn unlock(path: &Path, password: String) -> Result<Self> {
+        let secret = age::secrecy::SecretString::from(password);
+        let mut identity = age::scrypt::Identity::new(secret.clone());
+        identity.set_max_work_factor(17);
+        let data = media::read_file(path, 270 * 1024 * 1024)?;
+        let plain =
+            age::decrypt(&identity, &data).map_err(|_| "Incorrect password or damaged file")?;
+        let dir = project::scratch().map_err(err)?;
+        let file = dir.path().join("unlocked.bts");
+        std::fs::write(&file, plain).map_err(err)?;
+        let mut w = Self::open(&file)?;
+        w.password = Some(secret);
+        w.archive = Some(path.to_owned());
+        w.source_hash = Some(fingerprint(path)?);
+        Ok(w)
     }
     pub fn open(path: &Path) -> Result<Self> {
         let ext = path
@@ -156,6 +183,7 @@ impl Workspace {
                 notice: None,
                 _scratch: scratch,
                 archive: packaged.then(|| path.to_owned()),
+                password: None,
                 source_hash: Some(fingerprint(path)?),
             });
         }
@@ -207,11 +235,30 @@ impl Workspace {
         }
         document::save(&self.path, &text).map_err(err)?;
         if let Some(out) = &self.archive {
-            project::pack(
-                &self.path,
-                &json!({"format":"bigthoughts","version":2,"document":project::RECORDS}),
-                out,
-            )?;
+            let manifest = json!({"format":"bigthoughts","version":2,"document":project::RECORDS});
+            if let Some(secret) = &self.password {
+                use std::io::Write;
+                let dir = project::scratch().map_err(err)?;
+                let plain = dir.path().join("map.bts");
+                project::pack(&self.path, &manifest, &plain)?;
+                let mut recipient = age::scrypt::Recipient::new(secret.clone());
+                recipient.set_work_factor(16);
+                let mut temp =
+                    tempfile::NamedTempFile::new_in(out.parent().unwrap_or(Path::new(".")))
+                        .map_err(err)?;
+                let encryptor = age::Encryptor::with_recipients(std::iter::once(
+                    &recipient as &dyn age::Recipient,
+                ))
+                .map_err(err)?;
+                let mut stream = encryptor.wrap_output(temp.as_file_mut()).map_err(err)?;
+                std::io::copy(&mut std::fs::File::open(plain).map_err(err)?, &mut stream)
+                    .map_err(err)?;
+                stream.finish().map_err(err)?.flush().map_err(err)?;
+                temp.as_file().sync_all().map_err(err)?;
+                temp.persist(out).map_err(err)?;
+            } else {
+                project::pack(&self.path, &manifest, out)?;
+            }
         }
         self.source_hash = Some(fingerprint(self.destination())?);
         self.dirty = false;
@@ -232,6 +279,7 @@ impl Workspace {
         let mut next = Self::fresh(self.doc.clone())?;
         project::copy_assets(&self.path, &next.path)?;
         next.manifest = self.manifest.clone();
+        next.password = self.password.clone();
         next.unsaved = false;
         next.archive = Some(dest.to_owned());
         next.save()?;
@@ -239,6 +287,9 @@ impl Workspace {
     }
     #[cfg(not(target_os = "android"))]
     pub fn create_git_map(&mut self, dir: &Path) -> Result<()> {
+        if self.password.is_some() {
+            return Err("Protected maps cannot be exported to a plaintext Git workspace".into());
+        }
         let dest = dir.join(project::RECORDS);
         project::copy_assets(&self.path, &dest)?;
         let mut next = Self {
@@ -250,6 +301,7 @@ impl Workspace {
             notice: None,
             _scratch: None,
             archive: None,
+            password: None,
             source_hash: None,
         };
         next.save()?;
@@ -319,6 +371,21 @@ fn rewrite_media(doc: &mut Document, src: &Path, dest: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protected_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private.bts");
+        let mut w = Workspace::fresh(Document::new()).unwrap();
+        w.password = Some(age::secrecy::SecretString::from(
+            "test passphrase".to_string(),
+        ));
+        w.save_as(&path).unwrap();
+        assert!(Workspace::protected(&path));
+        assert!(Workspace::unlock(&path, "wrong".into()).is_err());
+        let w = Workspace::unlock(&path, "test passphrase".into()).unwrap();
+        assert_eq!(w.destination(), path);
+        assert!(w.password.is_some());
+    }
     #[test]
     fn imports_are_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();

@@ -4,6 +4,7 @@ pub(super) enum Panel {
     Find,
     Palette,
     Export,
+    BranchExport,
     Capture,
 }
 pub(super) struct Overlay {
@@ -14,6 +15,7 @@ pub(super) struct Overlay {
 }
 pub(super) struct Show {
     steps: Vec<usize>,
+    saved: bool,
     page: usize,
     previous: (usize, usize, View),
     fullscreen: Option<bool>,
@@ -60,10 +62,23 @@ impl BigThoughts {
         let mut enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let modal = egui::Modal::new(egui::Id::unique("actions")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.).clamp(200., 500.));
-            if o.kind == Panel::Export {
+            if matches!(o.kind, Panel::Export | Panel::BranchExport) {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut o.kind, Panel::Export, "Whole map");
+                    if self.selected != 0 {
+                        ui.selectable_value(&mut o.kind, Panel::BranchExport, "Selected branch");
+                    }
+                });
+                let root = if o.kind == Panel::BranchExport {
+                    self.selected
+                } else {
+                    0
+                };
+                ui.strong(&self.work.doc.topics[root].title);
+                ui.separator();
                 for (name, ext) in crate::export::FORMATS {
                     if ui.button(name).clicked() {
-                        self.export_as(name, ext);
+                        self.export_as(name, ext, root);
                         close = true;
                     }
                 }
@@ -191,6 +206,21 @@ impl BigThoughts {
         }
         ctx.request_repaint();
     }
+    pub(super) fn present_saved(&mut self) {
+        let Some(slides) = self.work.doc.style.get("slides").and_then(Value::as_array) else {
+            return;
+        };
+        let steps: Vec<_> = slides
+            .iter()
+            .filter_map(|id| self.work.doc.topics.iter().position(|t| id == t.id()))
+            .collect();
+        if !steps.is_empty() {
+            self.present(false);
+            let s = self.show.as_mut().unwrap();
+            s.steps = steps;
+            s.saved = true;
+        }
+    }
     pub(super) fn present(&mut self, branch: bool) {
         self.commit();
         self.link_from = None;
@@ -203,6 +233,7 @@ impl BigThoughts {
         }
         self.show = Some(Show {
             steps,
+            saved: false,
             page: 0,
             previous: (self.selected, self.focus, self.view),
             fullscreen: None,
@@ -271,9 +302,14 @@ impl BigThoughts {
             return;
         }
         if first || old != s.page || self.layout_cache.is_none() {
+            self.focus = if s.saved { s.steps[s.page] } else { 0 };
             self.layout_cache = Some((
-                0,
-                std::sync::Arc::new(Layout::present(&self.work.doc, s.steps[s.page])),
+                self.focus,
+                std::sync::Arc::new(if s.saved {
+                    Layout::build(&self.work.doc, self.focus)
+                } else {
+                    Layout::present(&self.work.doc, s.steps[s.page])
+                }),
             ));
             self.scene_cache = None;
             self.view.fit = true;

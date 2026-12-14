@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 source_dir=android/src/main
 mkdir -p "$work/classes" "$work/dex/lib/arm64-v8a" "$work/assets" dist
-cp LICENSE assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE}.txt "$work/assets/"
+cp LICENSE assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$work/assets/"
 
 "$tools/aapt2" compile --dir "$source_dir/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$source_dir/AndroidManifest.xml" \

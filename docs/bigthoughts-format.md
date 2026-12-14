@@ -2,6 +2,10 @@
 
 The default extension is `.bts`. Both `.bts` and `.bigthoughts` use the same self-contained ZIP container. Its `bigthoughts.json` manifest is `{"format":"bigthoughts","version":2,"document":"map.records"}`. The `map.records` stream uses the record schema below; `map.media/` contains embedded files. Project identity and metadata live in the map record. Saving replaces the complete package via a temporary sibling. [Example](examples/estuary.bigthoughts).
 
+Protected maps wrap the whole ZIP in the binary age v1 passphrase format (`age-encryption.org/v1`), without changing the filename extension. Temporary working copies are not encrypted. Standard Save As and native branch exports retain protection. Other exports do not.
+
+`style.layout.mode` accepts `horizontal`, `up`, `down`, `vertical`, `topDown`, `fishbone` or `outline`. Topic `layoutMode` overrides it for descendants. `style.slides` stores ordered topic IDs; `style.filter` stores view conditions. `style.rules` is a list of `{when, set}` objects, later matches override individual properties. `group` identifies a selection group, `boundary` encloses a subtree, and a summary topic references sibling `members` by stable ID. Numbering is derived, never prepended to the stored title.
+
 `style.layout.alignLevels` aligns column centers by visible depth independently on each side. It defaults to false. `style.layout.balanced` controls branch balancing separately.
 
 `style.view` stores the last explicitly saved view: `dark`, `reduceMotion`, `focus` and `selected` topic IDs, and `fit`. Manual views also store `zoom` and a two-number `pan` relative to the canvas center. Fit mode recomputes bounds for the receiving window. Navigation by itself does not mark a map as modified. Window chrome, open panels, shortcut bindings and library preferences remain outside the document.

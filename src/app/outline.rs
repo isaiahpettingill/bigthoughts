@@ -62,10 +62,60 @@ impl BigThoughts {
     pub(super) fn outline_ui(&mut self, ui: &mut Ui) {
         let mut pick = None;
         let mut finish = false;
+        let mut fold = None;
+        let mut hidden = None;
+        let mut branch = 0;
+        let mut color = tone(self.dark);
+        let notes: HashMap<_, _> = self
+            .work
+            .doc
+            .notes
+            .iter()
+            .map(|n| (n.id.as_str(), n.body.as_str()))
+            .collect();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, t) in self.work.doc.topics.iter().enumerate() {
+                if hidden.is_some_and(|depth| t.depth > depth) {
+                    continue;
+                }
+                hidden = t.folded().then_some(t.depth);
+                if t.depth == 1 {
+                    color = self
+                        .work
+                        .doc
+                        .style
+                        .get("palette")
+                        .and_then(Value::as_array)
+                        .filter(|a| !a.is_empty())
+                        .and_then(|a| a[branch % a.len()].as_str())
+                        .and_then(canvas::parse_color)
+                        .unwrap_or_else(|| {
+                            canvas::parse_color(canvas::PALETTE[branch % 6]).unwrap()
+                        });
+                    branch += 1;
+                }
                 ui.horizontal(|ui| {
-                    ui.add_space(t.depth.min(12) as f32 * 13.);
+                    ui.add_space(t.depth.min(12) as f32 * 11.);
+                    let has = self
+                        .work
+                        .doc
+                        .topics
+                        .get(i + 1)
+                        .is_some_and(|n| n.depth > t.depth);
+                    if has {
+                        if ui
+                            .small_button(
+                                egui::RichText::new(if t.folded() { "+" } else { "−" })
+                                    .color(color),
+                            )
+                            .clicked()
+                        {
+                            fold = Some(i);
+                        }
+                    } else {
+                        let (r, _) = ui.allocate_exact_size(vec2(15., 14.), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3., color);
+                    }
                     if self.outline_active
                         && let Some(d) = self.draft.as_mut().filter(|d| d.index == i)
                     {
@@ -87,7 +137,15 @@ impl BigThoughts {
                             self.layout_cache = None;
                         }
                     } else {
-                        let row = ui.selectable_label(self.selected == i, &t.title);
+                        let preview = if t.title.trim().is_empty() {
+                            notes.get(t.id()).and_then(|s| canvas::document_heading(s))
+                        } else {
+                            None
+                        };
+                        let row = ui.selectable_label(
+                            self.selected == i,
+                            preview.as_deref().unwrap_or(&t.title),
+                        );
                         if row.clicked() {
                             pick = Some((i, row.double_clicked()));
                         }
@@ -100,6 +158,9 @@ impl BigThoughts {
         });
         if finish {
             self.commit();
+        }
+        if let Some(i) = fold {
+            self.fold(i);
         }
         if let Some((i, edit)) = pick {
             self.jump_to(i);

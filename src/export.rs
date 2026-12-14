@@ -7,7 +7,12 @@ use crate::{
 use base64::Engine;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fmt::Write as _, io::Write, path::Path};
-pub const FORMATS: [(&str, &str); 7] = [
+mod portable;
+mod typst;
+pub const FORMATS: [(&str, &str); 10] = [
+    ("Typst", "typ"),
+    ("BigThoughts map", "bts"),
+    ("iThoughts (partial)", "itmz"),
     ("Markdown outline", "md"),
     ("OPML", "opml"),
     ("JSON tree", "json"),
@@ -118,9 +123,16 @@ fn svg(w: &Workspace) -> Result<String> {
         bounds.top(),
         canvas::hex(canvas::background(d, false))
     );
-    let mut ids = HashMap::new();
+    for a in &l.decorations {
+        let _ = write!(
+            s,
+            r#"<path d="{}" stroke="{}" stroke-dasharray="{}" fill="none" stroke-width="1.8"/>"#,
+            a.path.to_svg(),
+            canvas::hex(a.color),
+            if a.dashed { "6 4" } else { "none" }
+        );
+    }
     for n in &l.nodes {
-        ids.insert(d.topics[n.i].id(), n.rect);
         if let Some(edge) = canvas::connector(d, &l, n) {
             let color = canvas::hex(if edge.tail {
                 canvas::node_fill(d, n, false)
@@ -154,25 +166,25 @@ fn svg(w: &Workspace) -> Result<String> {
             }
         }
     }
-    for r in &d.links {
-        if let (Some(a), Some(b)) = (
-            r["from"].as_str().and_then(|k| ids.get(k)),
-            r["to"].as_str().and_then(|k| ids.get(k)),
-        ) {
-            let (a, b) = (a.center_bottom(), b.center_top());
-            let m = a.lerp(b, 0.5);
-            let _ = write!(
-                s,
-                r##"<path d="M{} {} L{} {}" stroke="#678498" stroke-dasharray="5 4"/><text x="{}" y="{}" font-family="sans-serif" font-size="12">{}</text>"##,
-                a.x,
-                a.y,
-                b.x,
-                b.y,
-                m.x,
-                m.y,
-                esc(r["label"].as_str().unwrap_or(""))
-            );
+    for link in &l.relations {
+        let color = canvas::hex(link.color);
+        let _ = write!(
+            s,
+            r#"<path d="{}" fill="none" stroke="{color}" stroke-width="{}" stroke-dasharray="{}"/>"#,
+            link.path.to_svg(),
+            link.width,
+            if link.dashed { "5 4" } else { "none" }
+        );
+        if !link.markers.elements().is_empty() {
+            let _ = write!(s, r#"<path d="{}" fill="{color}"/>"#, link.markers.to_svg());
         }
+        let _ = write!(
+            s,
+            r#"<text x="{}" y="{}" font-family="sans-serif" font-size="12" text-anchor="middle">{}</text>"#,
+            link.mid.x,
+            link.mid.y - 3.,
+            esc(d.links[link.index]["label"].as_str().unwrap_or_default())
+        );
     }
     for n in &l.nodes {
         let t = &d.topics[n.i];
@@ -183,6 +195,12 @@ fn svg(w: &Workspace) -> Result<String> {
         let fill = canvas::node_fill(d, n, false);
         if k != "none" {
             let (path, filled) = canvas::outline(k, r, n.parent.is_none());
+            let filled = filled
+                && (!d
+                    .style
+                    .get("canvas")
+                    .is_some_and(|v| v["wireframe"] == true)
+                    || t.string("kind") == Some("callout"));
             let fill = if filled {
                 canvas::hex(fill)
             } else {
@@ -223,9 +241,28 @@ fn svg(w: &Workspace) -> Result<String> {
             }
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             let image = canvas::image_rect(t, &mut body, 1.);
+            let crop = t.string("crop");
+            let mut mask = String::new();
+            if matches!(crop, Some("oval" | "circle")) {
+                let _ = write!(
+                    s,
+                    r#"<defs><clipPath id="crop{}"><ellipse cx="{}" cy="{}" rx="{}" ry="{}"/></clipPath></defs>"#,
+                    n.i,
+                    image.center().x,
+                    image.center().y,
+                    image.width() / 2.,
+                    image.height() / 2.
+                );
+                mask = format!("clip-path=\"url(#crop{})\" ", n.i);
+            }
+            let aspect = if matches!(crop, Some("oval" | "circle" | "square")) {
+                "slice"
+            } else {
+                "meet"
+            };
             let _ = write!(
                 s,
-                r#"<image x="{}" y="{}" width="{}" height="{}" xlink:href="data:image/{mime};base64,{data}"/>"#,
+                r#"<image {mask}preserveAspectRatio="xMidYMid {aspect}" x="{}" y="{}" width="{}" height="{}" xlink:href="data:image/{mime};base64,{data}"/>"#,
                 image.left(),
                 image.top(),
                 image.width(),
@@ -249,6 +286,53 @@ fn svg(w: &Workspace) -> Result<String> {
                 .and_then(canvas::parse_color)
                 .unwrap_or(eframe::egui::Color32::from_rgb(38, 59, 51)),
         );
+        if let Some(lines) = &n.formula {
+            for run in &lines.runs {
+                let pos = body.center() + run.offset;
+                if let Some(inline) = run.math
+                    && let Some((svg, _)) = crate::formula::formula(&run.raw, inline)
+                {
+                    let tinted = svg
+                        .replace("#ffffff", &text_color)
+                        .replace("#FFFFFF", &text_color);
+                    let image = base64::engine::general_purpose::STANDARD.encode(tinted.as_bytes());
+                    let _ = write!(
+                        s,
+                        r#"<image x="{}" y="{}" width="{}" height="{}" xlink:href="data:image/svg+xml;base64,{image}"/>"#,
+                        pos.x - run.size.x / 2.,
+                        pos.y - run.size.y / 2.,
+                        run.size.x,
+                        run.size.y
+                    );
+                } else {
+                    let _ = write!(
+                        s,
+                        r#"<text x="{}" y="{}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="{text_color}">{}</text>"#,
+                        pos.x,
+                        pos.y + font * 0.35,
+                        esc(&run.raw)
+                    );
+                }
+            }
+            continue;
+        }
+        let (anchor, x) = match canvas::style(d, t, "align").and_then(Value::as_str) {
+            Some("left") => ("start", body.left()),
+            Some("right") => ("end", body.right()),
+            _ => ("middle", x),
+        };
+        let enabled = |k| canvas::style(d, t, k).is_some_and(|v| v == true);
+        let weight = if enabled("bold") { "bold" } else { "normal" };
+        let italic = if enabled("italic") {
+            "italic"
+        } else {
+            "normal"
+        };
+        let family = if canvas::style(d, t, "family").is_some_and(|v| v == "mono") {
+            "monospace"
+        } else {
+            "sans-serif"
+        };
         let capacity = (body.width() / (font * 0.56)).max(1.) as usize;
         let lines = label.split('\n').map(|s| s.chars().collect::<Vec<_>>());
         let rows: usize = lines
@@ -263,7 +347,7 @@ fn svg(w: &Workspace) -> Result<String> {
             for chunk in line.chunks(capacity) {
                 let _ = write!(
                     s,
-                    r##"<text x="{x}" y="{baseline}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="{text_color}">{}</text>"##,
+                    r##"<text x="{x}" y="{baseline}" text-anchor="{anchor}" font-family="{family}" font-weight="{weight}" font-style="{italic}" font-size="{font}" fill="{text_color}">{}</text>"##,
                     esc(&chunk.iter().collect::<String>())
                 );
                 baseline += font * 1.2;
@@ -274,6 +358,18 @@ fn svg(w: &Workspace) -> Result<String> {
     Ok(s)
 }
 fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
+    if ext == "typ" {
+        return Ok(typst::document(&w.doc).into_bytes());
+    }
+    if ext == "itmz" {
+        return portable::itmz(w);
+    }
+    if ext == "bts" {
+        let dir = crate::project::scratch().map_err(err)?;
+        let out = dir.path().join("map.bts");
+        w.copy_as(&out)?;
+        return std::fs::read(out).map_err(err);
+    }
     if matches!(ext, "md" | "opml" | "json") {
         return Ok(outline(&w.doc, ext)?.into_bytes());
     }
@@ -329,11 +425,21 @@ fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
     resvg::render(&tree, Default::default(), &mut pix.as_mut());
     pix.encode_png().map_err(err)
 }
-pub fn save(w: &Workspace, path: &Path, ext: &str) -> Result<()> {
-    if path == w.path {
+pub fn save(w: &Workspace, path: &Path, ext: &str, root: usize) -> Result<()> {
+    if path == w.path
+        || path == w.destination()
+        || path
+            .canonicalize()
+            .is_ok_and(|p| w.destination().canonicalize().is_ok_and(|d| d == p))
+    {
         return Err("Export must not replace the open project".into());
     }
-    let data = bytes(w, ext)?;
+    let branch = if root != 0 {
+        Some(portable::branch(w, root, ext)?)
+    } else {
+        None
+    };
+    let data = bytes(branch.as_ref().unwrap_or(w), ext)?;
     let mut f =
         tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))).map_err(err)?;
     f.write_all(&data).map_err(err)?;
@@ -344,11 +450,68 @@ pub fn save(w: &Workspace, path: &Path, ext: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn branch_is_independent_and_private() {
+        let mut d = Document::new();
+        for (depth, title) in [(1, "Fish\n& chips"), (2, "Lake"), (1, "Private")] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        for (i, file) in [(1, "a"), (3, "secret")] {
+            d.attach(i, format!("map.media/{file}.txt"));
+            d.notes.push(crate::document::Note {
+                id: d.topics[i].id().into(),
+                title: d.topics[i].title.clone(),
+                body: format!("note {file}"),
+            });
+        }
+        d.topics[1].fields.insert("folded".into(), true.into());
+        for i in [2, 3] {
+            d.links
+                .push(json!({"id":format!("r{i}"),"from":d.topics[1].id(),"to":d.topics[i].id()}));
+        }
+        let w = Workspace::fresh(d).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(w.path.parent().unwrap().join("map.media")).unwrap();
+        for file in ["a", "secret"] {
+            media::write_asset(
+                &w.path
+                    .parent()
+                    .unwrap()
+                    .join(format!("map.media/{file}.txt")),
+                file.as_bytes(),
+            )
+            .unwrap();
+        }
+        for (_, ext) in FORMATS {
+            let out = dir.path().join(format!("test.{ext}"));
+            save(&w, &out, ext, 1).unwrap();
+            if matches!(ext, "bts" | "itmz") {
+                let b = Workspace::open(&out).unwrap();
+                assert_eq!(b.doc.topics.len(), 2);
+                assert_eq!(b.doc.topics[0].title, "Fish\n& chips");
+                assert_eq!(b.doc.links.len(), 1);
+                assert_eq!(b.doc.notes.len(), 1);
+                assert_eq!(
+                    std::fs::read_dir(b.path.parent().unwrap().join("map.media"))
+                        .unwrap()
+                        .count(),
+                    1
+                );
+            } else if !matches!(ext, "png" | "pdf") {
+                let text = std::fs::read_to_string(out).unwrap();
+                assert!(!text.contains("Private") && !text.contains("secret"));
+                assert!(text.contains("Lake"), "{ext}");
+            }
+        }
+        assert!(w.doc.topics[1].folded());
+        assert_eq!(w.doc.topics.len(), 4);
+    }
+    #[test]
     fn formats() {
         let w = Workspace::open(Path::new("docs/examples/estuary.md")).unwrap();
         for (_, ext) in FORMATS {
             let data = bytes(&w, ext).unwrap();
             match ext {
+                "bts" | "itmz" => assert!(data.starts_with(b"PK")),
                 "svg" | "opml" => {
                     roxmltree::Document::parse(std::str::from_utf8(&data).unwrap()).unwrap();
                 }

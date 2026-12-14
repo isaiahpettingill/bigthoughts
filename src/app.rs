@@ -140,11 +140,19 @@ fn title_galley(
     sz: f32,
     c: Color32,
     width: f32,
+    doc: &Document,
+    t: &document::Topic,
 ) -> std::sync::Arc<egui::Galley> {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
-    job.halign = egui::Align::Center;
+    let prop = |key: &str| canvas::style(doc, t, key);
+    let on = |key: &str| prop(key).is_some_and(|v| v == true);
+    job.halign = match prop("align").and_then(Value::as_str) {
+        Some("left") => egui::Align::LEFT,
+        Some("right") => egui::Align::RIGHT,
+        _ => egui::Align::Center,
+    };
     let (mut bold, mut italic, mut strike, mut link) = (false, false, false, false);
     // Keep explicit and blank lines even when Markdown would collapse them.
     let events = text.split('\n').enumerate().flat_map(|(i, line)| {
@@ -197,19 +205,22 @@ fn title_galley(
             _ => continue,
         };
         let mut f = egui::TextFormat {
-            font_id: if mono {
+            font_id: if mono || prop("family").is_some_and(|v| v == "mono") {
                 FontId::monospace(sz * 0.95)
             } else {
-                FontId::proportional(if bold { sz * 1.09 } else { sz })
+                FontId::proportional(if bold || on("bold") { sz * 1.09 } else { sz })
             },
             color: c,
-            italics: italic || math,
+            italics: italic || math || on("italic"),
             ..Default::default()
         };
-        if strike {
+        if strike || on("strike") {
             f.strikethrough = Stroke::new(1., c);
         }
-        if link {
+        if on("highlight") {
+            f.background = Color32::from_rgb(255, 231, 134);
+        }
+        if link || on("underline") {
             f.underline = Stroke::new(1., c);
         }
         if mono {
@@ -249,7 +260,10 @@ mod keys;
 mod levels;
 mod outline;
 mod settings;
+mod structure;
 mod tasks;
+mod themes;
+mod tools;
 #[cfg(not(target_os = "android"))]
 mod update;
 mod writer;
@@ -260,8 +274,10 @@ pub struct BigThoughts {
     scene_cache: Option<(SceneKey, egui::TextureId)>,
     keys: keys::Keys,
     writer: Option<writer::Writer>,
+    math: writer::MathCache,
     #[cfg(not(target_os = "android"))]
     updater: update::Updater,
+    tools: tools::Tools,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
     extra: HashSet<String>,
@@ -322,8 +338,13 @@ impl BigThoughts {
                     None
                 }
             });
-        let work = std::env::args_os()
-            .nth(1)
+        let startup = std::env::args_os().nth(1).map(PathBuf::from);
+        let unlock = startup
+            .as_ref()
+            .filter(|p| Workspace::protected(p))
+            .cloned();
+        let work = startup
+            .filter(|_| unlock.is_none())
             .and_then(|p| match Workspace::open(Path::new(&p)) {
                 Ok(w) => Some(w),
                 Err(e) => {
@@ -357,8 +378,10 @@ impl BigThoughts {
             scene_cache: None,
             keys: keys::Keys::load(),
             writer: None,
+            math: Default::default(),
             #[cfg(not(target_os = "android"))]
             updater: Default::default(),
+            tools: Default::default(),
             overlay: None,
             show: None,
             extra: HashSet::new(),
@@ -392,6 +415,10 @@ impl BigThoughts {
         }
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.restore_view(&cc.egui_ctx);
+        if unlock.is_some() {
+            app.tools.unlock = unlock;
+            app.tool_open("Password", 0);
+        }
         #[cfg(not(target_os = "android"))]
         app.updater.check(&cc.egui_ctx, true);
         app
@@ -482,6 +509,11 @@ impl BigThoughts {
                 self.request_document(1);
                 return;
             }
+            Action::Open(path) if Workspace::protected(&path) => {
+                self.tools.unlock = Some(path);
+                self.tool_open("Password", 0);
+                return;
+            }
             Action::Open(path) => Workspace::open(&path),
             Action::Quit => {
                 self.closing = true;
@@ -489,6 +521,9 @@ impl BigThoughts {
                 return;
             }
         };
+        self.load_result(res, ctx);
+    }
+    fn load_result(&mut self, res: Result<Workspace, String>, ctx: &egui::Context) {
         match res {
             Ok(mut work) => {
                 self.notice = work.notice.take().filter(|s| !s.is_empty());
@@ -497,6 +532,7 @@ impl BigThoughts {
                 self.outline_active = false;
                 self.extra.clear();
                 self.overlay = None;
+                self.tools = Default::default();
                 self.show = None;
                 self.layout_cache = None;
                 #[cfg(not(target_os = "android"))]
@@ -762,7 +798,11 @@ impl BigThoughts {
         if self.pending.is_some() || self.notice.is_some() || self.writer.is_some() {
             return;
         }
-        if self.keys.open || self.overlay.is_some() || self.show.is_some() {
+        if self.keys.open
+            || self.overlay.is_some()
+            || self.show.is_some()
+            || self.tools.open.is_some()
+        {
             return;
         }
         if self.draft.is_none() && !ctx.text_edit_focused() {
@@ -867,6 +907,16 @@ impl BigThoughts {
     }
     fn run_command(&mut self, ctx: &egui::Context, command: &str) {
         let key = match command {
+            "Insert parent" | "Delete topic" | "Group" | "Summary" => {
+                return self.structure(command);
+            }
+            "Fit selection" => {
+                self.tools.fit = true;
+                return;
+            }
+            "Back" | "Forward" => return self.history_jump(command == "Back"),
+            "Hyperlink" => return self.tool_open("Hyperlink", 0),
+            "Find and replace" => return self.tool_open("Find and replace", 0),
             "Find" => return self.popup(Panel::Find),
             "Command palette" => return self.popup(Panel::Palette),
             "Export" => return self.popup(Panel::Export),
@@ -1195,12 +1245,22 @@ impl BigThoughts {
             ui.close();
             self.save(true);
         }
-        #[cfg(not(target_os = "android"))]
+        ui.separator();
+        if (self.work.unsaved || crate::workspace::native(self.work.destination()))
+            && ui.button("Set password…").clicked()
         {
-            ui.separator();
-            self.export_menu(ui);
+            ui.close();
+            self.tool_open("Password", 0);
         }
-        #[cfg(target_os = "android")]
+        #[cfg(not(target_os = "android"))]
+        if ui.button("Print preview…").clicked() {
+            ui.close();
+            self.print_preview();
+        }
+        if self.selected != 0 && ui.button("Export branch…").clicked() {
+            ui.close();
+            self.popup(Panel::BranchExport);
+        }
         if ui.button("Export…").clicked() {
             ui.close();
             self.popup(Panel::Export);
@@ -1255,6 +1315,10 @@ impl BigThoughts {
         self.connector_focus = true;
     }
     fn topic_menu(&mut self, ui: &mut Ui) {
+        if self.selected != 0 && ui.button("Export branch…").clicked() {
+            ui.close();
+            self.popup(Panel::BranchExport);
+        }
         if ui
             .add(egui::Button::new("Edit document").shortcut_text(self.keys.label("Edit document")))
             .clicked()
@@ -1275,6 +1339,19 @@ impl BigThoughts {
         {
             self.link_from = Some(self.selected);
             ui.close();
+        }
+        self.structure_menu(ui);
+        if ui.button("Hyperlink…").clicked() {
+            ui.close();
+            self.tool_open("Hyperlink", 0);
+        }
+        if let Some(url) = self.work.doc.topics[self.selected]
+            .string("link")
+            .map(str::to_owned)
+            && ui.button("Open hyperlink").clicked()
+        {
+            ui.close();
+            self.go_link(&url);
         }
         self.geometry_menu(ui, "Shape", "shape", levels::SHAPES);
         if self.selected != 0
@@ -1359,6 +1436,7 @@ impl BigThoughts {
         }
     }
     fn view_menu(&mut self, ui: &mut Ui) {
+        self.extra_view(ui);
         for name in [
             "Command palette",
             "Find",
@@ -1612,12 +1690,11 @@ impl BigThoughts {
         }
     }
     fn follow_link(&mut self, link: &str) {
-        if let Some(id) = link.strip_prefix('#') {
-            if let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == id) {
-                self.select(i);
-                self.focus = 0;
-            }
+        if link.starts_with('#') {
+            self.go_link(link);
         } else if link.starts_with("https://") || link.starts_with("http://") {
+            #[cfg(target_os = "android")]
+            self.android_url(link);
             #[cfg(not(target_os = "android"))]
             if let Err(e) = open::that_detached(link) {
                 self.notice = Some(e.to_string());
@@ -1697,6 +1774,30 @@ impl BigThoughts {
                 self.set_map_style("connectors", "width", json!(w));
             }
             ui.separator();
+            let cfg = self
+                .work
+                .doc
+                .style
+                .get("connectors")
+                .cloned()
+                .unwrap_or_default();
+            let mut opacity = cfg["opacity"].as_f64().unwrap_or(1.);
+            if ui
+                .add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Opacity"))
+                .changed()
+            {
+                self.set_map_style("connectors", "opacity", json!(opacity));
+            }
+            ui.horizontal(|ui| {
+                let mut c = canvas::color(&cfg["color"], Color32::GRAY);
+                if ui.color_edit_button_srgba(&mut c).changed() {
+                    self.set_map_style("connectors", "color", json!(canvas::hex(c)));
+                }
+                ui.label("Connector color");
+                if !cfg["color"].is_null() && ui.button("Auto").clicked() {
+                    self.set_map_style("connectors", "color", Value::Null);
+                }
+            });
             ui.strong("Branch colors");
             let mut palette = self
                 .work
@@ -1730,19 +1831,7 @@ impl BigThoughts {
                 }
                 ui.monospace(canvas::hex(bg));
             });
-            let mut dots = self
-                .work
-                .doc
-                .style
-                .get("canvas")
-                .is_some_and(|v| v["pattern"] == "dots");
-            if ui.checkbox(&mut dots, "Dot grid").changed() {
-                self.set_map_style(
-                    "canvas",
-                    "pattern",
-                    json!(if dots { "dots" } else { "none" }),
-                );
-            }
+            self.gallery(ui);
             self.appearance(ui);
         } else {
             if self.has_branch() {
@@ -1755,6 +1844,19 @@ impl BigThoughts {
                 .is_some()
             {
                 ui.strong("Image");
+                if let Some(mode) = levels::choose(
+                    ui,
+                    "Crop",
+                    &[("oval", "Oval"), ("circle", "Circle"), ("square", "Square")],
+                    self.work.doc.topics[self.selected]
+                        .string("crop")
+                        .unwrap_or_default(),
+                ) {
+                    self.snapshot();
+                    self.work.doc.topics[self.selected]
+                        .fields
+                        .insert("crop".into(), json!(mode));
+                }
                 let mut width = canvas::image_size(&self.work.doc.topics[self.selected]).x;
                 if ui
                     .add(egui::Slider::new(&mut width, 32.0..=960.).text("Width"))
@@ -1810,6 +1912,46 @@ impl BigThoughts {
                 style.insert("fontSize".into(), json!(size));
                 changed = true;
             }
+            let mut width = style
+                .get("textWidth")
+                .and_then(Value::as_f64)
+                .unwrap_or(220.);
+            if ui
+                .add(egui::Slider::new(&mut width, 48.0..=900.).text("Text width"))
+                .changed()
+            {
+                style.insert("textWidth".into(), json!(width));
+                changed = true;
+            }
+            changed |= levels::picker(
+                ui,
+                &mut style,
+                "align",
+                "Alignment",
+                &[("left", "Left"), ("center", "Center"), ("right", "Right")],
+            );
+            changed |= levels::picker(
+                ui,
+                &mut style,
+                "family",
+                "Font",
+                &[("sans", "Proportional"), ("mono", "Monospace")],
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in [
+                    ("bold", "Bold"),
+                    ("italic", "Italic"),
+                    ("underline", "Underline"),
+                    ("highlight", "Highlight"),
+                    ("strike", "Strike"),
+                ] {
+                    let on = style.get(key).is_some_and(|v| v == true);
+                    if ui.selectable_label(on, label).clicked() {
+                        style.insert(key.into(), json!(!on));
+                        changed = true;
+                    }
+                }
+            });
             ui.add_space(6.);
             changed |= levels::picker(ui, &mut style, "shape", "Shape", levels::SHAPES);
             if self.selected != 0 && t.string("kind") != Some("floating") {
@@ -2041,13 +2183,7 @@ impl BigThoughts {
         }
         let tex = &g.frames[idx].tex;
         let size = tex.resolution_vec2();
-        let scale = (area.width() / size.x).min(area.height() / size.y);
-        p.image(
-            tex.id(),
-            Rect::from_center_size(area.center(), size * scale),
-            UV,
-            Color32::WHITE,
-        );
+        themes::paint_image(p, tex.id(), area, size, t.string("crop"));
         animated
     }
     fn canvas(&mut self, ui: &mut Ui) {
@@ -2083,6 +2219,20 @@ impl BigThoughts {
             ));
         }
         let layout = self.layout_cache.as_ref().unwrap().1.clone();
+        if std::mem::take(&mut self.tools.fit) {
+            let bounds = layout
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.i == self.selected || self.extra.contains(self.work.doc.topics[n.i].id())
+                })
+                .fold(Rect::NOTHING, |a, n| a.union(n.rect));
+            if bounds.is_positive() {
+                self.view.frame(r, bounds);
+                self.view.fit = false;
+                self.reveal = false;
+            }
+        }
         if self.view.fit {
             self.view.frame(r, layout.bounds);
         }
@@ -2153,10 +2303,25 @@ impl BigThoughts {
                 .find(|n| self.view.rect(r, n.rect).contains(pos))
                 .map(|n| n.i);
         }
+        let camera = self.view;
+        let link_at = |point: Pos2| {
+            let world = ((point - r.center() - camera.pan) / camera.zoom).to_pos2();
+            layout.relations.iter().find(|l| {
+                l.near(world, 7. / camera.zoom) || l.mid.distance(world) < 11. / camera.zoom
+            })
+        };
         if response.drag_started() && !self.pinching {
             let start = ctx
                 .input(|i| i.pointer.press_origin())
                 .unwrap_or(r.center());
+            self.tools.bend = link_at(start)
+                .filter(|_| {
+                    !layout
+                        .nodes
+                        .iter()
+                        .any(|n| self.view.rect(r, n.rect).contains(start))
+                })
+                .map(|l| l.index);
             self.drag = layout
                 .nodes
                 .iter()
@@ -2172,7 +2337,26 @@ impl BigThoughts {
                     current: start,
                 });
         }
-        if response.dragged() && !self.pinching {
+        if (response.dragged() || response.drag_stopped())
+            && let Some(index) = self.tools.bend
+            && !self.pinching
+            && let Some(link) = layout.relations.iter().find(|l| l.index == index)
+            && let Some(pos) = pointer
+        {
+            if response.drag_started() {
+                self.snapshot();
+            }
+            let v = (pos - r.center() - self.view.pan) / self.view.zoom - link.center.to_vec2();
+            if let Some(l) = self.work.doc.links.get_mut(index) {
+                l["bend"] = json!([v.x, v.y]);
+                if l["route"] == "straight" {
+                    l["route"] = json!("curved");
+                }
+            }
+            self.layout_cache = None;
+            self.view.fit = false;
+            ctx.request_repaint();
+        } else if response.dragged() && !self.pinching {
             if let Some(d) = &mut self.drag {
                 if let Some(pos) = pointer {
                     d.current = pos;
@@ -2192,8 +2376,20 @@ impl BigThoughts {
             let pos = n.rect.center() - layout.nodes[parent].rect.center()
                 + (d.current - d.start) / self.view.zoom;
             self.commit();
-            self.snapshot();
-            self.place_dragged(&layout, d.index, pos);
+            if let Some(target) = hit.filter(|&i| i != d.index)
+                && !ctx.input(|i| i.modifiers.alt)
+                && !matches!(
+                    self.work.doc.topics[d.index].string("kind"),
+                    Some("callout" | "summary")
+                )
+            {
+                self.reparent(d.index, target);
+            } else {
+                self.snapshot();
+                if !self.move_group(&layout, d.index, (d.current - d.start) / self.view.zoom) {
+                    self.place_dragged(&layout, d.index, pos);
+                }
+            }
             ctx.request_repaint();
             return;
         }
@@ -2236,6 +2432,13 @@ impl BigThoughts {
         let mut live = HashSet::new();
         let mut edit_rect = None;
         let mut note_hit = None;
+        let mut follow = None;
+        let badges = !self
+            .work
+            .doc
+            .style
+            .get("filter")
+            .is_some_and(|v| v["adornments"] == true);
         let notes: HashSet<String> = self
             .work
             .doc
@@ -2245,29 +2448,36 @@ impl BigThoughts {
             .map(|n| n.id.clone())
             .collect();
         let ink = tone(self.dark);
-        let by_id: HashMap<_, _> = if self.work.doc.links.is_empty() {
-            HashMap::new()
-        } else {
-            layout
-                .nodes
-                .iter()
-                .map(|n| (self.work.doc.topics[n.i].id(), n))
-                .collect()
-        };
-        for l in &self.work.doc.links {
-            let find = |key: &str| l[key].as_str().and_then(|id| by_id.get(id));
-            if let (Some(a), Some(b), Some(label)) = (
-                find("from"),
-                find("to"),
-                l["label"].as_str().filter(|s| !s.is_empty()),
-            ) {
-                let mid = self
-                    .view
-                    .pos(r, a.rect.center_bottom().lerp(b.rect.center_top(), 0.5));
+        if !presenting
+            && hit.is_none()
+            && let Some(rel) = pointer.and_then(link_at)
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            if clicked {
+                self.tool_open("Relationship", rel.index);
+                taken = true;
+            }
+        }
+        for rel in &layout.relations {
+            let mid = self.view.pos(r, rel.mid);
+            if !presenting && rel.ends.contains(&self.selected) {
+                p.circle_filled(mid, 4., rel.color);
+            }
+            if let Some(label) = self.work.doc.links[rel.index]["label"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
                 if z < 0.35 || !r.expand(64.).contains(mid) {
                     continue;
                 }
                 let gal = p.layout_no_wrap(label.into(), FontId::proportional(11. * z), ink);
+                if clicked
+                    && !taken
+                    && pointer.is_some_and(|p| Rect::from_center_size(mid, gal.size()).contains(p))
+                {
+                    self.tool_open("Relationship", rel.index);
+                    taken = true;
+                }
                 p.rect_filled(
                     Rect::from_center_size(mid, gal.size() + vec2(7., 2.)),
                     2.,
@@ -2339,6 +2549,46 @@ impl BigThoughts {
             }
             let mut body =
                 canvas::content(rc, canvas::shape(&self.work.doc, &t, n.parent.is_none()), z);
+            if sel && n.i == self.selected && !editing && !t.title.is_empty() {
+                let point = rc.right_bottom() + vec2(3., 3.);
+                let handle =
+                    Rect::from_center_size(point, Vec2::splat(if is_touch { 25. } else { 12. }));
+                let width_drag = ui
+                    .interact(
+                        handle,
+                        ui.scope_id().with(("text width", t.id())),
+                        Sense::drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if width_drag.hovered()
+                    || width_drag.dragged()
+                    || pointer.is_some_and(|p| rc.expand(12.).contains(p))
+                {
+                    p.rect_filled(
+                        Rect::from_center_size(point, vec2(8., 6.)),
+                        2.,
+                        accent(self.dark),
+                    );
+                }
+                if width_drag.drag_started() {
+                    self.snapshot();
+                    self.view.fit = false;
+                }
+                if width_drag.dragged() {
+                    let width = canvas::style(&self.work.doc, &t, "textWidth")
+                        .and_then(Value::as_f64)
+                        .unwrap_or((body.width() / z - 16.) as f64);
+                    let new = (width + (width_drag.drag_motion().x / z) as f64).clamp(48., 1200.);
+                    let s = self.work.doc.topics[n.i]
+                        .fields
+                        .entry("style")
+                        .or_insert_with(|| json!({}));
+                    if s.is_object() {
+                        s["textWidth"] = json!(new);
+                        self.layout_cache = None;
+                    }
+                }
+            }
             if t.string("graphic").is_some() {
                 let img = canvas::image_rect(&t, &mut body, z);
                 let over = pointer.is_some_and(|pos| img.contains(pos));
@@ -2391,7 +2641,7 @@ impl BigThoughts {
                     }
                 }
             }
-            if let Some(ic) = t.string("icon").and_then(|s| s.strip_prefix("lucide:")) {
+            if badges && let Some(ic) = t.string("icon").and_then(|s| s.strip_prefix("lucide:")) {
                 paint_icon(
                     &mut self.icons,
                     &p,
@@ -2404,7 +2654,30 @@ impl BigThoughts {
                 );
                 body.min.x += 24. * z;
             }
-            if let Some(done) = t.checked {
+            if badges
+                && let Some(task) = t.fields.get("task")
+                && z > 0.5
+            {
+                let priority = task["priority"]
+                    .as_u64()
+                    .map_or(String::new(), |v| format!("P{v} "));
+                let progress = if task["rollup"] == true {
+                    Some(self.task_stats(n.i).1)
+                } else {
+                    task["progress"].as_u64()
+                };
+                let text = format!(
+                    "{priority}{}",
+                    progress.map_or(String::new(), |v| format!("{v}%"))
+                );
+                if !text.is_empty() {
+                    let gal = p.layout_no_wrap(text, FontId::proportional(10. * z), ink);
+                    let b = Rect::from_center_size(rc.center_bottom(), gal.size() + vec2(7., 3.));
+                    p.rect_filled(b, 3., chrome(self.dark));
+                    p.galley(b.center() - gal.size() / 2., gal, ink);
+                }
+            }
+            if badges && let Some(done) = t.checked {
                 let task_rect = Rect::from_center_size(
                     pos2(body.right() - 7. * z, body.center().y),
                     Vec2::splat(15. * z),
@@ -2422,7 +2695,7 @@ impl BigThoughts {
                 );
                 body.max.x -= 19. * z;
             }
-            if t.attachments().next().is_some() {
+            if badges && t.attachments().next().is_some() {
                 let b = Rect::from_center_size(
                     pos2(body.right() - 9. * z, body.center().y),
                     Vec2::splat(19. * z),
@@ -2434,7 +2707,20 @@ impl BigThoughts {
                     taken = true;
                 }
             }
-            if notes.contains(t.id()) {
+            if badges && let Some(url) = t.string("link") {
+                let b = Rect::from_center_size(
+                    self.view
+                        .pos(r, canvas::boundary(&self.work.doc, n, n.rect.left_top())),
+                    Vec2::splat(19.),
+                );
+                p.circle_filled(b.center(), 10., chrome(self.dark));
+                paint_icon(&mut self.icons, &p, "link", b.shrink(2.), c);
+                if clicked && pointer.is_some_and(|pos| b.expand(4.).contains(pos)) {
+                    follow = Some(url.to_owned());
+                    taken = true;
+                }
+            }
+            if badges && notes.contains(t.id()) {
                 let point = canvas::boundary(&self.work.doc, n, n.rect.right_top());
                 let b = Rect::from_center_size(self.view.pos(r, point), Vec2::splat(19.));
                 p.circle_filled(b.center(), 10., chrome(self.dark));
@@ -2450,15 +2736,49 @@ impl BigThoughts {
                 let color = canvas::style(&self.work.doc, &t, "textColor")
                     .map(|v| canvas::color(v, ink))
                     .unwrap_or(if t.depth == 1 { c } else { ink });
-                let gal = title_galley(
-                    &p,
-                    n.preview.as_deref().unwrap_or(&t.title),
-                    canvas::text_size(&self.work.doc, &t) * z,
-                    color,
-                    body.width().max(10.),
-                );
-                let origin = body.center() - vec2(0., gal.size().y / 2.);
-                p.galley(origin, gal, color);
+                let font = canvas::text_size(&self.work.doc, &t) * z;
+                if let Some(lines) = &n.formula {
+                    for run in &lines.runs {
+                        let center = body.center() + run.offset * z;
+                        if let Some(inline) = run.math
+                            && let Some((tex, _)) =
+                                writer::texture(&self.math, &ctx, &run.raw, inline)
+                        {
+                            p.image(
+                                tex.id(),
+                                Rect::from_center_size(center, run.size * z),
+                                UV,
+                                color,
+                            );
+                        } else {
+                            p.text(
+                                center,
+                                egui::Align2::CENTER_CENTER,
+                                &run.raw,
+                                FontId::proportional(font),
+                                color,
+                            );
+                        }
+                    }
+                } else {
+                    let gal = title_galley(
+                        &p,
+                        n.preview.as_deref().unwrap_or(&t.title),
+                        font,
+                        color,
+                        body.width().max(10.),
+                        &self.work.doc,
+                        &t,
+                    );
+                    let x = match canvas::style(&self.work.doc, &t, "align").and_then(Value::as_str)
+                    {
+                        Some("left") => body.left(),
+                        Some("right") => body.right(),
+                        _ => body.center().x,
+                    };
+                    let origin = pos2(x, body.center().y - gal.size().y / 2.);
+                    p.galley(origin, gal, color);
+                }
             }
             if n.children {
                 let center = self.view.pos(r, n.fold_center());
@@ -2489,6 +2809,9 @@ impl BigThoughts {
             self.select(i);
             self.connector_editor();
         }
+        if let Some(url) = follow {
+            self.go_link(&url);
+        }
         if let Some(i) = note_hit {
             self.select(i);
             self.open_writer(&ctx);
@@ -2516,6 +2839,7 @@ impl BigThoughts {
             return;
         }
         if self.writer.is_none()
+            && self.tools.open.is_none()
             && self.overlay.is_none()
             && self.pending.is_none()
             && self.notice.is_none()
@@ -2526,6 +2850,17 @@ impl BigThoughts {
         if let Some(d) = &self.drag
             && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
         {
+            if let Some(i) = hit.filter(|&i| i != d.index)
+                && let Some(to) = layout.nodes.iter().find(|n| n.i == i)
+                && !ctx.input(|i| i.modifiers.alt)
+            {
+                p.rect_stroke(
+                    self.view.rect(r, to.rect).expand(4.),
+                    6.,
+                    Stroke::new(2., accent(self.dark)),
+                    egui::StrokeKind::Outside,
+                );
+            }
             let ghost = self.view.rect(r, n.rect).translate(d.current - d.start);
             p.rect_filled(ghost, 7., Color32::from_rgba_unmultiplied(66, 131, 118, 70));
             p.rect_stroke(
@@ -2692,6 +3027,7 @@ impl eframe::App for BigThoughts {
             self.shortcuts(&ctx);
         }
         if self.writer.is_none()
+            && self.tools.open.is_none()
             && !updating
             && self.overlay.is_none()
             && let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
@@ -2746,7 +3082,9 @@ impl eframe::App for BigThoughts {
         if self.pending.is_some() {
             self.overlay = None;
         }
-        if self.overlay.is_some() {
+        if self.tools.open.is_some() {
+            self.tools_ui(&ctx);
+        } else if self.overlay.is_some() {
             self.overlay_ui(&ctx);
         } else if self.writer.is_some() {
             self.writer_dialog(&ctx);

@@ -26,22 +26,12 @@ impl SyncUi {
     }
 }
 impl BigThoughts {
-    pub(super) fn export_menu(&mut self, ui: &mut Ui) {
-        ui.menu_button("Export", |ui| {
-            for (name, ext) in export::FORMATS {
-                if ui.button(format!("{name}…")).clicked() {
-                    ui.close();
-                    self.export_as(name, ext);
-                }
-            }
-        });
-    }
-    pub(super) fn export_as(&mut self, name: &str, ext: &str) {
+    pub(super) fn export_as(&mut self, name: &str, ext: &str, root: usize) {
         self.commit();
         if let Some(mut path) = self
             .picker
             .dialog(&format!("Export {name}"))
-            .set_file_name(picker::suggested_name(&self.work, ext))
+            .set_file_name(picker::topic_name(&self.work.doc.topics[root].title, ext))
             .add_filter(name, &[ext])
             .save_file()
         {
@@ -59,7 +49,7 @@ impl BigThoughts {
                 self.notice = Some(format!("Expected .{ext}"));
                 return;
             }
-            if let Err(e) = export::save(&self.work, &path, ext) {
+            if let Err(e) = export::save(&self.work, &path, ext, root) {
                 self.notice = Some(e);
             }
         }

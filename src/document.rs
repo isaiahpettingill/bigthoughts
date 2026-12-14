@@ -464,7 +464,7 @@ impl Document {
             *entry = json!([]);
         }
         let list = entry.as_array_mut().unwrap();
-        if !list.iter().any(|v| v.as_str() == Some(&path)) {
+        if !list.iter().any(|v| v.as_str() == Some(path.as_str())) {
             list.push(json!(path));
         }
     }

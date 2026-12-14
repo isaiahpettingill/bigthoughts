@@ -140,11 +140,115 @@ impl BigThoughts {
     }
     pub(super) fn layout_menu(&mut self, ui: &mut Ui) {
         self.layout_controls(ui, false);
+        const MODES: &[(&str, &str)] = &[
+            ("horizontal", "Horizontal"),
+            ("up", "Horizontal up"),
+            ("down", "Horizontal down"),
+            ("vertical", "Vertical"),
+            ("topDown", "Top down"),
+            ("fishbone", "Fishbone"),
+            ("outline", "Outline"),
+        ];
+        ui.separator();
+        let cfg = self
+            .work
+            .doc
+            .style
+            .get("layout")
+            .cloned()
+            .unwrap_or(json!({}));
+        if let Some(mode) = levels::choose(
+            ui,
+            "Map layout",
+            MODES,
+            cfg["mode"].as_str().unwrap_or("horizontal"),
+        ) {
+            self.set_map_style(
+                "layout",
+                "mode",
+                json!(if mode.is_empty() { "horizontal" } else { &mode }),
+            );
+            self.view.fit = true;
+        }
+        if self.selected != 0
+            && let Some(mode) = levels::choose(
+                ui,
+                "Subtree",
+                MODES,
+                self.work.doc.topics[self.selected]
+                    .string("layoutMode")
+                    .unwrap_or_default(),
+            )
+        {
+            self.snapshot();
+            let f = &mut self.work.doc.topics[self.selected].fields;
+            if mode.is_empty() {
+                f.remove("layoutMode");
+            } else {
+                f.insert("layoutMode".into(), json!(mode));
+            }
+            self.view.fit = true;
+        }
+        let mut compact = cfg["compact"] == true;
+        if ui.checkbox(&mut compact, "Compact spacing").changed() {
+            self.set_map_style("layout", "compact", json!(compact));
+            self.view.fit = true;
+        }
+        let mut curve = cfg["curve"].as_f64().unwrap_or_default();
+        if ui
+            .add(egui::Slider::new(&mut curve, -1.0..=1.0).text("Curvature"))
+            .changed()
+        {
+            self.set_map_style("layout", "curve", json!(curve));
+        }
+        ui.menu_button("Reflow", |ui| {
+            for (mode, label) in [
+                ("full", "Full"),
+                ("partial", "Partial"),
+                ("manual", "Manual"),
+            ] {
+                if ui.button(label).clicked() {
+                    self.reflow(mode);
+                    ui.close();
+                }
+            }
+        });
         if self.has_branch() {
             ui.separator();
             ui.strong("Branch side");
             ui.horizontal(|ui| self.branch_side(ui));
         }
+    }
+    fn reflow(&mut self, mode: &str) {
+        self.commit();
+        let l = Layout::build(&self.work.doc, 0);
+        self.snapshot();
+        let d = &mut self.work.doc;
+        if mode == "manual" {
+            freeze(d, &l);
+        }
+        for n in &l.nodes {
+            let Some(p) = n.parent else { continue };
+            let t = &mut d.topics[n.i];
+            if matches!(t.string("kind"), Some("callout" | "floating" | "summary")) {
+                continue;
+            }
+            if mode == "manual" {
+                let v = n.rect.center() - l.nodes[p].rect.center();
+                t.fields.insert("pos".into(), json!([v.x, v.y]));
+                t.fields.insert("pinned".into(), json!(true));
+                t.fields.insert("frozen".into(), true.into());
+            } else if t.fields.remove("frozen").is_some() || mode == "full" {
+                t.fields.remove("pos");
+                t.fields.remove("pinned");
+            }
+        }
+        let cfg = d.style.entry("layout").or_insert_with(|| json!({}));
+        if cfg.is_object() {
+            cfg["auto"] = json!(mode);
+            cfg["balanced"] = json!(mode != "manual");
+        }
+        self.view.fit = true;
     }
     pub(super) fn layout_controls(&mut self, ui: &mut Ui, inline: bool) {
         let mode = direction(&self.work.doc).to_owned();
@@ -219,6 +323,10 @@ impl BigThoughts {
         let doc = &mut self.work.doc;
         let t = &doc.topics[i];
         let manual = self.focus == 0
+            && !doc
+                .style
+                .get("layout")
+                .is_some_and(|v| v["auto"] == "manual")
             && t.depth == 1
             && (!automatic(doc) || direction(doc) != "balanced")
             && branch(doc, i).is_some();
@@ -226,6 +334,7 @@ impl BigThoughts {
             self.selected = move_branch(doc, layout, i, pos);
         } else {
             let t = &mut doc.topics[i];
+            t.fields.remove("frozen");
             t.fields.insert("pos".into(), json!([pos.x, pos.y]));
             t.fields.insert("pinned".into(), true.into());
             self.selected = i;

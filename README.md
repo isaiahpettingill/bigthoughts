@@ -21,7 +21,11 @@ The [desktop toolbar](docs/screens/manual-layout.png) and Layout menu offer **Le
 
 **Import:** ITMZ, Mindroot v2/v3 JSONL and JSON trees, Markdown or indented outlines, FreeMind, OPML, XMind, and Obsidian Canvas. These are conversions, not lossless round trips. External vault assets, complex formatting, groups and some metadata are not mapped.
 
-**Export:** Markdown outline, JSON tree, OPML, SVG, PNG, PDF and standalone HTML. Visual exports use the visible layout with simplified text, shapes and connections. Keep the native map file for editing.
+**Export:** Ctrl+E offers **Whole map** and **Selected branch**. You can also right-click a topic → **Export branch**. Choose BigThoughts, Typst, Markdown, JSON tree, OPML, SVG, PNG, PDF, standalone HTML or experimental ITMZ. The branch becomes the new root; internal relationships and notes stay with it. A branch `.bts` includes only referenced media. Visual branch exports expand descendants even when folded in the original. Print preview opens a PDF in the desktop system viewer. ITMZ export is a partial interchange format, not a lossless backup.
+
+**Typst:** `.typ` is an editable document outline with topic headings, tasks and notes, not a drawing of the canvas. [Tylax](https://docs.rs/tylax/) converts `$…$` and `$$…$$` LaTeX to Typst math. Backticks and fenced code are literal. No Typst compiler is required to export. The [canvas also typesets equations](docs/screens/inline-math.png).
+
+**Protection:** File → Set password encrypts the saved native map, including media, using passphrase-based age encryption. The password cannot be recovered. Decrypted working files and print previews use temporary storage. Other export formats, including ITMZ, are not encrypted. Git workspaces remain plaintext.
 
 ## Editing
 
@@ -38,12 +42,20 @@ The [desktop toolbar](docs/screens/manual-layout.png) and Layout menu offer **Le
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Commands, find, export, inspector | Ctrl+K/F/E/I |
 | Fit, actual size, zoom | Ctrl+0, Ctrl+1, Ctrl++/− |
+| Insert parent, delete topic but keep children | Shift+Insert, Ctrl+Delete |
+| Group siblings, summarize sibling range | Ctrl+G, Ctrl+Shift+G |
+| Hyperlink, back, forward | Ctrl+Shift+K, Ctrl+[, Ctrl+] |
+| Find and replace, fit selection | Ctrl+Alt+F, Ctrl+Shift+0 |
 | Focus, outline, callout, notes pane | Ctrl+., Ctrl+Shift+O, Ctrl+T, Ctrl+Shift+T |
 | Present by topic or branch | F5, Shift+F5; arrows or Space to step, F for full screen, Esc to end |
 | Quick capture in the active map | Alt+Shift+Space |
 | Shortcut reference and remapping | F1, Ctrl+/, or ? |
 
 Right-click a topic or use Style → Topic to change its shape or incoming connector and add a connector note. Click a connector note to edit it. Style → Levels sets depth defaults. **Ctrl+T** adds a [draggable callout](docs/screens/callout.png) with a triangular tail pointing to its owner. Callouts are separate from Markdown documents.
+
+Drag a branch onto a topic to reparent it; hold Alt to position instead. Topic → Structure includes boundaries, groups, summaries, sorting and numbering. Click a relationship to change its label, routing, markers, direction or color. Drag the line to adjust its bend. Layout includes map and subtree modes, spacing, curvature and reflow. Style → Map contains theme swatches and a reusable local style slot.
+
+View → Filter and Conditional formatting share whitespace-separated conditions, e.g. `priority=2 !done=true`, `tag=research`, `level=2` or `text=todo`. All conditions must match. Later matching rules take precedence; removing one restores the underlying style. View → Slides stores an ordered list of branch views. The task inspector can summarize descendant progress, effort and cost by unit.
 
 In Outline, double-click or type to edit, Enter creates a sibling, Tab/Shift+Tab indent/outdent, and Backspace removes an empty leaf. Double-click empty canvas for a floating idea, or Shift+double-click for a sticky note. View → Tasks and tags edits due dates, resources, progress, priority and tags. Find includes notes and task metadata.
 
@@ -57,7 +69,7 @@ Desktop downloads are size- and SHA-256-checked against GitHub metadata. Linux v
 
 ## Platforms
 
-The Android NativeActivity library can be checked with `cargo check --lib --target aarch64-linux-android`. The Android [NativeActivity bridge](android/src/main/java/app/bigthoughts/MapActivity.java) uses the system document picker for import and saving .bts packages. APK packaging and device testing are outstanding. Browser and Google Drive integration are on the backlog.
+The Android NativeActivity library can be checked with `cargo check --lib --target aarch64-linux-android`. The Android [NativeActivity bridge](android/src/main/java/app/bigthoughts/MapActivity.java) uses the system document picker for import and saving .bts packages. CI builds a signed ARM64 APK; physical-device validation is outstanding. Browser and Google Drive integration are on the backlog.
 
 ## Design and formats
 

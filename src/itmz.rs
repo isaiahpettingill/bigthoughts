@@ -186,7 +186,8 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
             .attribute("text")
             .or(n.attribute("txt"))
             .unwrap_or("")
-            .replace(['\r', '\n'], " ");
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
         let mut fields = Obj::new();
         fields.insert("id".into(), json!(id));
         let pos = n
@@ -214,6 +215,25 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
         if let Some(link) = n.attribute("link") {
             fields.insert("link".into(), json!(link));
         }
+        if n.attribute("boundary") == Some("1") {
+            fields.insert("boundary".into(), true.into());
+        }
+        if let Some(icon) = n.attribute("icon1").filter(|s| !s.is_empty()) {
+            fields.insert("sourceIcon".into(), json!(icon));
+            let name = match icon {
+                "alert" => "triangle-alert",
+                "question" => "circle-help",
+                "hand-thumb-up" => "thumbs-up",
+                "view" => "eye",
+                other => other.strip_prefix("lucide:").unwrap_or("bookmark"),
+            };
+            fields.insert("icon".into(), json!(format!("lucide:{name}")));
+        }
+        for key in ["shape", "text-font", "text-alignment", "task-progress"] {
+            if let Some(value) = n.attribute(key) {
+                fields.insert(format!("itmz:{key}"), json!(value));
+            }
+        }
         let mut s = Obj::new();
         for (old, new) in [
             ("color", "fill"),
@@ -234,7 +254,11 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
                 .and_then(|s| s.parse::<f64>().ok())
                 .filter(|v| v.is_finite() && *v > 0.)
             {
-                s.insert(new.into(), json!(v));
+                if new == "imageWidth" {
+                    fields.insert(new.into(), json!(v));
+                } else {
+                    s.insert(new.into(), json!(v));
+                }
             }
         }
         if !s.is_empty() {
@@ -255,6 +279,8 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
             task.insert("priority".into(), json!(p));
         }
         for (old, new) in [
+            ("task-effort", "effort"),
+            ("cost-type", "currency"),
             ("task-start", "start"),
             ("task-due", "due"),
             ("cost", "cost"),
@@ -361,7 +387,25 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
     if doc.topics.is_empty() {
         return Err("Empty ITMZ map".into());
     }
+    let mut membership = HashMap::new();
+    for (i, group) in root
+        .descendants()
+        .filter(|n| n.has_tag_name("group"))
+        .enumerate()
+    {
+        for a in group
+            .attributes()
+            .filter(|a| a.name().starts_with("member"))
+        {
+            if let Some(id) = ids.get(&a.value().to_ascii_lowercase()) {
+                membership.insert(id.clone(), format!("import-group-{i}"));
+            }
+        }
+    }
     for t in &mut doc.topics {
+        if let Some(group) = membership.get(t.id()) {
+            t.fields.insert("group".into(), json!(group));
+        }
         if let Some(Value::String(link)) = t.fields.get_mut("link")
             && let Some(id) = link
                 .strip_prefix('#')
@@ -385,6 +429,12 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
             if let Some(c) = n.attribute("color").and_then(mapped_color) {
                 link["color"] = json!(c);
             }
+            if n.attribute("end1-style") == Some("1") {
+                link["start"] = json!("arrow");
+            }
+            if let Some(kind) = n.attribute("type") {
+                link["sourceType"] = json!(kind);
+            }
             if let Some(b) = n.attribute("b-offset").and_then(point) {
                 link["bend"] = json!(b);
             }
@@ -397,6 +447,64 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
         && let Ok(s) = roxmltree::Document::parse(style.trim_start_matches('\u{feff}'))
     {
         let s = s.root_element();
+        if s.attribute("autoAlign") == Some("0") {
+            doc.style
+                .insert("layout".into(), json!({"balanced":false,"auto":"manual"}));
+            for t in doc.topics.iter_mut().skip(1) {
+                if t.fields.contains_key("pos") {
+                    t.fields.insert("pinned".into(), true.into());
+                }
+            }
+        }
+        for level in s.children().filter(|n| n.has_tag_name("level")) {
+            if let Some(n) = level
+                .attribute("n")
+                .and_then(|v| v.parse::<u8>().ok())
+                .filter(|n| *n < 10)
+            {
+                let mut row = json!({});
+                if let Some(size) = level
+                    .attribute("textFontSize")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.)
+                {
+                    row["fontSize"] = json!(size);
+                }
+                for key in ["textFont", "topicShape"] {
+                    if let Some(v) = level.attribute(key) {
+                        row[format!("itmz:{key}")] = json!(v);
+                    }
+                }
+                doc.style.entry("levels").or_insert_with(|| json!({}))[n.to_string()] = row;
+            }
+        }
+        let mut rules = Vec::new();
+        for r in s
+            .descendants()
+            .filter(|n| n.has_tag_name("conditionalFormat"))
+        {
+            let Some(q) = r.attribute("query") else {
+                continue;
+            };
+            let mut set = json!({});
+            if let Some(f) = r
+                .attribute("fontSizeMultiplier")
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                set["fontScale"] = json!(f as f64 / 100.);
+            }
+            if r.attribute("fontTraits") == Some("1") {
+                set["bold"] = json!(true);
+            }
+            if q.strip_prefix("priority=")
+                .is_some_and(|v| v.parse::<u8>().is_ok())
+            {
+                rules.push(json!({"when":q,"set":set}));
+            }
+        }
+        if !rules.is_empty() {
+            doc.style.insert("rules".into(), json!(rules));
+        }
         for (old, new) in [("linkThickness", "width"), ("linkAlpha", "opacity")] {
             if let Some(v) = s
                 .attribute(old)
@@ -411,6 +519,19 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Imported> {
         }
     }
     warnings.truncate(30);
+    let substitutes = doc
+        .topics
+        .iter()
+        .filter(|t| {
+            t.string("icon") == Some("lucide:bookmark")
+                && t.string("sourceIcon") != Some("lucide:bookmark")
+        })
+        .count();
+    if substitutes > 0 {
+        warnings.push(format!(
+            "{substitutes} unknown icons shown as bookmarks; original names retained."
+        ));
+    }
     Ok(Imported {
         doc,
         media,
