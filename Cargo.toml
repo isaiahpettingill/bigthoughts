@@ -28,6 +28,9 @@ tempfile = "3"
 egui_commonmark = { version="0.27", default-features=false, features=["pulldown_cmark"] }
 latex-rust = "=2.1.1"
 semver = "1"
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts", "opentype-layout"] }
+ttf2woff2 = { version = "0.14.1", default-features = false }
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

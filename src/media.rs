@@ -68,15 +68,32 @@ pub fn digest(b: &[u8]) -> String {
         .collect()
 }
 pub fn copy_into(doc: &Path, original: &str, bytes: &[u8]) -> Result<String> {
-    let name = document::media_name(doc);
-    let dir = doc.parent().unwrap_or(Path::new(".")).join(&name);
-    fs::create_dir_all(&dir).map_err(err)?;
-    if fs::symlink_metadata(&dir)
-        .map_err(err)?
-        .file_type()
-        .is_symlink()
-    {
-        return Err("Media folder may not be a symlink".into());
+    copy_into_folder(doc, None, original, bytes)
+}
+pub fn copy_into_folder(
+    doc: &Path,
+    folder: Option<&str>,
+    original: &str,
+    bytes: &[u8],
+) -> Result<String> {
+    let mkdir = |path: &Path| -> Result<()> {
+        fs::create_dir_all(path).map_err(err)?;
+        if fs::symlink_metadata(path)
+            .map_err(err)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("Media folder may not be a symlink".into());
+        }
+        Ok(())
+    };
+    let mut name = document::media_name(doc);
+    let mut dir = doc.parent().unwrap_or(Path::new(".")).join(&name);
+    mkdir(&dir)?;
+    if let Some(folder) = folder {
+        dir.push(folder);
+        mkdir(&dir)?;
+        name = format!("{name}/{folder}");
     }
     let leaf = format!("{}-{}", &digest(bytes)[..16], safe_name(original));
     write_asset(&dir.join(&leaf), bytes)?;

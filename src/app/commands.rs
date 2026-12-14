@@ -324,11 +324,13 @@ impl BigThoughts {
             self.focus = if s.saved { s.steps[s.page] } else { 0 };
             self.layout_cache = Some((
                 self.focus,
-                std::sync::Arc::new(if s.saved {
-                    Layout::build(&self.work.doc, self.focus)
-                } else {
-                    Layout::present(&self.work.doc, s.steps[s.page])
-                }),
+                std::sync::Arc::new(Layout::with_typeface(
+                    &self.work.doc,
+                    self.focus,
+                    None,
+                    (!s.saved).then_some(s.steps[s.page]),
+                    self.fonts.current.as_ref(),
+                )),
             ));
             self.scene_cache = None;
             self.view.fit = true;

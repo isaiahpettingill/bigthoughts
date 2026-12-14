@@ -107,9 +107,17 @@ fn outline(d: &Document, ext: &str) -> Result<String> {
     }
     Ok(s)
 }
-fn svg(w: &Workspace) -> Result<String> {
+fn svg(
+    w: &Workspace,
+    embedded: Option<&crate::map_font::Embedded>,
+    topic_family: &str,
+    web: bool,
+) -> Result<String> {
     let d = &w.doc;
-    let l = Layout::build(d, 0);
+    let face = embedded.map(|f| &f.face);
+    let metrics = face.and_then(|f| f.metrics());
+    let l = Layout::with_typeface(d, 0, None, None, face);
+    let topic_family = esc(topic_family);
     let dark = canvas::dark_appearance(d, false);
     let bg = canvas::hex(canvas::background(d, dark));
     let ink = canvas::themed_color(d, "ink").unwrap_or(eframe::egui::Color32::from_rgb(38, 59, 51));
@@ -127,6 +135,23 @@ fn svg(w: &Workspace) -> Result<String> {
         bounds.top(),
         bg
     );
+    if web && let Some(font) = embedded {
+        let data = base64::engine::general_purpose::STANDARD.encode(&font.woff2);
+        let _ = write!(
+            s,
+            "<style>@font-face{{font-family:BigThoughtsMap;src:url(data:font/woff2;base64,{data}) format('woff2')}}</style>"
+        );
+        if let Some(text) = d
+            .style
+            .get(crate::map_font::KEY)
+            .and_then(|v| v["license"].as_str())
+            .and_then(|p| document::resolve_media(&w.path, p).ok())
+            .and_then(|p| media::read_file(&p, 64 * 1024).ok())
+            .and_then(|text| String::from_utf8(text).ok())
+        {
+            let _ = write!(s, "<desc>{}</desc>", esc(&text));
+        }
+    }
     for a in &l.decorations {
         let _ = write!(
             s,
@@ -289,6 +314,12 @@ fn svg(w: &Workspace) -> Result<String> {
                 .and_then(canvas::parse_color)
                 .unwrap_or(ink),
         );
+        let mono = canvas::style(d, t, "family").is_some_and(|v| v == "mono");
+        let family = if mono {
+            "monospace"
+        } else {
+            topic_family.as_str()
+        };
         if let Some(lines) = &n.formula {
             for run in &lines.runs {
                 let pos = body.center() + run.offset;
@@ -310,7 +341,7 @@ fn svg(w: &Workspace) -> Result<String> {
                 } else {
                     let _ = write!(
                         s,
-                        r#"<text x="{}" y="{}" text-anchor="middle" font-family="sans-serif" font-size="{font}" fill="{text_color}">{}</text>"#,
+                        r#"<text x="{}" y="{}" text-anchor="middle" font-family="{family}" font-size="{font}" fill="{text_color}">{}</text>"#,
                         pos.x,
                         pos.y + font * 0.35,
                         esc(&run.raw)
@@ -331,30 +362,31 @@ fn svg(w: &Workspace) -> Result<String> {
         } else {
             "normal"
         };
-        let family = if canvas::style(d, t, "family").is_some_and(|v| v == "mono") {
-            "monospace"
-        } else {
-            "sans-serif"
-        };
-        let capacity = (body.width() / (font * 0.56)).max(1.) as usize;
-        let lines = label.split('\n').map(|s| s.chars().collect::<Vec<_>>());
-        let rows: usize = lines
-            .clone()
-            .map(|line| line.len().div_ceil(capacity).max(1))
-            .sum();
-        let mut baseline = y + font * 0.35 - (rows as f32 - 1.) * font * 0.6;
+        let metrics = metrics.as_ref().filter(|_| !mono);
+        let mut lines = Vec::new();
+        for line in label.split('\n') {
+            let mut start = 0;
+            let mut width = 0.;
+            for (i, ch) in line.char_indices() {
+                let advance = font * metrics.map_or(0.56, |m| m.advance(ch));
+                if i > start && width + advance > body.width() {
+                    lines.push(&line[start..i]);
+                    start = i;
+                    width = 0.;
+                }
+                width += advance;
+            }
+            lines.push(&line[start..]);
+        }
+        let line_height = font * metrics.map_or(1.2, |m| m.line_height());
+        let mut baseline = y + font * 0.35 - (lines.len() as f32 - 1.) * line_height / 2.;
         for line in lines {
-            if line.is_empty() {
-                baseline += font * 1.2;
-            }
-            for chunk in line.chunks(capacity) {
-                let _ = write!(
-                    s,
-                    r##"<text x="{x}" y="{baseline}" text-anchor="{anchor}" font-family="{family}" font-weight="{weight}" font-style="{italic}" font-size="{font}" fill="{text_color}">{}</text>"##,
-                    esc(&chunk.iter().collect::<String>())
-                );
-                baseline += font * 1.2;
-            }
+            let _ = write!(
+                s,
+                r##"<text x="{x}" y="{baseline}" text-anchor="{anchor}" font-family="{family}" font-weight="{weight}" font-style="{italic}" font-size="{font}" fill="{text_color}">{}</text>"##,
+                esc(line)
+            );
+            baseline += line_height;
         }
     }
     s.push_str("</svg>");
@@ -376,11 +408,17 @@ fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
     if matches!(ext, "md" | "opml" | "json") {
         return Ok(outline(&w.doc, ext)?.into_bytes());
     }
-    let svg = svg(w)?;
-    if ext == "svg" {
-        return Ok(svg.into_bytes());
-    }
-    if ext == "html" {
+    let font = crate::map_font::Embedded::for_map(w);
+    if matches!(ext, "svg" | "html") {
+        let family = if font.is_some() {
+            "BigThoughtsMap, sans-serif"
+        } else {
+            "sans-serif"
+        };
+        let svg = svg(w, font.as_ref(), family, true)?;
+        if ext == "svg" {
+            return Ok(svg.into_bytes());
+        }
         let title = esc(&w.doc.topics[0].title);
         let notes = w
             .doc
@@ -415,9 +453,26 @@ fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
             .unwrap_or(&name);
         opts.fontdb_mut().set_sans_serif_family(family);
     }
+    let mut family = "sans-serif".to_owned();
+    if let Some(font) = &font {
+        let db = opts.fontdb_mut();
+        let ids = db.load_font_source(resvg::usvg::fontdb::Source::Binary(font.face.data.clone()));
+        if let Some(name) = ids
+            .first()
+            .and_then(|id| db.face(*id))
+            .and_then(|f| f.families.first())
+        {
+            family = format!("{}, sans-serif", name.0);
+        }
+    }
+    let svg = svg(w, font.as_ref(), &family, false)?;
     let tree = resvg::usvg::Tree::from_str(&svg, &opts).map_err(err)?;
     if ext == "pdf" {
-        return svg2pdf::to_pdf(&tree, Default::default(), Default::default()).map_err(err);
+        let options = svg2pdf::ConversionOptions {
+            embed_text: font.as_ref().is_none_or(|f| f.face.can_subset()),
+            ..Default::default()
+        };
+        return svg2pdf::to_pdf(&tree, options, Default::default()).map_err(err);
     }
     let size = tree.size().to_int_size();
     if size.width() as u64 * size.height() as u64 > 32_000_000 {
@@ -448,6 +503,32 @@ pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exports_use_the_embedded_map_font() {
+        let mut w = Workspace::fresh(Document::new()).unwrap();
+        w.doc.insert(1, 1, "Embedded Font");
+        let plain = bytes(&w, "png").unwrap();
+        let font = crate::map_font::Import::preset(&crate::map_font::PRESETS[7]).unwrap();
+        w.doc
+            .style
+            .insert(crate::map_font::KEY.into(), font.store(&w.path).unwrap());
+        for ext in ["svg", "html"] {
+            let text = String::from_utf8(bytes(&w, ext).unwrap()).unwrap();
+            assert!(text.contains("data:font/woff2;base64,d09GMg"));
+            assert!(text.contains("font-family=\"BigThoughtsMap, sans-serif\""));
+        }
+        assert_ne!(bytes(&w, "png").unwrap(), plain);
+        assert!(bytes(&w, "pdf").unwrap().starts_with(b"%PDF"));
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("branch.bts");
+        save(&w, &dest, "bts", Some(1)).unwrap();
+        let branch = Workspace::open(&dest).unwrap();
+        assert_eq!(
+            crate::map_font::Embedded::for_map(&branch).unwrap().woff2,
+            font.embedded.woff2
+        );
+    }
+
     #[test]
     fn branch_is_independent_and_private() {
         let mut d = Document::new();
@@ -513,7 +594,11 @@ mod tests {
         let w = Workspace::fresh(d).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("topic.svg");
-        assert!(!svg(&w).unwrap().contains("Nested child"));
+        assert!(
+            !svg(&w, None, "sans-serif", false)
+                .unwrap()
+                .contains("Nested child")
+        );
         save(&w, &out, "svg", Some(0)).unwrap();
         assert!(
             std::fs::read_to_string(out)

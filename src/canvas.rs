@@ -172,12 +172,20 @@ pub fn document_heading(body: &str) -> Option<String> {
     }
     Some(title)
 }
-fn size(doc: &Document, t: &Topic, title: &str, formula: Option<&crate::formula::LineBox>) -> Vec2 {
+fn size(
+    doc: &Document,
+    t: &Topic,
+    title: &str,
+    formula: Option<&crate::formula::LineBox>,
+    face: Option<&crate::map_font::Metrics<'_>>,
+) -> Vec2 {
     let image = image_size(t);
     let root = t.depth == 0;
     let font = text_size(doc, t);
-    let counts = title.split('\n').map(|line| line.chars().count());
-    let count = counts.clone().max().unwrap_or_default().max(3) as f32;
+    let widths = title.split('\n').map(|line| {
+        face.map_or_else(|| line.chars().count() as f32 * 0.56, |m| m.width(line)) * font
+    });
+    let preferred_width = widths.clone().fold(1.68 * font, f32::max);
     let extra = if t.string("icon").is_some() { 26. } else { 0. }
         + if t.checked.is_some() { 22. } else { 0. }
         + if t.attachments().next().is_some() {
@@ -197,7 +205,7 @@ fn size(doc: &Document, t: &Topic, title: &str, formula: Option<&crate::formula:
         .map(|v| v.clamp(48., 1200.) as f32);
     let tw = custom.unwrap_or_else(|| {
         formula.map_or_else(
-            || (count * font * 0.56).clamp(56., max_width),
+            || preferred_width.clamp(56., max_width),
             |l| l.size.x.max(56.),
         )
     });
@@ -215,14 +223,25 @@ fn size(doc: &Document, t: &Topic, title: &str, formula: Option<&crate::formula:
     } else {
         32.
     };
-    let lines = counts
-        .map(|n| (n as f32 * font * 0.53 / tw).ceil().max(1.))
+    let line_height = font * face.map_or(1.25, |m| m.line_height());
+    let lines = widths
+        .map(|w| {
+            (w * if face.is_some() { 1. } else { 0.53 / 0.56 } / tw)
+                .ceil()
+                .max(1.)
+        })
         .sum::<f32>()
         .min(256.);
     let height = if let Some(l) = formula {
         (height as f32).max(l.size.y + 16.)
     } else {
-        (height as f32).max(font * 1.25 + 12.) + (lines - 1.) * font * 1.2
+        (height as f32).max(line_height + 12.)
+            + (lines - 1.)
+                * if face.is_some() {
+                    line_height
+                } else {
+                    font * 1.2
+                }
     };
     if image == Vec2::ZERO {
         return vec2(width, height);
@@ -262,21 +281,22 @@ pub struct Layout {
     pub bounds: Rect,
 }
 impl Layout {
+    #[cfg(test)]
     pub fn build(doc: &Document, focus: usize) -> Self {
         Self::with_draft(doc, focus, None)
     }
+    #[cfg(test)]
     pub fn with_draft(doc: &Document, focus: usize, draft: Option<(usize, &str)>) -> Self {
-        Self::build_visible(doc, focus, draft, None)
+        Self::with_typeface(doc, focus, draft, None, None)
     }
-    pub fn present(doc: &Document, end: usize) -> Self {
-        Self::build_visible(doc, 0, None, Some(end))
-    }
-    fn build_visible(
+    pub fn with_typeface(
         doc: &Document,
         focus: usize,
         draft: Option<(usize, &str)>,
         reveal: Option<usize>,
+        typeface: Option<&crate::map_font::Typeface>,
     ) -> Self {
+        let face = typeface.and_then(|font| font.metrics());
         let root = focus.min(doc.topics.len() - 1);
         let end = reveal
             .unwrap_or_else(|| doc.branch_end(root))
@@ -371,6 +391,9 @@ impl Layout {
             let title = draft
                 .filter(|(index, _)| *index == i)
                 .map_or(preview.as_deref().unwrap_or(&t.title), |(_, s)| s);
+            let face = face
+                .as_ref()
+                .filter(|_| !style(doc, t, "family").is_some_and(|v| v == "mono"));
             let formula = if draft.is_some_and(|(idx, _)| i == idx) {
                 None
             } else {
@@ -381,9 +404,10 @@ impl Layout {
                         .and_then(|v| v.as_f64())
                         .unwrap_or(220.)
                         .clamp(48., 1200.) as f32,
+                    face,
                 )
             };
-            let size = geometry::outer(size(doc, t, title, formula.as_ref()), shape(doc, t));
+            let size = geometry::outer(size(doc, t, title, formula.as_ref(), face), shape(doc, t));
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {

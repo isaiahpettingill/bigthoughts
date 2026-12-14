@@ -8,6 +8,7 @@ mod formula;
 mod git;
 mod import;
 mod itmz;
+mod map_font;
 mod media;
 mod picker;
 mod project;

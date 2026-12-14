@@ -95,6 +95,16 @@ pub(super) fn branch(w: &Workspace, i: usize, ext: &str) -> Result<Workspace> {
         assets.extend(references(&note.body));
     }
     if !matches!(ext, "json" | "opml" | "md" | "typ") {
+        if let Some(font) = out.doc.style.get(crate::map_font::KEY) {
+            for rel in ["file", "license"]
+                .into_iter()
+                .filter_map(|key| font[key].as_str())
+            {
+                if document::resolve_media(&w.path, rel).is_ok() {
+                    assets.insert(rel.to_owned());
+                }
+            }
+        }
         for rel in assets.into_iter().filter(|s| s.starts_with("map.media/")) {
             let file = document::resolve_media(&w.path, &rel)?;
             let dest = out.path.parent().unwrap().join(&rel);
@@ -129,7 +139,7 @@ pub(super) fn itmz(w: &Workspace) -> Result<Vec<u8>> {
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><iThoughts version=\"4.0\"><topics>",
     );
-    let l = Layout::present(d, d.topics.len());
+    let l = Layout::with_typeface(d, 0, None, Some(d.topics.len()), None);
     let mut depth = 0;
     let mut total = 0;
     let notes: HashMap<_, _> = d

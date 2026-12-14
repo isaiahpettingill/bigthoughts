@@ -285,7 +285,7 @@ impl BigThoughts {
     }
     fn reflow(&mut self, mode: &str) {
         self.commit();
-        let l = Layout::build(&self.work.doc, 0);
+        let l = self.map_layout(0);
         self.snapshot();
         let d = &mut self.work.doc;
         if mode == "manual" {
@@ -338,8 +338,8 @@ impl BigThoughts {
         let mut on = automatic(&self.work.doc);
         if ui.checkbox(&mut on, "Auto-balance").changed() {
             self.commit();
-            let layout = (!on && direction(&self.work.doc) == "balanced")
-                .then(|| Layout::build(&self.work.doc, 0));
+            let layout =
+                (!on && direction(&self.work.doc) == "balanced").then(|| self.map_layout(0));
             self.set_map_style("layout", "balanced", json!(on));
             if let Some(layout) = layout {
                 freeze(&mut self.work.doc, &layout);

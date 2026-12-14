@@ -123,7 +123,7 @@ public final class MapActivity extends NativeActivity {
                     File input = new File(staging, "input");
                     if (!input.mkdir()) throw new IOException("Cannot stage document");
                     try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(new File(input, name))) {
-                        copy(in, out, (operation == 1 ? 272L : 128L) * 1024 * 1024);
+                        copy(in, out, (operation == 1 ? 272L : operation == 8 ? 16L : 128L) * 1024 * 1024);
                     }
                 }
                 finishTransfer("ok:" + name);

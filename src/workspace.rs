@@ -238,11 +238,12 @@ impl Workspace {
         document::save(&self.path, &text).map_err(err)?;
         if let Some(out) = &self.archive {
             let manifest = json!({"format":"bigthoughts","version":2,"document":project::RECORDS});
+            let font = self.doc.style.get(crate::map_font::KEY);
             if let Some(secret) = &self.password {
                 use std::io::Write;
                 let dir = project::scratch().map_err(err)?;
                 let plain = dir.path().join("map.bts");
-                project::pack(&self.path, &manifest, &plain)?;
+                project::pack(&self.path, &manifest, &plain, font)?;
                 let mut recipient = age::scrypt::Recipient::new(secret.clone());
                 recipient.set_work_factor(16);
                 let mut temp =
@@ -259,7 +260,7 @@ impl Workspace {
                 temp.as_file().sync_all().map_err(err)?;
                 temp.persist(out).map_err(err)?;
             } else {
-                project::pack(&self.path, &manifest, out)?;
+                project::pack(&self.path, &manifest, out, font)?;
             }
         }
         self.source_hash = Some(fingerprint(self.destination())?);
@@ -376,6 +377,17 @@ fn rewrite_media(doc: &mut Document, src: &Path, dest: &Path) {
     }
     if let Some(canvas) = doc.style.get_mut("canvas") {
         change(canvas, &old, &new);
+    }
+    if let Some(font) = doc
+        .style
+        .get_mut(crate::map_font::KEY)
+        .and_then(Value::as_object_mut)
+    {
+        for key in ["file", "license"] {
+            if let Some(path) = font.get_mut(key) {
+                change(path, &old, &new);
+            }
+        }
     }
 }
 #[cfg(test)]

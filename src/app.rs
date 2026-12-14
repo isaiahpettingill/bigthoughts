@@ -136,6 +136,17 @@ fn typing_starts_with_the_entire_input_batch() {
     assert!(matches!(events.as_slice(), [egui::Event::Copy]));
 }
 
+fn topic_font(
+    doc: &Document,
+    t: &document::Topic,
+    map_family: &egui::FontFamily,
+) -> egui::FontFamily {
+    if canvas::style(doc, t, "family").is_some_and(|v| v == "mono") {
+        egui::FontFamily::Monospace
+    } else {
+        map_family.clone()
+    }
+}
 fn title_galley(
     p: &egui::Painter,
     text: &str,
@@ -144,6 +155,7 @@ fn title_galley(
     width: f32,
     doc: &Document,
     t: &document::Topic,
+    family: &egui::FontFamily,
 ) -> std::sync::Arc<egui::Galley> {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut job = egui::text::LayoutJob::default();
@@ -210,7 +222,10 @@ fn title_galley(
             font_id: if mono || prop("family").is_some_and(|v| v == "mono") {
                 FontId::monospace(sz * 0.95)
             } else {
-                FontId::proportional(if bold || on("bold") { sz * 1.09 } else { sz })
+                FontId::new(
+                    if bold || on("bold") { sz * 1.09 } else { sz },
+                    family.clone(),
+                )
             },
             color: c,
             italics: italic || math || on("italic"),
@@ -234,7 +249,7 @@ fn title_galley(
         job.append(
             text,
             0.,
-            egui::TextFormat::simple(FontId::proportional(sz), c),
+            egui::TextFormat::simple(FontId::new(sz, family.clone()), c),
         );
     }
     p.layout_job(job)
@@ -253,6 +268,7 @@ use commands::Panel;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod filetypes;
+mod fonts;
 mod images;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -321,6 +337,7 @@ pub struct BigThoughts {
     gpu: Option<GpuCanvas>,
     icons: Icons,
     graphics: images::Cache,
+    fonts: fonts::Fonts,
     playing: HashMap<String, Play>,
     draft: Option<Draft>,
     undo: Vec<(Document, usize, usize)>,
@@ -399,6 +416,7 @@ impl BigThoughts {
             gpu,
             icons: Icons::new(),
             graphics: Default::default(),
+            fonts: Default::default(),
             #[cfg(target_os = "linux")]
             wayland: wayland::Receiver::new(cc),
             scene_cache: None,
@@ -1118,7 +1136,7 @@ impl BigThoughts {
                 .as_ref()
                 .filter(|(f, _)| *f == self.focus)
                 .map(|(_, l)| l.clone())
-                .unwrap_or_else(|| std::sync::Arc::new(Layout::build(&self.work.doc, self.focus)));
+                .unwrap_or_else(|| std::sync::Arc::new(self.map_layout(self.focus)));
             if let Some(n) = l.nodes.iter().find(|n| n.i == self.selected) {
                 let dir = match key {
                     Key::ArrowLeft => vec2(-1., 0.),
@@ -1412,7 +1430,7 @@ impl BigThoughts {
     fn add_callout(&mut self) {
         self.commit();
         let parent = self.selected;
-        let layout = Layout::build(&self.work.doc, self.focus);
+        let layout = self.map_layout(self.focus);
         let Some(n) = layout.nodes.iter().find(|n| n.i == parent) else {
             return;
         };
@@ -1884,6 +1902,16 @@ impl BigThoughts {
             return self.levels(ui);
         }
         if self.style_tab == 0 {
+            ui.horizontal(|ui| {
+                ui.label("Font");
+                if ui
+                    .button(format!("{}…", crate::map_font::name(&self.work)))
+                    .clicked()
+                {
+                    self.commit();
+                    self.fonts.open = true;
+                }
+            });
             self.layout_controls(ui, false);
             ui.separator();
             ui.strong("Connectors");
@@ -2383,6 +2411,7 @@ impl BigThoughts {
         );
         let p = ui.painter_at(r);
         let ctx = ui.ctx().clone();
+        let font_family = self.map_font_id(&ctx);
         self.graphics.begin();
         if self
             .layout_cache
@@ -2392,10 +2421,12 @@ impl BigThoughts {
             self.scene_cache = None;
             self.layout_cache = Some((
                 self.focus,
-                std::sync::Arc::new(Layout::with_draft(
+                std::sync::Arc::new(Layout::with_typeface(
                     &self.work.doc,
                     self.focus,
                     self.draft.as_ref().map(|d| (d.index, d.text.as_str())),
+                    None,
+                    self.fonts.current.as_ref(),
                 )),
             ));
         }
@@ -2928,6 +2959,7 @@ impl BigThoughts {
                     .map(|v| canvas::color(v, ink))
                     .unwrap_or(if t.depth == 1 { c } else { ink });
                 let font = canvas::text_size(&self.work.doc, &t) * z;
+                let family = topic_font(&self.work.doc, &t, &font_family);
                 if let Some(lines) = &n.formula {
                     for run in &lines.runs {
                         let center = body.center() + run.offset * z;
@@ -2946,7 +2978,7 @@ impl BigThoughts {
                                 center,
                                 egui::Align2::CENTER_CENTER,
                                 &run.raw,
-                                FontId::proportional(font),
+                                FontId::new(font, family.clone()),
                                 color,
                             );
                         }
@@ -2960,6 +2992,7 @@ impl BigThoughts {
                         body.width().max(10.),
                         &self.work.doc,
                         &t,
+                        &family,
                     );
                     let x = match canvas::style(&self.work.doc, &t, "align").and_then(Value::as_str)
                     {
@@ -3158,6 +3191,7 @@ impl BigThoughts {
                 // Reset only on entry, never while the user is moving the caret.
                 egui::text_edit::TextEditState::default().store(&ctx, id);
             }
+            let family = topic_font(&self.work.doc, &self.work.doc.topics[d.index], &font_family);
             let edit = ui.put(
                 box_rect,
                 egui::TextEdit::multiline(&mut d.text)
@@ -3169,7 +3203,7 @@ impl BigThoughts {
                     .margin(0)
                     .align(egui::Align2::CENTER_CENTER)
                     .text_color(ink)
-                    .font(FontId::proportional(font))
+                    .font(FontId::new(font, family))
                     .desired_width(width),
             );
             if edit.changed() {
@@ -3214,6 +3248,7 @@ impl eframe::App for BigThoughts {
         if self.poll_document(&ctx) {
             return;
         }
+        self.poll_font(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.finish_writer();
         }
@@ -3242,10 +3277,11 @@ impl eframe::App for BigThoughts {
         let updating = self.updater.prompt();
         #[cfg(target_os = "android")]
         let updating = false;
-        if !updating {
+        if !updating && !self.fonts.open {
             self.shortcuts(&ctx);
         }
-        if self.writer.is_none()
+        if !self.fonts.open
+            && self.writer.is_none()
             && self.tools.open.is_none()
             && !updating
             && self.overlay.is_none()
@@ -3288,7 +3324,8 @@ impl eframe::App for BigThoughts {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
         #[cfg(not(target_os = "android"))]
-        if self.writer.is_none()
+        if !self.fonts.open
+            && self.writer.is_none()
             && self.pending.is_none()
             && self.overlay.is_none()
             && self.notice.is_none()
@@ -3305,8 +3342,11 @@ impl eframe::App for BigThoughts {
         self.maybe_autosave(&ctx);
         if self.pending.is_some() {
             self.overlay = None;
+            self.cancel_font_dialog();
         }
-        if self.tools.open.is_some() {
+        if self.fonts.open {
+            self.font_dialog(&ctx);
+        } else if self.tools.open.is_some() {
             self.tools_ui(&ctx);
         } else if self.overlay.is_some() {
             self.overlay_ui(&ctx);

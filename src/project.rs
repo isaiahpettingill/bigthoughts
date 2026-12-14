@@ -158,7 +158,7 @@ pub fn copy_assets(src_doc: &Path, dst_doc: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub fn pack(doc: &Path, v: &Value, out: &Path) -> Result<()> {
+pub fn pack(doc: &Path, v: &Value, out: &Path, font: Option<&Value>) -> Result<()> {
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -175,7 +175,20 @@ pub fn pack(doc: &Path, v: &Value, out: &Path) -> Result<()> {
         .map_err(err)?;
     let m = doc.with_file_name(document::media_name(doc));
     let mut total = manifest.len() as u64 + fs::metadata(doc).map_err(err)?.len();
-    let files = media_files(&m)?;
+    // Keep previous fonts in the working directory for undo, not in the shared file.
+    let font_dir = m.join(crate::map_font::ASSET_DIR);
+    let files = media_files(&m)?
+        .into_iter()
+        .filter(|p| {
+            !p.starts_with(&font_dir)
+                || font.is_some_and(|font| {
+                    ["file", "license"]
+                        .into_iter()
+                        .filter_map(|key| font[key].as_str())
+                        .any(|rel| doc.parent().unwrap_or(Path::new(".")).join(rel) == *p)
+                })
+        })
+        .collect::<Vec<_>>();
     if files.len() + 2 > 10_000 || manifest.len() > 64 * 1024 {
         return Err("Project exceeds archive limits".into());
     }
@@ -289,7 +302,7 @@ mod tests {
         write_manifest(t.path(), &v).unwrap();
         assert_eq!(manifest(t.path()).unwrap(), v);
         let output = t.path().join("test.bigthoughts");
-        pack(&d, &v, &output).unwrap();
+        pack(&d, &v, &output, None).unwrap();
         let (_tmp, f, new) = unpack(&output).unwrap();
         assert_eq!(new, v);
         assert_eq!(fs::read_to_string(&f).unwrap(), "example");

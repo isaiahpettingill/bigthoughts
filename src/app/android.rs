@@ -103,6 +103,7 @@ impl BigThoughts {
                     }
                 }
                 7 => {}
+                8 => self.import_android_font(ctx, file, dir),
                 5 => match media::import_svg(&file) {
                     Ok(_) => self.files = media::vectors(),
                     Err(e) => self.notice = Some(e),
@@ -114,6 +115,9 @@ impl BigThoughts {
                 }
             }
         } else if result != "cancel" {
+            if op == 8 {
+                self.cancel_font_dialog();
+            }
             self.notice = Some(result);
         }
         false

@@ -74,7 +74,12 @@ pub struct LineBox {
 }
 // Use the same baseline boxes for on-screen text and vector exports. Keep
 // source delimiters in the document so editing and conversion stay lossless.
-pub fn typeset(source: &str, font: f32, width: f32) -> Option<LineBox> {
+pub fn typeset(
+    source: &str,
+    font: f32,
+    width: f32,
+    face: Option<&crate::map_font::Metrics<'_>>,
+) -> Option<LineBox> {
     if !source.contains('$') {
         return None;
     }
@@ -82,14 +87,15 @@ pub fn typeset(source: &str, font: f32, width: f32) -> Option<LineBox> {
     let mut rows = vec![];
     let mut start = 0;
     let mut x = 0_f32;
-    let mut h = font * 1.25;
+    let line_height = font * face.map_or(1.25, |m| m.line_height());
+    let mut h = line_height;
     let mut found = false;
     for (i, line) in source.split('\n').enumerate() {
         if i > 0 {
             rows.push((start, runs.len(), x, h));
             start = runs.len();
             x = 0.;
-            h = font * 1.25;
+            h = line_height;
         }
         for ev in Parser::new_ext(line, Options::ENABLE_MATH | Options::ENABLE_STRIKETHROUGH) {
             let (raw, math) = match ev {
@@ -103,7 +109,7 @@ pub fn typeset(source: &str, font: f32, width: f32) -> Option<LineBox> {
                     rows.push((start, runs.len(), x, h));
                     start = runs.len();
                     x = 0.;
-                    h = font * 1.25;
+                    h = line_height;
                 }
                 h = h.max(size.y + 2.);
                 runs.push(Run {
@@ -122,20 +128,11 @@ pub fn typeset(source: &str, font: f32, width: f32) -> Option<LineBox> {
                 add(&raw, math, s);
             } else {
                 for word in raw.split_inclusive(char::is_whitespace) {
-                    let w = word
-                        .chars()
-                        .map(|ch| {
-                            if ch.is_whitespace() {
-                                0.32
-                            } else if ch.is_ascii() {
-                                0.56
-                            } else {
-                                0.96
-                            }
-                        })
-                        .sum::<f32>()
-                        * font;
-                    add(word, None, vec2(w, font * 1.25));
+                    let w = face.map_or_else(
+                        || word.chars().map(crate::map_font::approx_advance).sum(),
+                        |m| m.width(word),
+                    ) * font;
+                    add(word, None, vec2(w, line_height));
                 }
             }
         }
@@ -166,9 +163,9 @@ mod tests {
     use super::*;
     #[test]
     fn inline_and_code() {
-        let b = typeset(r"Cost `a$b$` and $\frac{1}{2}$ plus $x^2$", 16., 200.).unwrap();
+        let b = typeset(r"Cost `a$b$` and $\frac{1}{2}$ plus $x^2$", 16., 200., None).unwrap();
         assert_eq!(b.runs.iter().filter(|r| r.math.is_some()).count(), 2);
         assert!(b.size.y > 20.);
-        assert!(typeset("`$x$`", 16., 220.).is_none());
+        assert!(typeset("`$x$`", 16., 220., None).is_none());
     }
 }
