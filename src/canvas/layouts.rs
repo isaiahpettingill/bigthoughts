@@ -144,10 +144,14 @@ pub(super) fn arrange(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>
     let mode = cfg.and_then(|v| v["mode"].as_str()).unwrap_or("horizontal");
     let compact = cfg.is_some_and(|v| v["compact"] == true);
     let gap = if compact { 26. } else { 54. };
-    let curve = cfg
-        .and_then(|v| v["curve"].as_f64())
-        .unwrap_or_default()
-        .clamp(-1., 1.) as f32;
+    let align = cfg.is_some_and(|v| v["alignLevels"] == true);
+    let curve = if align {
+        0.
+    } else {
+        cfg.and_then(|v| v["curve"].as_f64())
+            .unwrap_or_default()
+            .clamp(-1., 1.) as f32
+    };
     if mode == "horizontal"
         && curve == 0.
         && !nodes
@@ -157,6 +161,13 @@ pub(super) fn arrange(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>
         return;
     }
     let old: Vec<_> = nodes.iter().map(|n| n.rect.center()).collect();
+    let mut heights = HashMap::<usize, f32>::new();
+    if align {
+        for n in nodes.iter().filter(|n| !free(&doc.topics[n.i])) {
+            let h = heights.entry(doc.topics[n.i].depth).or_default();
+            *h = h.max(n.rect.height());
+        }
+    }
     let mut widths = vec![0_f32; nodes.len()];
     for i in (0..nodes.len()).rev() {
         if !free(&doc.topics[nodes[i].i]) {
@@ -233,7 +244,18 @@ pub(super) fn arrange(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>
                         let offset = if y < 0. { &mut up } else { &mut down };
                         c = pos2(
                             *offset + widths[j] / 2.,
-                            p.center().y + y * ((p.height() + n.rect.height()) / 2. + gap),
+                            p.center().y
+                                + y * (if align && !first && k != "fishbone" {
+                                    heights
+                                        .get(&(topic.depth - 1))
+                                        .copied()
+                                        .unwrap_or(p.height())
+                                        - p.height() / 2.
+                                        + n.rect.height() / 2.
+                                        + gap
+                                } else {
+                                    (p.height() + n.rect.height()) / 2. + gap
+                                }),
                         );
                         *offset += widths[j];
                     }
@@ -249,6 +271,70 @@ pub(super) fn arrange(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>
                 }
             }
             n.rect = Rect::from_center_size(c, n.rect.size());
+        }
+    }
+}
+
+pub(super) fn balance_one_side(
+    doc: &Document,
+    nodes: &mut [Node],
+    branches: &[usize],
+    compact: bool,
+) {
+    let root = &doc.topics[nodes[0].i];
+    let cfg = doc.style.get("layout");
+    let mode = root
+        .string("layoutMode")
+        .or_else(|| cfg.and_then(|v| v["mode"].as_str()))
+        .unwrap_or("horizontal");
+    if mode != "horizontal" {
+        return;
+    }
+    let gap = if compact { 12. } else { 28. };
+    let mut bounds: Vec<_> = nodes.iter().map(|n| n.rect).collect();
+    for i in (1..nodes.len()).rev() {
+        if !free(&doc.topics[nodes[i].i]) {
+            let parent = nodes[i].parent.unwrap();
+            bounds[parent] = bounds[parent].union(bounds[i]);
+        }
+    }
+    let mut stack = branches
+        .iter()
+        .copied()
+        .filter(|&j| !free(&doc.topics[nodes[j].i]))
+        .peekable();
+    let Some(&first) = stack.peek() else { return };
+    let mut obstacles: Vec<_> = branches
+        .iter()
+        .copied()
+        .filter(|&j| {
+            nodes[j].side == nodes[first].side
+                && doc.topics[nodes[j].i].fields.get("pinned") == Some(&Value::Bool(true))
+        })
+        .map(|j| bounds[j])
+        .collect();
+    obstacles.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let mut obstacles = obstacles.into_iter().peekable();
+    let height = stack.clone().map(|j| bounds[j].height() + gap).sum::<f32>() - gap;
+    let mut y = nodes[0].rect.center().y - height / 2.;
+    let mut offsets = vec![0.; nodes.len()];
+    for j in stack {
+        while let Some(obstacle) = obstacles.peek() {
+            if obstacle.top() >= y + bounds[j].height() + gap {
+                break;
+            }
+            y = y.max(obstacle.bottom() + gap);
+            obstacles.next();
+        }
+        offsets[j] = y - bounds[j].top();
+        y += bounds[j].height() + gap;
+    }
+    for i in 1..nodes.len() {
+        offsets[i] += offsets[nodes[i].parent.unwrap()];
+        let shift = vec2(0., offsets[i]);
+        nodes[i].rect = nodes[i].rect.translate(shift);
+        if let Some(rib) = &mut nodes[i].rib {
+            *rib += shift;
         }
     }
 }

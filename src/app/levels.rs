@@ -166,12 +166,36 @@ impl BigThoughts {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let deepest = self
+            .work
+            .doc
+            .topics
+            .iter()
+            .map(|t| t.depth)
+            .max()
+            .unwrap_or(0);
+        let last = levels
+            .keys()
+            .filter_map(|key| key.parse::<usize>().ok())
+            .filter(|&d| d <= 256)
+            .max()
+            .unwrap_or(0)
+            .max(deepest.saturating_add(1).min(256))
+            .max(9)
+            .max(self.level);
+        let level_label = |level| {
+            if level == 0 {
+                "Root".into()
+            } else {
+                format!("Level {level}")
+            }
+        };
         let mut changed = false;
         ui.strong("Level presets");
         ui.horizontal_wrapped(|ui| {
             for (name, sizes, shapes) in PRESETS {
                 if ui.button(name).clicked() {
-                    for d in 0usize..10 {
+                    for d in 0usize..=last {
                         let i = d.min(3);
                         let mut row = levels
                             .get(&d.to_string())
@@ -187,11 +211,13 @@ impl BigThoughts {
             }
         });
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            for i in 0..10 {
-                ui.selectable_value(&mut self.level, i, format!("{i}"));
-            }
-        });
+        egui::ComboBox::from_id_salt("map style level")
+            .selected_text(level_label(self.level))
+            .show_ui(ui, |ui| {
+                for i in 0..=last {
+                    ui.selectable_value(&mut self.level, i, level_label(i));
+                }
+            });
         ui.add_space(6.);
         let key = self.level.to_string();
         let mut row = levels
@@ -199,6 +225,7 @@ impl BigThoughts {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_else(Map::new);
+        changed |= picker(ui, &mut row, "shape", "Shape", SHAPES);
         let mut size = row
             .get("fontSize")
             .and_then(Value::as_f64)
@@ -210,7 +237,6 @@ impl BigThoughts {
             row.insert("fontSize".into(), json!(size));
             changed = true;
         }
-        changed |= picker(ui, &mut row, "shape", "Shape", SHAPES);
         if self.level != 0 {
             changed |= picker(ui, &mut row, "connector", "Connector", CONNECTORS);
         }

@@ -38,11 +38,10 @@ pub(super) fn branch(w: &Workspace, i: usize, ext: &str) -> Result<Workspace> {
     }
     if let Some(levels) = d.style.get_mut("levels").and_then(Value::as_object_mut) {
         let old = std::mem::take(levels);
-        for n in 0..10 {
-            if let Some(v) = old.get(&(n + depth).min(9).to_string()) {
-                levels.insert(n.to_string(), v.clone());
-            }
-        }
+        levels.extend(old.into_iter().filter_map(|(key, value)| {
+            let n = key.parse::<usize>().ok()?.checked_sub(depth)?;
+            Some((n.to_string(), value))
+        }));
     }
     for t in &mut d.topics {
         t.depth -= depth;

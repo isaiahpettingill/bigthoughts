@@ -252,7 +252,6 @@ impl BigThoughts {
     }
     pub(super) fn layout_controls(&mut self, ui: &mut Ui, inline: bool) {
         let mode = direction(&self.work.doc).to_owned();
-        let both = mode == "balanced";
         if !inline {
             ui.strong("Branch layout");
         }
@@ -269,21 +268,14 @@ impl BigThoughts {
                 }
             }
         });
-        let mut on = both && automatic(&self.work.doc);
+        let mut on = automatic(&self.work.doc);
         if ui.checkbox(&mut on, "Auto-balance").changed() {
             self.commit();
-            let layout = (!on).then(|| Layout::build(&self.work.doc, 0));
+            let layout = (!on && direction(&self.work.doc) == "balanced")
+                .then(|| Layout::build(&self.work.doc, 0));
             self.set_map_style("layout", "balanced", json!(on));
             if let Some(layout) = layout {
                 freeze(&mut self.work.doc, &layout);
-            } else if let Some(v) = self
-                .work
-                .doc
-                .style
-                .get_mut("layout")
-                .and_then(Value::as_object_mut)
-            {
-                v.insert("direction".into(), json!("balanced"));
             }
             self.view.fit = true;
         }

@@ -110,6 +110,10 @@ fn outline(d: &Document, ext: &str) -> Result<String> {
 fn svg(w: &Workspace) -> Result<String> {
     let d = &w.doc;
     let l = Layout::build(d, 0);
+    let dark = canvas::dark_appearance(d, false);
+    let bg = canvas::hex(canvas::background(d, dark));
+    let ink = canvas::themed_color(d, "ink").unwrap_or(eframe::egui::Color32::from_rgb(38, 59, 51));
+    let label_ink = canvas::hex(ink);
     let bounds = l.bounds.expand(40.);
     let (width, height) = (bounds.width().ceil(), bounds.height().ceil());
     if !width.is_finite() || !height.is_finite() {
@@ -121,7 +125,7 @@ fn svg(w: &Workspace) -> Result<String> {
         bounds.top(),
         bounds.left(),
         bounds.top(),
-        canvas::hex(canvas::background(d, false))
+        bg
     );
     for a in &l.decorations {
         let _ = write!(
@@ -135,7 +139,7 @@ fn svg(w: &Workspace) -> Result<String> {
     for n in &l.nodes {
         if let Some(edge) = canvas::connector(d, &l, n) {
             let color = canvas::hex(if edge.tail {
-                canvas::node_fill(d, n, false)
+                canvas::node_fill(d, n, dark)
             } else {
                 n.color
             });
@@ -157,10 +161,9 @@ fn svg(w: &Workspace) -> Result<String> {
             {
                 let _ = write!(
                     s,
-                    r##"<text x="{}" y="{}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#263b33" stroke="{}" stroke-width="4" paint-order="stroke">{}</text>"##,
+                    r#"<text x="{}" y="{}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="{label_ink}" stroke="{bg}" stroke-width="4" paint-order="stroke">{}</text>"#,
                     edge.label.x,
                     edge.label.y + 4.,
-                    canvas::hex(canvas::background(d, false)),
                     esc(label)
                 );
             }
@@ -180,7 +183,7 @@ fn svg(w: &Workspace) -> Result<String> {
         }
         let _ = write!(
             s,
-            r#"<text x="{}" y="{}" font-family="sans-serif" font-size="12" text-anchor="middle">{}</text>"#,
+            r#"<text x="{}" y="{}" font-family="sans-serif" font-size="12" text-anchor="middle" fill="{label_ink}">{}</text>"#,
             link.mid.x,
             link.mid.y - 3.,
             esc(d.links[link.index]["label"].as_str().unwrap_or_default())
@@ -189,10 +192,10 @@ fn svg(w: &Workspace) -> Result<String> {
     for n in &l.nodes {
         let t = &d.topics[n.i];
         let r = n.rect;
-        let k = canvas::shape(d, t, n.parent.is_none());
+        let k = canvas::shape(d, t);
         let mut body = canvas::content(r, k, 1.);
         let stroke = canvas::hex(n.color);
-        let fill = canvas::node_fill(d, n, false);
+        let fill = canvas::node_fill(d, n, dark);
         if k != "none" {
             let (path, filled) = canvas::outline(k, r, n.parent.is_none());
             let filled = filled
@@ -284,7 +287,7 @@ fn svg(w: &Workspace) -> Result<String> {
             canvas::style(d, t, "textColor")
                 .and_then(|v| v.as_str())
                 .and_then(canvas::parse_color)
-                .unwrap_or(eframe::egui::Color32::from_rgb(38, 59, 51)),
+                .unwrap_or(ink),
         );
         if let Some(lines) = &n.formula {
             for run in &lines.runs {
@@ -425,7 +428,7 @@ fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
     resvg::render(&tree, Default::default(), &mut pix.as_mut());
     pix.encode_png().map_err(err)
 }
-pub fn save(w: &Workspace, path: &Path, ext: &str, root: usize) -> Result<()> {
+pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Result<()> {
     if path == w.path
         || path == w.destination()
         || path
@@ -434,11 +437,7 @@ pub fn save(w: &Workspace, path: &Path, ext: &str, root: usize) -> Result<()> {
     {
         return Err("Export must not replace the open project".into());
     }
-    let branch = if root != 0 {
-        Some(portable::branch(w, root, ext)?)
-    } else {
-        None
-    };
+    let branch = root.map(|i| portable::branch(w, i, ext)).transpose()?;
     let data = bytes(branch.as_ref().unwrap_or(w), ext)?;
     let mut f =
         tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))).map_err(err)?;
@@ -483,7 +482,7 @@ mod tests {
         }
         for (_, ext) in FORMATS {
             let out = dir.path().join(format!("test.{ext}"));
-            save(&w, &out, ext, 1).unwrap();
+            save(&w, &out, ext, Some(1)).unwrap();
             if matches!(ext, "bts" | "itmz") {
                 let b = Workspace::open(&out).unwrap();
                 assert_eq!(b.doc.topics.len(), 2);
@@ -505,6 +504,25 @@ mod tests {
         assert!(w.doc.topics[1].folded());
         assert_eq!(w.doc.topics.len(), 4);
     }
+    #[test]
+    fn exporting_root_as_topic_includes_folded_children() {
+        let mut d = Document::new();
+        d.insert(1, 1, "Folded parent");
+        d.insert(2, 2, "Nested child");
+        d.topics[1].fields.insert("folded".into(), true.into());
+        let w = Workspace::fresh(d).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("topic.svg");
+        assert!(!svg(&w).unwrap().contains("Nested child"));
+        save(&w, &out, "svg", Some(0)).unwrap();
+        assert!(
+            std::fs::read_to_string(out)
+                .unwrap()
+                .contains("Nested child")
+        );
+        assert!(w.doc.topics[1].folded());
+    }
+
     #[test]
     fn formats() {
         let w = Workspace::open(Path::new("docs/examples/estuary.md")).unwrap();

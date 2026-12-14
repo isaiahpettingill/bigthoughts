@@ -1,20 +1,10 @@
 use super::*;
 use vello::kurbo::{Ellipse, Shape};
 
-pub fn shape<'a>(doc: &'a Document, t: &'a Topic, root: bool) -> &'a str {
+pub fn shape<'a>(doc: &'a Document, t: &'a Topic) -> &'a str {
     style(doc, t, "shape")
         .and_then(|v| v.as_str())
-        .unwrap_or_else(|| {
-            if t.depth > 1
-                && !root
-                && t.string("graphic").is_none()
-                && t.string("kind") != Some("callout")
-            {
-                "underline"
-            } else {
-                "rounded"
-            }
-        })
+        .unwrap_or("rounded")
 }
 pub(super) fn outer(s: Vec2, k: &str) -> Vec2 {
     match k {
@@ -130,7 +120,7 @@ pub struct Connector {
 pub fn boundary(doc: &Document, n: &Node, toward: Pos2) -> Pos2 {
     let r = n.rect;
     let root = n.parent.is_none();
-    let (path, filled) = outline(shape(doc, &doc.topics[n.i], root), r, root);
+    let (path, filled) = outline(shape(doc, &doc.topics[n.i]), r, root);
     let mut inside = r.center();
     let mut outside = toward;
     for _ in 0..14 {
@@ -241,8 +231,8 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
     } else {
         1.
     };
-    let mut a = anchor(p.rect, shape(doc, &doc.topics[p.i], parent == 0), side);
-    let mut b = anchor(n.rect, shape(doc, t, false), -side);
+    let mut a = anchor(p.rect, shape(doc, &doc.topics[p.i]), side);
+    let mut b = anchor(n.rect, shape(doc, t), -side);
     let vertical = n.vertical || (b.x - a.x) * side < 0.;
     if vertical {
         (a, b) = if n.rect.center().y < p.rect.center().y {

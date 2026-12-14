@@ -65,7 +65,8 @@ impl BigThoughts {
         let mut fold = None;
         let mut hidden = None;
         let mut branch = 0;
-        let mut color = tone(self.dark);
+        let mut color = self.appearance_color("ink", tone);
+        let mut export = None;
         let notes: HashMap<_, _> = self
             .work
             .doc
@@ -149,6 +150,12 @@ impl BigThoughts {
                         if row.clicked() {
                             pick = Some((i, row.double_clicked()));
                         }
+                        row.context_menu(|ui| {
+                            if ui.button("Export with children…").clicked() {
+                                export = Some(i);
+                                ui.close();
+                            }
+                        });
                         if i == self.selected && self.reveal {
                             row.scroll_to_me(None);
                         }
@@ -158,6 +165,9 @@ impl BigThoughts {
         });
         if finish {
             self.commit();
+        }
+        if let Some(i) = export {
+            self.popup_for(Panel::BranchExport, i);
         }
         if let Some(i) = fold {
             self.fold(i);

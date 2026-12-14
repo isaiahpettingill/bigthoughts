@@ -56,13 +56,33 @@ pub fn style<'a>(doc: &'a Document, t: &'a Topic, key: &str) -> Option<&'a serde
             })
         })
         .or_else(|| t.fields.get("style").and_then(|v| v.get(key)))
-        .or_else(|| {
-            doc.style
-                .get("levels")?
-                .get(t.depth.min(9).to_string())?
-                .get(key)
-        })
+        .or_else(|| doc.style.get("levels")?.get(t.depth.to_string())?.get(key))
 }
+#[cfg(test)]
+#[test]
+fn shape_is_independent_at_each_depth() {
+    let mut d = Document::new();
+    for depth in 1..=11 {
+        d.insert(depth, depth, "Topic");
+    }
+    assert_eq!(shape(&d, &d.topics[2]), "rounded");
+    d.style.insert(
+        "levels".into(),
+        serde_json::json!({
+            "2": {"shape": "underline"}, "9": {"shape": "square"}, "10": {"shape": "diamond"}
+        }),
+    );
+    for (depth, expected) in [
+        (2, "underline"),
+        (3, "rounded"),
+        (9, "square"),
+        (10, "diamond"),
+        (11, "rounded"),
+    ] {
+        assert_eq!(shape(&d, &d.topics[depth]), expected);
+    }
+}
+
 pub fn text_size(doc: &Document, t: &Topic) -> f32 {
     let size = match t.depth {
         0 => 23.,
@@ -353,10 +373,7 @@ impl Layout {
                         .clamp(48., 1200.) as f32,
                 )
             };
-            let size = geometry::outer(
-                size(doc, t, title, formula.as_ref()),
-                shape(doc, t, parent.is_none()),
-            );
+            let size = geometry::outer(size(doc, t, title, formula.as_ref()), shape(doc, t));
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -453,8 +470,8 @@ impl Layout {
                 nodes[j].side = if side == 0 { -1. } else { 1. };
             }
         }
-        // Equalize column centers independently on each side. Manual subtrees
-        // still lay out relative to their own anchor, outside the column grid.
+        // Share the connector-facing edge of each column. Its widest topic
+        // reserves space for the next column without moving manual subtrees.
         let align = doc
             .style
             .get("layout")
@@ -521,14 +538,13 @@ impl Layout {
                     } else {
                         50.
                     });
-                    let widths = if grid[j] {
+                    let parent_extent = if grid[j] {
                         let d = doc.topics[n.i].depth - doc.topics[root].depth;
-                        let s = usize::from(side > 0.);
-                        columns[d - 1][s] + columns[d][s]
+                        columns[d - 1][usize::from(side > 0.)] - p.width() / 2.
                     } else {
-                        p.width() + n.rect.width()
+                        p.width() / 2.
                     };
-                    let x = p.center().x + (widths / 2. + gap) * side;
+                    let x = p.center().x + (parent_extent + n.rect.width() / 2. + gap) * side;
                     let mut center = pos2(x, y + span[j] / 2.);
                     let t = &doc.topics[n.i];
                     if (t
@@ -555,6 +571,9 @@ impl Layout {
             }
         }
         layouts::arrange(doc, &mut nodes, &children);
+        if balanced && matches!(arrangement, "left" | "right") {
+            layouts::balance_one_side(doc, &mut nodes, &children[0], compact);
+        }
         let (decorations, extra) = layouts::decorate(doc, &mut nodes);
         let mut bounds = nodes.iter().fold(extra, |b, n| b.union(n.rect));
         let relations = relations::build(doc, &nodes, &mut bounds);
@@ -603,14 +622,20 @@ impl View {
         self.fit = false;
     }
 }
+pub fn themed_color(doc: &Document, key: &str) -> Option<Color32> {
+    parse_color(doc.style.get("canvas")?.get(key)?.as_str()?)
+}
+pub fn dark_appearance(doc: &Document, fallback: bool) -> bool {
+    doc.style
+        .get("canvas")
+        .and_then(|v| v["dark"].as_bool())
+        .unwrap_or(fallback)
+}
 pub fn background(doc: &Document, dark: bool) -> Color32 {
-    if dark {
+    if dark && themed_color(doc, "surface").is_none() {
         Color32::from_rgb(25, 33, 32)
     } else {
-        doc.style
-            .get("canvas")
-            .map(|v| color(&v["fill"], Color32::from_rgb(244, 242, 233)))
-            .unwrap_or(Color32::from_rgb(244, 242, 233))
+        themed_color(doc, "fill").unwrap_or(Color32::from_rgb(244, 242, 233))
     }
 }
 fn pt(p: Pos2) -> (f64, f64) {
@@ -721,7 +746,7 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             continue;
         }
         let root = n.parent.is_none();
-        let k = shape(doc, t, root);
+        let k = shape(doc, t);
         if k == "none" {
             continue;
         }
@@ -751,7 +776,13 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
     scene
 }
 pub fn node_fill(doc: &Document, n: &Node, dark: bool) -> Color32 {
-    let default = if dark {
+    let default = if let Some(surface) = themed_color(doc, "surface") {
+        mix(
+            n.color,
+            surface,
+            if n.parent.is_none() { 0.22 } else { 0.12 },
+        )
+    } else if dark {
         mix(n.color, Color32::from_rgb(22, 29, 28), 0.25)
     } else if n.parent.is_none() {
         Color32::from_rgb(229, 238, 226)
@@ -873,7 +904,7 @@ mod tests {
         assert_eq!(l.nodes.len(), 3);
         assert_eq!(l.nodes[2].preview.as_deref(), Some("1.1 Source"));
         assert_eq!(text_size(&d, &d.topics[2]), 22.5);
-        assert_eq!(shape(&d, &d.topics[2], false), "oval");
+        assert_eq!(shape(&d, &d.topics[2]), "oval");
         d.style.clear();
         assert!(d.topics[1].folded());
         assert_eq!(text_size(&d, &d.topics[2]), 15.);
@@ -1001,15 +1032,81 @@ mod tests {
                 loose.nodes[3].rect.center().x
             );
             d.style.get_mut("layout").unwrap()["alignLevels"] = true.into();
+            d.style.get_mut("layout").unwrap()["curve"] = serde_json::json!(0.7);
             let l = Layout::build(&d, 0);
-            let x = |i: usize| l.nodes[i].rect.center().x;
-            assert_eq!(x(1), x(3));
-            assert_eq!(x(2), x(4));
-            assert!(
-                (x(2) - x(1)).abs()
-                    >= (l.nodes[2].rect.width() + l.nodes[3].rect.width()) / 2. + 49.
-            );
+            let edge = |i: usize| {
+                if direction == "left" {
+                    l.nodes[i].rect.right()
+                } else {
+                    l.nodes[i].rect.left()
+                }
+            };
+            assert_eq!(edge(1), edge(3));
+            assert_eq!(edge(2), edge(4));
+            assert!((edge(2) - edge(1)).abs() >= l.nodes[3].rect.width() + 49.);
             assert_eq!(l.nodes[5].rect.center(), pos2(432., 567.));
+        }
+    }
+    #[test]
+    fn vertical_alignment_reserves_rows_for_unequal_heights() {
+        let mut d = Document::new();
+        for (depth, title) in [
+            (1, "A\nTall\nTopic"),
+            (2, "A child"),
+            (1, "B"),
+            (2, "B child"),
+        ] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        d.style.insert(
+            "layout".into(),
+            serde_json::json!({"mode":"topDown","alignLevels":true}),
+        );
+        let l = Layout::build(&d, 0);
+        assert_eq!(l.nodes[1].rect.top(), l.nodes[3].rect.top());
+        assert_eq!(l.nodes[2].rect.top(), l.nodes[4].rect.top());
+        assert!(l.nodes[2].rect.top() > l.nodes[1].rect.bottom());
+    }
+    #[test]
+    fn one_sided_balance_packs_visible_subtrees_without_moving_pins() {
+        let mut d = Document::new();
+        for (depth, title) in [
+            (1, "A"),
+            (2, "A child\nTall"),
+            (2, "A second child"),
+            (1, "B"),
+            (1, "C"),
+        ] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        for (direction, side) in [("left", -1.), ("right", 1.)] {
+            d.style.insert(
+                "layout".into(),
+                serde_json::json!({"direction":direction,"balanced":true}),
+            );
+            let l = Layout::build(&d, 0);
+            let a = l.nodes[1..=3]
+                .iter()
+                .fold(Rect::NOTHING, |r, n| r.union(n.rect));
+            let b = l.nodes[4].rect;
+            let c = l.nodes[5].rect;
+            assert!(l.nodes[1..].iter().all(|n| n.side == side));
+            assert!((b.top() - a.bottom() - 28.).abs() < 0.001);
+            assert!((c.top() - b.bottom() - 28.).abs() < 0.001);
+            assert!((a.top() + c.bottom()).abs() < 0.001);
+            d.topics[5].fields.insert("pinned".into(), true.into());
+            d.topics[5]
+                .fields
+                .insert("pos".into(), serde_json::json!([side * 300., 0.]));
+            let l = Layout::build(&d, 0);
+            assert_eq!(l.nodes[5].rect.center(), pos2(side * 300., 0.));
+            assert!(
+                l.nodes[1..=4]
+                    .iter()
+                    .all(|n| !n.rect.intersects(l.nodes[5].rect))
+            );
+            d.topics[5].fields.remove("pinned");
+            d.topics[5].fields.remove("pos");
         }
     }
     #[test]

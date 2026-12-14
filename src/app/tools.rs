@@ -196,7 +196,7 @@ impl BigThoughts {
         let run = || -> Result<tempfile::TempDir, String> {
             let dir = crate::project::scratch().map_err(|e| e.to_string())?;
             let file = dir.path().join("BigThoughts.pdf");
-            crate::export::save(&self.work, &file, "pdf", 0)?;
+            crate::export::save(&self.work, &file, "pdf", None)?;
             open::that_detached(&file).map_err(|e| e.to_string())?;
             Ok(dir)
         };

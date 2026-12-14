@@ -195,9 +195,9 @@ impl BigThoughts {
             rc.expand(4.).contains(pos).then_some((n.i, rc))
         });
         let mut place = "top";
+        let c = self.appearance_color("accent", accent);
         if let Some((_, rc)) = hit {
             place = placement(rc, pos);
-            let c = accent(self.dark);
             p.rect_stroke(
                 rc.expand(4.),
                 8.,
@@ -218,9 +218,7 @@ impl BigThoughts {
         if let Some(a) = asset {
             let preview = Rect::from_center_size(pos + vec2(16., 16.), Vec2::splat(26.));
             match a.as_ref() {
-                Asset::Icon(name) => {
-                    paint_icon(&mut self.icons, p, name, preview, accent(self.dark))
-                }
+                Asset::Icon(name) => paint_icon(&mut self.icons, p, name, preview, c),
                 Asset::File(file) => {
                     if let Some(t) = self.vectors.get(file) {
                         p.image(t.id(), preview, UV, Color32::WHITE);

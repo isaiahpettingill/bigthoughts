@@ -12,6 +12,7 @@ pub(super) struct Overlay {
     query: String,
     cursor: usize,
     first: bool,
+    export_topic: String,
 }
 pub(super) struct Show {
     steps: Vec<usize>,
@@ -22,12 +23,16 @@ pub(super) struct Show {
 }
 impl BigThoughts {
     pub(super) fn popup(&mut self, kind: Panel) {
+        self.popup_for(kind, self.selected);
+    }
+    pub(super) fn popup_for(&mut self, kind: Panel, topic: usize) {
         self.commit();
         self.overlay = Some(Overlay {
             kind,
             query: String::new(),
             first: true,
             cursor: 0,
+            export_topic: self.work.doc.topics[topic].id().to_owned(),
         });
     }
     pub(super) fn jump_to(&mut self, i: usize) {
@@ -63,18 +68,32 @@ impl BigThoughts {
         let modal = egui::Modal::new(egui::Id::unique("actions")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.).clamp(200., 500.));
             if matches!(o.kind, Panel::Export | Panel::BranchExport) {
+                let topic = self
+                    .work
+                    .doc
+                    .topics
+                    .iter()
+                    .position(|t| t.id() == o.export_topic);
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut o.kind, Panel::Export, "Whole map");
-                    if self.selected != 0 {
-                        ui.selectable_value(&mut o.kind, Panel::BranchExport, "Selected branch");
+                    if topic.is_some() {
+                        ui.selectable_value(
+                            &mut o.kind,
+                            Panel::BranchExport,
+                            "Topic with children",
+                        );
                     }
                 });
                 let root = if o.kind == Panel::BranchExport {
-                    self.selected
+                    let Some(topic) = topic else {
+                        close = true;
+                        return;
+                    };
+                    Some(topic)
                 } else {
-                    0
+                    None
                 };
-                ui.strong(&self.work.doc.topics[root].title);
+                ui.strong(&self.work.doc.topics[root.unwrap_or(0)].title);
                 ui.separator();
                 for (name, ext) in crate::export::FORMATS {
                     if ui.button(name).clicked() {

@@ -423,26 +423,40 @@ impl BigThoughts {
         app.updater.check(&cc.egui_ctx, true);
         app
     }
+    fn dark_appearance(&self) -> bool {
+        canvas::dark_appearance(&self.work.doc, self.dark)
+    }
+    fn appearance_color(&self, key: &str, fallback: fn(bool) -> Color32) -> Color32 {
+        canvas::themed_color(&self.work.doc, key)
+            .unwrap_or_else(|| fallback(self.dark_appearance()))
+    }
     fn theme(&self, ctx: &egui::Context) {
-        let mut v = if self.dark {
+        let dark = self.dark_appearance();
+        let ink = self.appearance_color("ink", tone);
+        let surface = self.appearance_color("surface", chrome);
+        let highlight = self.appearance_color("accent", accent);
+        let mut v = if dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
         };
-        v.override_text_color = Some(tone(self.dark));
-        v.panel_fill = chrome(self.dark);
-        v.window_fill = chrome(self.dark);
-        v.selection.bg_fill = if self.dark {
+        v.override_text_color = Some(ink);
+        v.panel_fill = surface;
+        v.window_fill = surface;
+        v.selection.bg_fill = if canvas::themed_color(&self.work.doc, "surface").is_some() {
+            v.extreme_bg_color = canvas::background(&self.work.doc, dark);
+            v.faint_bg_color = canvas::mix(surface, ink, 0.95);
+            canvas::mix(surface, highlight, 0.74)
+        } else if dark {
             Color32::from_rgb(54, 83, 73)
         } else {
             Color32::from_rgb(189, 216, 204)
         };
-        v.selection.stroke = Stroke::new(1., accent(self.dark));
-        v.widgets.inactive.weak_bg_fill = canvas::mix(chrome(self.dark), tone(self.dark), 0.93);
-        v.widgets.hovered.weak_bg_fill = canvas::mix(chrome(self.dark), accent(self.dark), 0.86);
+        v.selection.stroke = Stroke::new(1., highlight);
+        v.widgets.inactive.weak_bg_fill = canvas::mix(surface, ink, 0.93);
+        v.widgets.hovered.weak_bg_fill = canvas::mix(surface, highlight, 0.86);
         v.widgets.hovered.bg_stroke = Stroke::NONE;
-        v.widgets.noninteractive.bg_stroke =
-            Stroke::new(1., canvas::mix(chrome(self.dark), tone(self.dark), 0.82));
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1., canvas::mix(surface, ink, 0.82));
         ctx.set_visuals(v);
         ctx.global_style_mut(|s| {
             for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
@@ -469,7 +483,7 @@ impl BigThoughts {
         #[cfg(not(target_os = "android"))]
         self.sync.status.clear();
     }
-    fn history(&mut self, redo: bool) {
+    fn history(&mut self, ctx: &egui::Context, redo: bool) {
         self.extra.clear();
         // Store the actual title, not the empty placeholder created by add().
         self.commit();
@@ -492,6 +506,7 @@ impl BigThoughts {
             self.resize = None;
             self.link_from = None;
             self.work.dirty = true;
+            self.theme(ctx);
         }
     }
     fn action(&mut self, a: Action, ctx: &egui::Context) {
@@ -888,7 +903,7 @@ impl BigThoughts {
                 if let Some(id) = ctx.memory(|m| m.focused()) {
                     ctx.memory_mut(|m| m.surrender_focus(id));
                 }
-                self.history(command != "Undo");
+                self.history(ctx, command != "Undo");
             }
             return;
         }
@@ -924,8 +939,8 @@ impl BigThoughts {
             "Inspector" => return self.dock(Dock::Style),
             "Tasks and tags" => return self.dock(Dock::Tasks),
             "Edit document" => return self.open_writer(ctx),
-            "Undo" => return self.history(false),
-            "Redo" | "Redo alternate" => return self.history(true),
+            "Undo" => return self.history(ctx, false),
+            "Redo" | "Redo alternate" => return self.history(ctx, true),
             "New line" => {
                 self.edit();
                 if let Some(d) = &mut self.draft {
@@ -1051,14 +1066,14 @@ impl BigThoughts {
                         ui.menu_button("Edit", |ui| {
                             if ui.button("Undo").clicked() {
                                 ui.close();
-                                self.history(false);
+                                self.history(&ctx, false);
                             }
                             if ui.button("Redo").clicked() {
                                 ui.close();
-                                self.history(true);
+                                self.history(&ctx, true);
                             }
                         });
-                        ui.menu_button("Topic", |ui| self.topic_menu(ui));
+                        ui.menu_button("Topic", |ui| self.topic_menu(ui, self.selected));
                         ui.menu_button("Layout", |ui| self.layout_menu(ui));
                         ui.menu_button("View", |ui| self.view_menu(ui));
                         #[cfg(not(target_os = "android"))]
@@ -1067,7 +1082,7 @@ impl BigThoughts {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&self.work.doc.topics[0].title)
-                                        .color(accent(self.dark)),
+                                        .color(self.appearance_color("accent", accent)),
                                 )
                                 .truncate(),
                             );
@@ -1089,7 +1104,7 @@ impl BigThoughts {
                             ui.menu_button("Git", |ui| self.git_menu(ui));
                             ui.separator();
                             ui.menu_button("Layout", |ui| self.layout_menu(ui));
-                            self.topic_menu(ui);
+                            self.topic_menu(ui, self.selected);
                             ui.separator();
                             self.view_menu(ui);
                         });
@@ -1103,10 +1118,10 @@ impl BigThoughts {
                         ui.separator();
                     }
                     if tool(ui, &mut self.icons, "undo-2", "Undo", false, sz) {
-                        self.history(false);
+                        self.history(&ctx, false);
                     }
                     if !compact && tool(ui, &mut self.icons, "redo-2", "Redo", false, sz) {
-                        self.history(true);
+                        self.history(&ctx, true);
                     }
                     ui.separator();
                     if tool(
@@ -1314,10 +1329,10 @@ impl BigThoughts {
         self.style_tab = 1;
         self.connector_focus = true;
     }
-    fn topic_menu(&mut self, ui: &mut Ui) {
-        if self.selected != 0 && ui.button("Export branch…").clicked() {
+    fn topic_menu(&mut self, ui: &mut Ui, export_topic: usize) {
+        if ui.button("Export with children…").clicked() {
             ui.close();
-            self.popup(Panel::BranchExport);
+            self.popup_for(Panel::BranchExport, export_topic);
         }
         if ui
             .add(egui::Button::new("Edit document").shortcut_text(self.keys.label("Edit document")))
@@ -1418,7 +1433,11 @@ impl BigThoughts {
         }
     }
     fn appearance(&mut self, ui: &mut Ui) {
-        if ui.checkbox(&mut self.dark, "Dark appearance").changed() {
+        let mut dark = self.dark_appearance();
+        if ui.checkbox(&mut dark, "Dark appearance").changed()
+            && !self.switch_theme_mode(ui.ctx(), dark)
+        {
+            self.dark = dark;
             self.work.dirty = true;
             self.theme(ui.ctx());
         }
@@ -1552,7 +1571,11 @@ impl BigThoughts {
                         } else {
                             "Saved"
                         };
-                        ui.label(egui::RichText::new(s).size(13.).color(accent(self.dark)));
+                        ui.label(
+                            egui::RichText::new(s)
+                                .size(13.)
+                                .color(self.appearance_color("accent", accent)),
+                        );
                         #[cfg(not(target_os = "android"))]
                         if !compact
                             && !self.work.dirty
@@ -1729,7 +1752,7 @@ impl BigThoughts {
                 .selectable_value(&mut self.style_tab, 2, "Levels")
                 .clicked()
             {
-                self.level = self.work.doc.topics[self.selected].depth.min(9);
+                self.level = self.work.doc.topics[self.selected].depth;
             }
         });
         ui.add_space(12.);
@@ -2044,7 +2067,7 @@ impl BigThoughts {
         }
         let query = self.query.to_lowercase();
         let ctx = ui.ctx().clone();
-        let c = tone(self.dark);
+        let c = self.appearance_color("ink", tone);
         let mut chosen = None;
         for (p, name) in self
             .files
@@ -2393,7 +2416,8 @@ impl BigThoughts {
             ctx.request_repaint();
             return;
         }
-        let bg = canvas::background(&self.work.doc, self.dark);
+        let dark = self.dark_appearance();
+        let bg = canvas::background(&self.work.doc, dark);
         p.rect_filled(r, 0., bg);
         let ppp = ctx.pixels_per_point();
         let size = [
@@ -2405,14 +2429,14 @@ impl BigThoughts {
             pan: self.view.pan,
             zoom: self.view.zoom,
             ppp,
-            dark: self.dark,
+            dark,
         };
         if let Some((previous, id)) = &self.scene_cache
             && previous == &key
         {
             p.image(*id, r, UV, Color32::WHITE);
         } else if let Some(gpu) = &mut self.gpu {
-            let scene = canvas::scene(&self.work.doc, &layout, self.view, r, ppp, self.dark);
+            let scene = canvas::scene(&self.work.doc, &layout, self.view, r, ppp, dark);
             match gpu.render(&scene, size, bg) {
                 Ok(id) => {
                     self.scene_cache = Some((key, id));
@@ -2447,7 +2471,9 @@ impl BigThoughts {
             .filter(|n| !n.body.trim().is_empty())
             .map(|n| n.id.clone())
             .collect();
-        let ink = tone(self.dark);
+        let ink = self.appearance_color("ink", tone);
+        let surface = self.appearance_color("surface", chrome);
+        let highlight = self.appearance_color("accent", accent);
         if !presenting
             && hit.is_none()
             && let Some(rel) = pointer.and_then(link_at)
@@ -2527,7 +2553,9 @@ impl BigThoughts {
             let t = self.work.doc.topics[n.i].clone();
             let editing = self.draft.as_ref().is_some_and(|d| d.index == n.i)
                 && (!self.outline_active || self.dock != Some(Dock::Outline));
-            let c = if self.dark {
+            let c = if let Some(ink) = canvas::themed_color(&self.work.doc, "ink") {
+                ink
+            } else if dark {
                 canvas::mix(n.color, Color32::WHITE, 0.55)
             } else {
                 canvas::mix(n.color, Color32::BLACK, 0.70)
@@ -2536,19 +2564,18 @@ impl BigThoughts {
                 p.rect_stroke(
                     rc,
                     if n.parent.is_none() { 16. } else { 8. },
-                    Stroke::new(1.5, accent(self.dark)),
+                    Stroke::new(1.5, highlight),
                     egui::StrokeKind::Inside,
                 );
             } else if sel {
                 p.rect_stroke(
                     rc.expand(4.),
                     7.,
-                    Stroke::new(1.5, Color32::from_rgb(81, 132, 169)),
+                    Stroke::new(1.5, highlight),
                     egui::StrokeKind::Outside,
                 );
             }
-            let mut body =
-                canvas::content(rc, canvas::shape(&self.work.doc, &t, n.parent.is_none()), z);
+            let mut body = canvas::content(rc, canvas::shape(&self.work.doc, &t), z);
             if sel && n.i == self.selected && !editing && !t.title.is_empty() {
                 let point = rc.right_bottom() + vec2(3., 3.);
                 let handle =
@@ -2564,11 +2591,7 @@ impl BigThoughts {
                     || width_drag.dragged()
                     || pointer.is_some_and(|p| rc.expand(12.).contains(p))
                 {
-                    p.rect_filled(
-                        Rect::from_center_size(point, vec2(8., 6.)),
-                        2.,
-                        accent(self.dark),
-                    );
+                    p.rect_filled(Rect::from_center_size(point, vec2(8., 6.)), 2., highlight);
                 }
                 if width_drag.drag_started() {
                     self.snapshot();
@@ -2601,7 +2624,7 @@ impl BigThoughts {
                     }
                 }
                 if sel && !editing {
-                    let c = accent(self.dark);
+                    let c = highlight;
                     p.rect_stroke(img, 2., Stroke::new(1., c), egui::StrokeKind::Outside);
                     let handle = Rect::from_center_size(
                         img.right_bottom(),
@@ -2673,7 +2696,7 @@ impl BigThoughts {
                 if !text.is_empty() {
                     let gal = p.layout_no_wrap(text, FontId::proportional(10. * z), ink);
                     let b = Rect::from_center_size(rc.center_bottom(), gal.size() + vec2(7., 3.));
-                    p.rect_filled(b, 3., chrome(self.dark));
+                    p.rect_filled(b, 3., surface);
                     p.galley(b.center() - gal.size() / 2., gal, ink);
                 }
             }
@@ -2713,7 +2736,7 @@ impl BigThoughts {
                         .pos(r, canvas::boundary(&self.work.doc, n, n.rect.left_top())),
                     Vec2::splat(19.),
                 );
-                p.circle_filled(b.center(), 10., chrome(self.dark));
+                p.circle_filled(b.center(), 10., surface);
                 paint_icon(&mut self.icons, &p, "link", b.shrink(2.), c);
                 if clicked && pointer.is_some_and(|pos| b.expand(4.).contains(pos)) {
                     follow = Some(url.to_owned());
@@ -2723,7 +2746,7 @@ impl BigThoughts {
             if badges && notes.contains(t.id()) {
                 let point = canvas::boundary(&self.work.doc, n, n.rect.right_top());
                 let b = Rect::from_center_size(self.view.pos(r, point), Vec2::splat(19.));
-                p.circle_filled(b.center(), 10., chrome(self.dark));
+                p.circle_filled(b.center(), 10., surface);
                 paint_icon(&mut self.icons, &p, "file-text", b.shrink(2.), c);
                 if clicked && pointer.is_some_and(|pos| b.expand(4.).contains(pos)) {
                     note_hit = Some(n.i);
@@ -2822,7 +2845,7 @@ impl BigThoughts {
         {
             let start = self.view.rect(r, n.rect).center();
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-            let stroke = Stroke::new(1.7, accent(self.dark));
+            let stroke = Stroke::new(1.7, highlight);
             p.extend(egui::Shape::dashed_line(&[start, to], stroke, 6., 4.));
             if let Some(target) =
                 hit.and_then(|i| layout.nodes.iter().find(|n| n.i == i && i != from))
@@ -2857,7 +2880,7 @@ impl BigThoughts {
                 p.rect_stroke(
                     self.view.rect(r, to.rect).expand(4.),
                     6.,
-                    Stroke::new(2., accent(self.dark)),
+                    Stroke::new(2., highlight),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -2866,7 +2889,7 @@ impl BigThoughts {
             p.rect_stroke(
                 ghost,
                 7.,
-                Stroke::new(1., accent(self.dark)),
+                Stroke::new(1., highlight),
                 egui::StrokeKind::Outside,
             );
         }
@@ -2909,12 +2932,33 @@ impl BigThoughts {
                 }
             }
         }
-        if (response.secondary_clicked() || response.long_touched())
-            && let Some(i) = hit
-        {
-            self.select(i);
+        let open_context = !presenting && (response.secondary_clicked() || response.long_touched());
+        let context_topic = response.id.with("context topic");
+        let topic_menu = egui::Popup::context_menu(&response);
+        let topic_menu = if open_context {
+            if let Some(i) = hit {
+                ctx.data_mut(|d| {
+                    d.insert_temp(context_topic, self.work.doc.topics[i].id().to_owned())
+                });
+                self.link_from = None;
+                self.select(i);
+            }
+            topic_menu.open_memory(egui::SetOpenCommand::Bool(hit.is_some()))
+        } else {
+            topic_menu
+        };
+        if !presenting {
+            topic_menu.show(|ui| {
+                let id = ctx.data(|d| d.get_temp::<String>(context_topic));
+                if let Some(i) =
+                    id.and_then(|id| self.work.doc.topics.iter().position(|t| t.id() == id))
+                {
+                    self.topic_menu(ui, i);
+                } else {
+                    ui.close();
+                }
+            });
         }
-        response.context_menu(|ui| self.topic_menu(ui));
         if (!self.outline_active || self.dock != Some(Dock::Outline))
             && let Some(d) = &mut self.draft
             && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)

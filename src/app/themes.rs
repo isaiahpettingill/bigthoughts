@@ -1,59 +1,257 @@
 use super::*;
 const STYLE_KEYS: [&str; 5] = ["palette", "canvas", "levels", "connectors", "rules"];
+
+struct Palette {
+    bg: &'static str,
+    surface: &'static str,
+    ink: &'static str,
+    colors: [&'static str; 6],
+}
+const fn palette(
+    bg: &'static str,
+    surface: &'static str,
+    ink: &'static str,
+    colors: [&'static str; 6],
+) -> Palette {
+    Palette {
+        bg,
+        surface,
+        ink,
+        colors,
+    }
+}
+// Variant pairs: Solarized, Catppuccin Latte/Mocha, Tokyo Night Day/Night,
+// Monokai Pro Light Sun/Pro, Nord Snow Storm/Polar Night, Gruvbox, and
+// Material Theme Lighter/Default. Colors are mapped to map and chrome roles.
+const THEMES: [(&str, [&str; 2], [Palette; 2]); 7] = [
+    (
+        "Solarized",
+        ["solarized-light", "solarized-dark"],
+        [
+            palette(
+                "#FDF6E3",
+                "#EEE8D5",
+                "#586E75",
+                [
+                    "#268BD2", "#2AA198", "#859900", "#B58900", "#CB4B16", "#D33682",
+                ],
+            ),
+            palette(
+                "#002B36",
+                "#073642",
+                "#93A1A1",
+                [
+                    "#268BD2", "#2AA198", "#859900", "#B58900", "#CB4B16", "#D33682",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Catppuccin",
+        ["catppuccin-latte", "catppuccin-mocha"],
+        [
+            palette(
+                "#EFF1F5",
+                "#E6E9EF",
+                "#4C4F69",
+                [
+                    "#1E66F5", "#179299", "#40A02B", "#DF8E1D", "#D20F39", "#8839EF",
+                ],
+            ),
+            palette(
+                "#1E1E2E",
+                "#313244",
+                "#CDD6F4",
+                [
+                    "#89B4FA", "#94E2D5", "#A6E3A1", "#F9E2AF", "#F38BA8", "#CBA6F7",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Tokyo Night",
+        ["tokyo-night-day", "tokyo-night-night"],
+        [
+            palette(
+                "#E1E2E7",
+                "#D0D5E3",
+                "#343B58",
+                [
+                    "#2E7DE9", "#007197", "#587539", "#8C6C3E", "#F52A65", "#9854F1",
+                ],
+            ),
+            palette(
+                "#1A1B26",
+                "#24283B",
+                "#C0CAF5",
+                [
+                    "#7AA2F7", "#7DCFFF", "#9ECE6A", "#E0AF68", "#F7768E", "#BB9AF7",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Monokai",
+        ["monokai-sun", "monokai-pro"],
+        [
+            palette(
+                "#F8EFE7",
+                "#EEE5DE",
+                "#2C232E",
+                [
+                    "#2473B6", "#218871", "#B16803", "#D4572B", "#CE4770", "#6851A2",
+                ],
+            ),
+            palette(
+                "#2D2A2E",
+                "#403E41",
+                "#FCFCFA",
+                [
+                    "#78DCE8", "#A9DC76", "#FFD866", "#FC9867", "#FF6188", "#AB9DF2",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Nord",
+        ["nord-light", "nord-dark"],
+        [
+            palette(
+                "#ECEFF4",
+                "#E5E9F0",
+                "#2E3440",
+                [
+                    "#5E81AC", "#4C566A", "#A3BE8C", "#EBCB8B", "#BF616A", "#B48EAD",
+                ],
+            ),
+            palette(
+                "#2E3440",
+                "#3B4252",
+                "#ECEFF4",
+                [
+                    "#88C0D0", "#8FBCBB", "#A3BE8C", "#EBCB8B", "#BF616A", "#B48EAD",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Gruvbox",
+        ["gruvbox-light", "gruvbox-dark"],
+        [
+            palette(
+                "#FBF1C7",
+                "#EBDBB2",
+                "#3C3836",
+                [
+                    "#076678", "#427B58", "#79740E", "#B57614", "#9D0006", "#8F3F71",
+                ],
+            ),
+            palette(
+                "#282828",
+                "#3C3836",
+                "#EBDBB2",
+                [
+                    "#83A598", "#8EC07C", "#B8BB26", "#FABD2F", "#FB4934", "#D3869B",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Material",
+        ["material-light", "material-dark"],
+        [
+            palette(
+                "#FAFAFA",
+                "#FFFFFF",
+                "#546E7A",
+                [
+                    "#6182B8", "#39ADB5", "#91B859", "#F6A434", "#E53935", "#7C4DFF",
+                ],
+            ),
+            palette(
+                "#263238",
+                "#37474F",
+                "#EEFFFF",
+                [
+                    "#82AAFF", "#89DDFF", "#C3E88D", "#FFCB6B", "#F07178", "#C792EA",
+                ],
+            ),
+        ],
+    ),
+];
+
+fn install_theme(doc: &mut Document, family: usize, mode: usize) {
+    let (_, ids, palettes) = &THEMES[family];
+    let p = &palettes[mode];
+    doc.style.insert("palette".into(), json!(p.colors));
+    let mut canvas = doc
+        .style
+        .get("canvas")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (key, value) in [
+        ("theme", json!(ids[mode])),
+        ("dark", json!(mode == 1)),
+        ("fill", json!(p.bg)),
+        ("surface", json!(p.surface)),
+        ("ink", json!(p.ink)),
+        ("accent", json!(p.colors[0])),
+    ] {
+        canvas.insert(key.into(), value);
+    }
+    doc.style.insert("canvas".into(), Value::Object(canvas));
+}
 impl BigThoughts {
+    fn apply_theme(&mut self, ctx: &egui::Context, family: usize, mode: usize) {
+        self.snapshot();
+        install_theme(&mut self.work.doc, family, mode);
+        self.theme(ctx);
+    }
+
+    pub(super) fn switch_theme_mode(&mut self, ctx: &egui::Context, dark: bool) -> bool {
+        let id = self
+            .work
+            .doc
+            .style
+            .get("canvas")
+            .and_then(|v| v["theme"].as_str());
+        if let Some(family) =
+            id.and_then(|id| THEMES.iter().position(|(_, ids, _)| ids.contains(&id)))
+        {
+            self.apply_theme(ctx, family, usize::from(dark));
+            return true;
+        }
+        false
+    }
+
     pub(super) fn gallery(&mut self, ui: &mut Ui) {
         ui.strong("Themes");
-        ui.horizontal_wrapped(|ui| {
-            for (name, bg, colors, pattern) in [
-                ("Estuary", "#F4F2E9", canvas::PALETTE, "none"),
-                (
-                    "Grove",
-                    "#F4F8F1",
-                    [
-                        "#427666", "#678346", "#978055", "#567676", "#936358", "#759475",
-                    ],
-                    "linen",
-                ),
-                (
-                    "Atlas",
-                    "#F4F7FA",
-                    [
-                        "#4479B3", "#487794", "#4F8098", "#66558D", "#43756D", "#946E52",
-                    ],
-                    "grid",
-                ),
-                ("Ink", "#FFFFFF", ["#474747"; 6], "none"),
-                (
-                    "Spectrum",
-                    "#FFFCF7",
-                    [
-                        "#D65252", "#CE7839", "#AA9027", "#4D9160", "#477AD1", "#9963B4",
-                    ],
-                    "dots",
-                ),
-            ] {
-                ui.vertical(|ui| {
-                    let (r, response) = ui.allocate_exact_size(vec2(75., 42.), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(r, 5., canvas::parse_color(bg).unwrap());
-                    for (i, c) in colors.iter().enumerate() {
-                        let end = r.center()
-                            + vec2(if i < 3 { -23. } else { 23. }, (i % 3) as f32 * 12. - 12.);
-                        let c = canvas::parse_color(c).unwrap();
-                        p.line_segment([r.center(), end], Stroke::new(1.5, c));
-                        p.rect_filled(Rect::from_center_size(end, vec2(16., 6.)), 2., c);
+        egui::Grid::new("map themes").show(ui, |ui| {
+            for (family, (name, ids, palettes)) in THEMES.iter().enumerate() {
+                ui.label(*name);
+                for (mode, label) in ["Light", "Dark"].into_iter().enumerate() {
+                    let p = &palettes[mode];
+                    let active = self
+                        .work
+                        .doc
+                        .style
+                        .get("canvas")
+                        .and_then(|v| v["theme"].as_str())
+                        == Some(ids[mode]);
+                    let button = egui::Button::new(
+                        egui::RichText::new(label).color(canvas::parse_color(p.ink).unwrap()),
+                    )
+                    .fill(canvas::parse_color(p.bg).unwrap())
+                    .stroke(Stroke::new(
+                        if active { 2. } else { 1. },
+                        canvas::parse_color(if active { p.ink } else { p.colors[0] }).unwrap(),
+                    ));
+                    if ui.add_sized([52., 24.], button).clicked() {
+                        self.apply_theme(ui.ctx(), family, mode);
                     }
-                    p.circle_filled(r.center(), 6., Color32::from_rgb(62, 109, 97));
-                    ui.small(name);
-                    if response.clicked() {
-                        self.snapshot();
-                        self.work.doc.style.insert("palette".into(), json!(colors));
-                        self.work.doc.style.insert(
-                            "canvas".into(),
-                            json!({"fill":bg,"pattern":pattern,"wireframe":name=="Ink"}),
-                        );
-                    }
-                });
+                }
+                ui.end_row();
             }
         });
         let library = media::cache_dir().join("map-style.json");
@@ -89,6 +287,7 @@ impl BigThoughts {
                     }
                     Err(e) => self.notice = Some(e),
                 }
+                self.theme(ui.ctx());
             }
         });
         let settings = self
@@ -118,6 +317,39 @@ impl BigThoughts {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_variants_set_real_colors_without_overwriting_map_settings() {
+        let mut d = Document::new();
+        d.style
+            .insert("canvas".into(), json!({"pattern":"dots","wireframe":true}));
+        d.style
+            .insert("levels".into(), json!({"2":{"shape":"pill"}}));
+        let mut ids = std::collections::HashSet::new();
+        for (family, (_, names, palettes)) in THEMES.iter().enumerate() {
+            for (mode, (id, p)) in names.iter().zip(palettes).enumerate() {
+                assert!(ids.insert(id));
+                install_theme(&mut d, family, mode);
+                let dark = canvas::dark_appearance(&d, mode == 0);
+                assert_eq!(dark, mode == 1);
+                assert_eq!(
+                    canvas::background(&d, dark),
+                    canvas::parse_color(p.bg).unwrap()
+                );
+                assert_eq!(d.style["canvas"]["theme"], *id);
+                assert_eq!(d.style["palette"], json!(p.colors));
+                assert_eq!(d.style["canvas"]["pattern"], "dots");
+                assert_eq!(d.style["canvas"]["wireframe"], true);
+                assert_eq!(d.style["levels"]["2"]["shape"], "pill");
+            }
+        }
+        assert_eq!(ids.len(), 14);
+    }
+}
+
 pub(super) fn paint_image(
     p: &egui::Painter,
     id: egui::TextureId,
