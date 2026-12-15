@@ -352,6 +352,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "clipboard-win",
+ "comemo",
  "csscolorparser",
  "eframe",
  "egui_commonmark",

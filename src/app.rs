@@ -537,6 +537,7 @@ pub struct BigThoughts {
     outline_active: bool,
     dark: bool,
     gpu: Option<GpuCanvas>,
+    gpu_failed: bool,
     icons: Icons,
     graphics: images::Cache,
     fonts: fonts::Fonts,
@@ -568,16 +569,6 @@ impl BigThoughts {
         let mut notice = update::startup_update_status();
         #[cfg(not(target_os = "windows"))]
         let mut notice = None;
-        let gpu = cc
-            .wgpu_render_state
-            .clone()
-            .and_then(|s| match GpuCanvas::new(s) {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    notice = Some(e);
-                    None
-                }
-            });
         let startup = std::env::args_os().nth(1).map(PathBuf::from);
         let new_map_window = startup.as_deref() == Some(Path::new("--new-map-window"));
         let new_window = new_map_window || startup.as_deref() == Some(Path::new("--new-window"));
@@ -621,7 +612,8 @@ impl BigThoughts {
             dock: None,
             outline_active: false,
             dark: false,
-            gpu,
+            gpu: None,
+            gpu_failed: false,
             icons: Icons::new(),
             graphics: Default::default(),
             fonts: Default::default(),
@@ -750,7 +742,7 @@ impl BigThoughts {
         }
     }
     fn push_undo(&mut self, entry: book::Edit) {
-        // Cap the number of cloned topic records as well as the number of edits.
+        // Bound history even when every edit changes the entire page.
         let max_steps = (120_000 / self.work.doc.topics.len().max(1)).clamp(4, 60);
         while self.undo.len() >= max_steps {
             self.undo.remove(0);
@@ -760,8 +752,12 @@ impl BigThoughts {
     fn snapshot(&mut self) {
         self.extra.clear();
         self.layout_cache = None;
+        let previous = self.undo.iter().rev().find_map(|edit| match edit {
+            book::Edit::Topic(snapshot, ..) => Some(snapshot),
+            _ => None,
+        });
         self.push_undo(book::Edit::Topic(
-            self.work.doc.clone(),
+            book::Snapshot::capture(&self.work.doc, previous),
             self.selected,
             self.focus,
         ));
@@ -781,13 +777,14 @@ impl BigThoughts {
             self.undo.pop()
         };
         match entry {
-            Some(book::Edit::Topic(mut doc, i, focus)) => {
-                self.work.pages.prune_missing_jumps(&mut doc);
+            Some(book::Edit::Topic(snapshot, i, focus)) => {
                 let before = book::Edit::Topic(
-                    std::mem::replace(&mut self.work.doc, doc),
+                    book::Snapshot::capture(&self.work.doc, Some(&snapshot)),
                     self.selected,
                     self.focus,
                 );
+                self.work.doc = snapshot.restore();
+                self.work.pages.prune_missing_jumps(&mut self.work.doc);
                 if redo {
                     self.undo.push(before);
                 } else {
@@ -3199,6 +3196,7 @@ impl BigThoughts {
                 Err(e) => {
                     self.notice = Some(e);
                     self.gpu = None;
+                    self.gpu_failed = true;
                 }
             }
         }
@@ -3992,7 +3990,7 @@ impl eframe::App for BigThoughts {
         self.clipboard_shortcuts(_ctx, raw);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.drawings.poll(&ctx) {
             self.layout_cache = None;
@@ -4012,6 +4010,24 @@ impl eframe::App for BigThoughts {
             return;
         }
         self.poll_tabs(&ctx);
+        // Vello keeps its render target and a pool of GPU buffers until dropped.
+        if !self.tabs.editing() {
+            self.gpu = None;
+            self.scene_cache = None;
+            self.math.borrow_mut().clear();
+            self.drawings.release_textures();
+        } else if self.gpu.is_none()
+            && !self.gpu_failed
+            && let Some(state) = frame.wgpu_render_state()
+        {
+            match GpuCanvas::new(state.clone()) {
+                Ok(gpu) => self.gpu = Some(gpu),
+                Err(error) => {
+                    self.gpu_failed = true;
+                    self.notice = Some(error);
+                }
+            }
+        }
         #[cfg(not(target_os = "android"))]
         {
             self.poll_api(&ctx);

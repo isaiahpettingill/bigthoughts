@@ -41,7 +41,7 @@ impl Cache {
             );
             false
         });
-        let limit = if cfg!(target_os = "android") { 48 } else { 128 } * 1024 * 1024;
+        let limit = if cfg!(target_os = "android") { 24 } else { 48 } * 1024 * 1024;
         if self.bytes > limit {
             let mut evict: Vec<_> = self
                 .entries

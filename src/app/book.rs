@@ -1,8 +1,79 @@
 use super::*;
+use std::rc::Rc;
+
+// Keep the live document mutable. Only history shares immutable records, so a
+// title edit costs one topic and an array of pointers, not another whole page.
+pub(super) struct Snapshot {
+    topics: Vec<Rc<document::Topic>>,
+    links: Vec<Rc<Value>>,
+    style: Rc<document::Obj>,
+    notes: Vec<Rc<Note>>,
+}
+
+fn share<T: PartialEq + Clone>(values: &[T], old: &[Rc<T>]) -> Vec<Rc<T>> {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            // Also match from the end after inserting or deleting a branch.
+            let aligned = old.get(i).filter(|v| v.as_ref() == value);
+            aligned
+                .or_else(|| {
+                    let j = old.len().checked_sub(values.len() - i)?;
+                    old.get(j).filter(|v| j != i && v.as_ref() == value)
+                })
+                .cloned()
+                .unwrap_or_else(|| Rc::new(value.clone()))
+        })
+        .collect()
+}
+
+impl Snapshot {
+    pub(super) fn capture(doc: &Document, previous: Option<&Self>) -> Self {
+        Self {
+            topics: share(&doc.topics, previous.map_or(&[], |s| s.topics.as_slice())),
+            links: share(&doc.links, previous.map_or(&[], |s| s.links.as_slice())),
+            notes: share(&doc.notes, previous.map_or(&[], |s| s.notes.as_slice())),
+            style: previous
+                .filter(|s| *s.style == doc.style)
+                .map(|s| s.style.clone())
+                .unwrap_or_else(|| Rc::new(doc.style.clone())),
+        }
+    }
+    pub(super) fn restore(self) -> Document {
+        Document {
+            topics: self.topics.into_iter().map(Rc::unwrap_or_clone).collect(),
+            links: self.links.into_iter().map(Rc::unwrap_or_clone).collect(),
+            notes: self.notes.into_iter().map(Rc::unwrap_or_clone).collect(),
+            style: Rc::unwrap_or_clone(self.style),
+        }
+    }
+}
+
+#[test]
+fn history_shares_unchanged_records_across_edits_and_insertions() {
+    let mut doc = Document::new();
+    doc.insert(1, 1, "Original");
+    doc.notes.push(Note {
+        id: "note".into(),
+        title: "Notes".into(),
+        body: "x".repeat(65536),
+    });
+    let original = doc.clone();
+    let first = Snapshot::capture(&doc, None);
+    doc.topics[0].title.push('!');
+    doc.insert(1, 1, "Inserted");
+    let second = Snapshot::capture(&doc, Some(&first));
+    assert!(Rc::ptr_eq(&first.notes[0], &second.notes[0]));
+    assert!(Rc::ptr_eq(&first.topics[1], &second.topics[2]));
+    assert!(!Rc::ptr_eq(&first.topics[0], &second.topics[0]));
+    assert_eq!(first.restore(), original);
+    assert_eq!(second.restore(), doc);
+}
 
 pub(super) type History = (Vec<Edit>, Vec<Edit>);
 pub(super) enum Edit {
-    Topic(Document, usize, usize),
+    Topic(Snapshot, usize, usize),
     CreatedPage { id: String, previous: String },
     RestorePage(Box<RemovedPage>),
     DeletedPage(Box<RemovedPage>),

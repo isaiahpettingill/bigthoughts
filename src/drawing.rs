@@ -117,13 +117,13 @@ static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| {
     library.std = Binding::detached(library.global.clone());
     LazyHash::new(library)
 });
-static FONT_BYTES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+static FONT_BYTES: LazyLock<Vec<Arc<Vec<u8>>>> = LazyLock::new(|| {
     let mut data: Vec<_> = eframe::egui::FontDefinitions::default()
         .font_data
         .values()
-        .map(|font| font.bytes().to_vec())
+        .map(|font| Arc::new(font.bytes().to_vec()))
         .collect();
-    data.push(latex_rust::STIX_TWO_MATH_OTF.to_vec());
+    data.push(Arc::new(latex_rust::STIX_TWO_MATH_OTF.to_vec()));
     data
 });
 static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
@@ -282,7 +282,7 @@ fn svg_labels(source: &str) -> Result<String, String> {
 static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = resvg::usvg::fontdb::Database::new();
     for data in &*FONT_BYTES {
-        db.load_font_data(data.clone());
+        db.load_font_source(resvg::usvg::fontdb::Source::Binary(data.clone()));
     }
     db.set_sans_serif_family("Ubuntu");
     db.set_serif_family("STIX Two Math");
@@ -365,7 +365,12 @@ fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
         )?
         .rendered()
         .to_owned(),
-        Kind::Typst | Kind::CeTz => typst(kind, source)?,
+        Kind::Typst | Kind::CeTz => {
+            let result = typst(kind, source);
+            // Keep finished SVGs, not the compiler's entire incremental history.
+            comemo::evict(1);
+            result?
+        }
     };
     if rendered.len() > 4 * 1024 * 1024 {
         return Err("Drawing is too large".into());

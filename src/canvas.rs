@@ -943,6 +943,7 @@ impl GpuCanvas {
             &state.device,
             vello::RendererOptions {
                 antialiasing_support: vello::AaSupport::area_only(),
+                num_init_threads: std::num::NonZeroUsize::new(2),
                 ..Default::default()
             },
         )

@@ -154,6 +154,7 @@ impl BigThoughts {
             self.finish_writer();
             self.commit();
             self.store_view();
+            self.graphics.clear();
             let state = Parked {
                 work: std::mem::replace(&mut self.work, self.tabs.placeholder.clone()),
                 history: (
@@ -197,7 +198,6 @@ impl BigThoughts {
                     self.sync.status.clear();
                 }
                 self.tabs.tabs[i].state = State::Active;
-                self.graphics.clear();
                 self.reset_active_page(ctx);
             }
             State::Dormant(path) => self.begin_tab_open(i, path, ctx),

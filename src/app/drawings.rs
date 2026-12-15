@@ -27,7 +27,8 @@ pub(super) struct Cache(std::rc::Rc<RefCell<Option<Worker>>>);
 impl Worker {
     fn start() -> Self {
         let (tx, queue) = mpsc::sync_channel::<Job>(12);
-        let (done, rx) = mpsc::channel::<Done>();
+        // Backpressure while minimized: never queue a whole map of RGBA buffers.
+        let (done, rx) = mpsc::sync_channel::<Done>(2);
         std::thread::spawn(move || {
             while let Ok(job) = queue.recv() {
                 let result = std::panic::catch_unwind(|| {
@@ -36,7 +37,7 @@ impl Worker {
                     let tree = usvg::Tree::from_str(&drawing.svg, &usvg::Options::default())
                         .map_err(|e| e.to_string())?;
                     let [w, h] = drawing.size;
-                    let scale = 960. / w.max(h);
+                    let scale = (768. / w.max(h)).min(2.5);
                     let (pw, ph) = (
                         (w * scale).ceil().max(1.) as u32,
                         (h * scale).ceil().max(1.) as u32,
@@ -75,6 +76,11 @@ impl Worker {
     }
 }
 impl Cache {
+    pub fn release_textures(&self) {
+        // Dropping the receiver also stops queued work. The shared SVG cache
+        // survives, so returning to a map doesn't require recompilation.
+        self.0.borrow_mut().take();
+    }
     /// Publish worker results before layout starts so geometry and painting see
     /// the same drawing sizes for the entire frame.
     pub fn poll(&self, ctx: &egui::Context) -> bool {
@@ -83,7 +89,12 @@ impl Cache {
             return false;
         };
         let mut changed = false;
-        while let Ok((key, state)) = worker.rx.try_recv() {
+        // Limit staging memory until egui uploads this frame's textures.
+        for _ in 0..2 {
+            let Ok((key, state)) = worker.rx.try_recv() else {
+                break;
+            };
+            ctx.request_repaint();
             if let Ok((_, size)) = &state {
                 if worker.sizes.len() >= 4096
                     && !worker.sizes.contains_key(&key)

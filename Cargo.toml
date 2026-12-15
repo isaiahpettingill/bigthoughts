@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 tylax = { version = "0.3.8", default-features = false }
+comemo = "0.5.1"
 typst = "=0.14.2"
 typst-svg = "=0.14.2"
 flate2 = "1"
