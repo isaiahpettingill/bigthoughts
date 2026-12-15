@@ -8,12 +8,56 @@ use std::{
 };
 
 pub fn expand(tex: &str) -> String {
-    expand_tex(tex, true)
+    expand_tex(tex, true, false)
 }
 pub fn expand_symbols(tex: &str) -> String {
-    expand_tex(tex, false)
+    expand_tex(tex, false, false)
 }
-fn expand_tex(tex: &str, normalize_environments: bool) -> String {
+
+// latex-rust lexes a text group with the same tokenizer as the surrounding
+// math. Escape its literal punctuation before parsing; leave every actual
+// subscript and alignment tab outside of the group untouched.
+fn text_group(input: &str, for_renderer: bool) -> Option<(usize, String)> {
+    let tail = input.trim_start();
+    let body = tail.strip_prefix('{')?;
+    let mut chars = body.char_indices();
+    let mut depth = 1;
+    let mut cooked = String::from("{");
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '\\' => {
+                cooked.push(c);
+                cooked.push(chars.next()?.1);
+            }
+            '{' => {
+                depth += 1;
+                cooked.push(c);
+            }
+            '}' => {
+                depth -= 1;
+                cooked.push(c);
+                if depth == 0 {
+                    return Some((input.len() - body.len() + index + 1, cooked));
+                }
+            }
+            '_' | '&' | '%' | '#' | '$' => {
+                cooked.push('\\');
+                cooked.push(c);
+            }
+            '^' if for_renderer => cooked.push_str(r"\^"),
+            '^' => cooked.push_str(r"\textasciicircum{}"),
+            '\n' | '\t' | '\r' => {
+                if !cooked.ends_with(' ') {
+                    cooked.push(' ');
+                }
+            }
+            _ => cooked.push(c),
+        }
+    }
+    None
+}
+
+fn expand_tex(tex: &str, normalize_environments: bool, for_renderer: bool) -> String {
     let mut expanded = String::new();
     let mut rest = tex;
     // The renderer knows the unstarred AMS environments. Mark their rows
@@ -44,6 +88,18 @@ fn expand_tex(tex: &str, normalize_environments: bool) -> String {
             continue;
         }
         let (command, suffix) = tail.split_at(len);
+        if matches!(command, "text" | "mbox" | "intertext" | "operatorname")
+            && let Some((consumed, group)) = text_group(suffix, for_renderer)
+        {
+            if let Some(row) = envs.last_mut() {
+                row.2 = true;
+            }
+            expanded.push('\\');
+            expanded.push_str(command);
+            expanded.push_str(&group);
+            rest = &suffix[consumed..];
+            continue;
+        }
         if normalize_environments
             && matches!(command, "begin" | "end")
             && let Some((name, consumed)) = crate::math_source::environment(suffix)
@@ -128,7 +184,7 @@ pub fn formula(tex: &str, inline: bool) -> Option<Drawing> {
             font_size_pt: latex_rust::Dim::from_i64(if inline { 13 } else { 17 }),
             color: latex_rust::Color::rgb(255, 255, 255),
         };
-        let ast = latex_rust::parse(&expand(tex)).ok()?;
+        let ast = latex_rust::parse(&expand_tex(tex, true, true)).ok()?;
         let font = MATH_FONT
             .get_or_init(|| MathFont::stix_two_math().ok())
             .as_ref()?;
@@ -429,6 +485,33 @@ mod tests {
                 .unwrap()
                 .style
                 .bold
+        );
+    }
+    #[test]
+    fn text_groups_render_categorical_identifiers_without_changing_math_subscripts() {
+        let expr = r"\hat y = \beta_0 + \beta_1 x_{\text{is_fish}}";
+        assert_eq!(
+            expand(expr),
+            r"\hat y = \beta_0 + \beta_1 x_{\text{is\_fish}}"
+        );
+        let drawing = formula(expr, true).unwrap();
+        assert_eq!(drawing.svg, formula(&expand(expr), true).unwrap().svg);
+        let title = format!("Given categorical variable `is_fish`, we get an lm with ${expr}$");
+        let box_ = typeset(&title, 16., 220., None).unwrap();
+        assert_eq!(
+            box_.runs
+                .iter()
+                .filter(|run| run.math == Some(true))
+                .count(),
+            1
+        );
+        assert!(formula(r"\text{50% & #1 ^ score}", true).is_some());
+        assert!(
+            formula(
+                r"\begin{cases}1 & \text{is_fish} \\ 0 & \text{otherwise}\end{cases}",
+                false
+            )
+            .is_some()
         );
     }
     #[test]
