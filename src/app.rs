@@ -270,6 +270,12 @@ fn title_format(
     format
 }
 
+fn math_text_job(text: &str, format: egui::TextFormat) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.keep_trailing_whitespace = true;
+    job
+}
+
 fn title_galley(
     p: &egui::Painter,
     text: &str,
@@ -442,6 +448,7 @@ mod filetypes;
 mod fonts;
 mod images;
 mod markdown;
+mod math_edit;
 mod placement;
 #[cfg(not(target_os = "android"))]
 mod print;
@@ -2848,6 +2855,11 @@ impl BigThoughts {
         let p = ui.painter_at(r);
         let ctx = ui.ctx().clone();
         let font_family = self.map_font_id(&ctx);
+        let bold_weight = self
+            .fonts
+            .current
+            .as_ref()
+            .and_then(|face| face.bold_weight);
         if self
             .layout_cache
             .as_ref()
@@ -2856,12 +2868,29 @@ impl BigThoughts {
             self.scene_cache = None;
             self.layout_cache = Some((
                 self.focus,
-                std::sync::Arc::new(Layout::with_typeface(
+                std::sync::Arc::new(Layout::with_text_width(
                     &self.work.doc,
                     self.focus,
                     self.draft.as_ref().map(|d| (d.index, d.text.as_str())),
                     None,
                     self.fonts.current.as_ref(),
+                    Some(&|topic, text, font, style| {
+                        let family = topic_font(&self.work.doc, topic, &font_family);
+                        let format = title_format(
+                            &self.work.doc,
+                            topic,
+                            &family,
+                            font,
+                            Color32::WHITE,
+                            style,
+                            false,
+                            false,
+                            bold_weight,
+                        );
+                        ctx.fonts_mut(|fonts| {
+                            fonts.layout_job(math_text_job(text, format)).size().x
+                        })
+                    }),
                 )),
             ));
         }
@@ -3130,11 +3159,6 @@ impl BigThoughts {
         let mut follow_inline = None;
         let mut jump_hit = None;
         let mut toggle_inline_task = None;
-        let bold_weight = self
-            .fonts
-            .current
-            .as_ref()
-            .and_then(|face| face.bold_weight);
         if self.jump_source.is_some() && hover {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         }
@@ -3509,7 +3533,7 @@ impl BigThoughts {
                         bold_weight,
                         color,
                     };
-                    match style.paint(&p, rich, body, font, inline_pointer) {
+                    match style.paint(&p, rich, body, font, inline_pointer, &self.math) {
                         Some(markdown::Hit::Link(url)) => activate_inline(&url),
                         Some(markdown::Hit::Task(byte)) => {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3548,11 +3572,10 @@ impl BigThoughts {
                                 false,
                                 bold_weight,
                             );
-                            let gal = p.layout_job(egui::text::LayoutJob::single_section(
-                                run.raw.clone(),
-                                format,
-                            ));
-                            let rect = Rect::from_center_size(center, gal.size());
+                            let gal = p.layout_job(math_text_job(&run.raw, format));
+                            let start =
+                                pos2(center.x - run.size.x * z / 2., center.y - gal.size().y / 2.);
+                            let rect = Rect::from_min_size(start, gal.size());
                             p.galley(rect.min, gal, color);
                             rect
                         };
@@ -3795,23 +3818,51 @@ impl BigThoughts {
             let family = topic_font(&self.work.doc, &self.work.doc.topics[d.index], &font_family);
             let formatted = markdown::prepare_edit(&ctx, id, &mut d.text);
             let base = egui::TextFormat::simple(FontId::new(font, family), ink);
+            let cursor = math_edit::cursor(&ctx, id);
+            let mut previews = Vec::new();
             let mut style = |ui: &Ui, text: &dyn egui::TextBuffer, width| {
-                writer::styled_input(ui, text, width, base.clone())
+                math_edit::layout(
+                    ui,
+                    text.as_str(),
+                    width,
+                    base.clone(),
+                    egui::Align::Center,
+                    cursor,
+                    &mut previews,
+                )
             };
-            let edit = ui.put(
-                box_rect,
-                egui::TextEdit::multiline(&mut d.text)
-                    .desired_rows(1)
-                    .return_key(self.keys.newline())
-                    .id(id)
-                    .cursor_at_end(true)
-                    .frame(egui::Frame::NONE)
-                    .margin(0)
-                    .align(egui::Align2::CENTER_CENTER)
-                    .text_color(ink)
-                    .layouter(&mut style)
-                    .desired_width(width),
+            let out = ui
+                .scope_builder(
+                    egui::UiBuilder::new().max_rect(box_rect).layout(
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                    ),
+                    |ui| {
+                        egui::TextEdit::multiline(&mut d.text)
+                            .desired_rows(1)
+                            .return_key(self.keys.newline())
+                            .id(id)
+                            .cursor_at_end(true)
+                            .frame(egui::Frame::NONE)
+                            .margin(0)
+                            .align(egui::Align2::CENTER_CENTER)
+                            .text_color(ink)
+                            .layouter(&mut style)
+                            .desired_width(width)
+                            .show(ui)
+                    },
+                )
+                .inner;
+            math_edit::paint(
+                ui,
+                &out,
+                &d.text,
+                cursor,
+                previews,
+                &self.math,
+                &base.font_id,
+                ink,
             );
+            let edit = out.response;
             if formatted || edit.changed() {
                 self.layout_cache = None;
                 ctx.request_repaint();

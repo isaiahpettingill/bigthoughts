@@ -12,6 +12,7 @@ enum Paint {
     Line([Pos2; 2]),
     Fill(Rect),
     Check(Rect, bool, usize),
+    Formula(Rect, egui::TextureHandle, Option<Arc<str>>),
 }
 
 pub(super) struct TopicStyle<'a> {
@@ -22,6 +23,87 @@ pub(super) struct TopicStyle<'a> {
     pub color: Color32,
 }
 impl TopicStyle<'_> {
+    fn typeset(
+        &self,
+        p: &egui::Painter,
+        cache: &writer::MathCache,
+        spans: Vec<crate::inline::Span<'_>>,
+        at: Pos2,
+        font: f32,
+        width: f32,
+        align: egui::Align,
+        bold: bool,
+        items: &mut Vec<Paint>,
+    ) -> f32 {
+        let format = |mut style: crate::inline::Style, link| {
+            style.bold |= bold;
+            title_format(
+                self.doc,
+                self.topic,
+                self.family,
+                font,
+                self.color,
+                style,
+                link,
+                false,
+                self.bold_weight,
+            )
+        };
+        if spans.iter().any(|s| s.math.is_some())
+            && let Some(box_) = crate::formula::typeset_shaped(
+                spans.iter().cloned(),
+                font,
+                width,
+                None,
+                Some(&|s, _, st| p.layout_job(math_text_job(s, format(st, false))).size().x),
+            )
+        {
+            let left = match align {
+                egui::Align::LEFT => at.x,
+                egui::Align::Center => at.x + (width - box_.size.x) / 2.,
+                egui::Align::RIGHT => at.x + width - box_.size.x,
+            };
+            let center = pos2(left + box_.size.x / 2., at.y + box_.size.y / 2.);
+            for run in box_.runs {
+                let pos = center + run.offset;
+                if let Some(inline) = run.math
+                    && let Some((tex, _)) = writer::texture(cache, p.ctx(), &run.raw, inline)
+                {
+                    items.push(Paint::Formula(
+                        Rect::from_center_size(pos, run.size),
+                        tex,
+                        run.link,
+                    ));
+                } else {
+                    let links = run.link.map_or_else(Vec::new, |url| {
+                        vec![TitleLink {
+                            chars: 0..run.raw.chars().count(),
+                            url,
+                        }]
+                    });
+                    let gal = p.layout_job(math_text_job(
+                        &run.raw,
+                        format(run.style, !links.is_empty()),
+                    ));
+                    items.push(Paint::Text(
+                        pos2(pos.x - run.size.x / 2., pos.y - gal.size().y / 2.),
+                        gal,
+                        links,
+                    ));
+                }
+            }
+            return box_.size.y;
+        }
+        let (gal, links) = title_spans(p, spans, "", font, width, align, self, bold);
+        let h = gal.size().y;
+        let x = match align {
+            egui::Align::LEFT => at.x,
+            egui::Align::Center => at.x + width / 2.,
+            egui::Align::RIGHT => at.x + width,
+        };
+        items.push(Paint::Text(pos2(x, at.y), gal, links));
+        h
+    }
     pub fn paint(
         &self,
         p: &egui::Painter,
@@ -29,6 +111,7 @@ impl TopicStyle<'_> {
         body: Rect,
         font: f32,
         pointer: Option<Pos2>,
+        math: &writer::MathCache,
     ) -> Option<Hit> {
         let width = body.width().max(10.);
         let gap = font * 0.25;
@@ -66,18 +149,19 @@ impl TopicStyle<'_> {
                         }
                         None => {}
                     }
-                    let (gal, links) = title_spans(
-                        p,
-                        line.spans,
-                        "",
-                        size,
-                        (width - inset).max(10.),
-                        egui::Align::LEFT,
-                        self,
-                        line.heading != 0,
-                    );
-                    let h = gal.size().y.max(size * 1.1);
-                    items.push(Paint::Text(pos2(inset, y), gal, links));
+                    let h = self
+                        .typeset(
+                            p,
+                            math,
+                            line.spans,
+                            pos2(inset, y),
+                            size,
+                            (width - inset).max(10.),
+                            egui::Align::LEFT,
+                            line.heading != 0,
+                            &mut items,
+                        )
+                        .max(size * 1.1);
                     y += h + gap;
                 }
                 Block::Table(table) => {
@@ -93,27 +177,23 @@ impl TopicStyle<'_> {
                         let mut height = font * 1.15;
                         let mut texts = vec![];
                         for (col, spans) in row.into_iter().enumerate().take(cols) {
-                            let (align, offset) = match table.align[col] {
-                                Alignment::Right => (egui::Align::RIGHT, cell_width - pad),
-                                Alignment::Center => (egui::Align::Center, cell_width / 2.),
-                                _ => (egui::Align::LEFT, pad),
+                            let align = match table.align[col] {
+                                Alignment::Right => egui::Align::RIGHT,
+                                Alignment::Center => egui::Align::Center,
+                                _ => egui::Align::LEFT,
                             };
-                            let (gal, links) = title_spans(
+                            let h = self.typeset(
                                 p,
+                                math,
                                 spans,
-                                "",
+                                pos2(col as f32 * cell_width + pad, y + pad),
                                 font,
                                 (cell_width - 2. * pad).max(1.),
                                 align,
-                                self,
                                 row_index == 0,
+                                &mut texts,
                             );
-                            height = height.max(gal.size().y);
-                            texts.push(Paint::Text(
-                                pos2(col as f32 * cell_width + offset, y + pad),
-                                gal,
-                                links,
-                            ));
+                            height = height.max(h);
                         }
                         height += 2. * pad;
                         if row_index == 0 || row_index % 2 == 0 {
@@ -148,6 +228,19 @@ impl TopicStyle<'_> {
                         hit = Some(Hit::Link(Arc::from(url)));
                     }
                     p.galley(at, gal, self.color);
+                }
+                Paint::Formula(rect, tex, link) => {
+                    let rect = rect.translate(origin);
+                    p.image(tex.id(), rect, UV, self.color);
+                    if let Some(url) = link {
+                        p.line_segment(
+                            [rect.left_bottom(), rect.right_bottom()],
+                            Stroke::new(1., self.color),
+                        );
+                        if pointer.is_some_and(|pos| rect.contains(pos)) {
+                            hit = Some(Hit::Link(url));
+                        }
+                    }
                 }
                 Paint::Line([a, b]) => {
                     p.line_segment(

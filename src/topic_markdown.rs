@@ -190,6 +190,12 @@ impl Rich<'_> {
         metrics: Option<&crate::map_font::Metrics<'_>>,
     ) -> f32 {
         let rows = |spans: &[Span<'_>], width: f32, font: f32| {
+            if spans.iter().any(|s| s.math.is_some())
+                && let Some(box_) =
+                    crate::formula::typeset_spans(spans.iter().cloned(), font, width, metrics)
+            {
+                return box_.size.y;
+            }
             let mut x = 0.;
             let mut lines = 1.;
             for span in spans {

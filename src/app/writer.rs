@@ -30,6 +30,20 @@ fn blocks(source: &str) -> Vec<String> {
             _ => {}
         }
     }
+    let (regions, open) = crate::math_source::regions(source);
+    for span in regions.iter().filter(|s| !s.inline) {
+        let from = span.source.start;
+        let to = span.source.end;
+        starts.retain(|&at| at <= from || at >= to);
+        starts.push(from);
+        // Keep the trailing newline(s) in the formula edit region.
+        let after = source[to..].trim_start_matches(['\r', '\n']);
+        starts.push(source.len() - after.len());
+    }
+    if let Some(from) = open {
+        starts.retain(|&at| at <= from);
+    }
+    starts.sort_unstable();
     starts.dedup();
     starts.push(source.len());
     starts
@@ -45,7 +59,7 @@ fn can_split(s: &str) -> bool {
     if s.starts_with("```") || s.starts_with("~~~") {
         return s.lines().count() > 1 && s.trim_end().ends_with(&s[..3]);
     }
-    if s.matches("$$").count() % 2 == 1 {
+    if crate::math_source::regions(s).1.is_some() {
         return false;
     }
     s.ends_with("\n\n")
@@ -66,9 +80,10 @@ pub(super) fn texture(
     let id = egui::Id::unique(("tex", tex, inline));
     let cached = cache.borrow().get(&id).cloned();
     cached.or_else(|| {
-        let (svg, size) = formula(tex, inline)?;
+        let drawing = formula(tex, inline)?;
+        let size = drawing.size;
         let edge = (size.max_elem() * 2.5).ceil().clamp(16., 1536.) as u32;
-        let texture = media::svg_texture(ctx, "TeX", svg.as_bytes(), edge).ok()?;
+        let texture = media::svg_texture(ctx, "TeX", drawing.svg.as_bytes(), edge).ok()?;
         let mut c = cache.borrow_mut();
         if c.len() >= 128
             || c.values().map(|(t, _)| t.byte_size()).sum::<usize>() + texture.byte_size()
@@ -80,14 +95,23 @@ pub(super) fn texture(
         Some((texture, size))
     })
 }
-fn math(cache: &MathCache, ui: &mut Ui, tex: &str, inline: bool) {
+fn math(cache: &MathCache, ui: &mut Ui, tex: &str, inline: bool) -> egui::Response {
     if let Some((t, size)) = texture(cache, ui.ctx(), tex, inline) {
         let size = size * (ui.max_rect().width() / size.x).min(1.);
         let color = ui.visuals().text_color();
-        ui.add(egui::Image::new((t.id(), size)).tint(color))
-            .on_hover_text(tex);
+        let image = egui::Image::new((t.id(), size))
+            .tint(color)
+            .sense(Sense::click());
+        if inline {
+            ui.add(image)
+        } else {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.add(image)
+            })
+            .inner
+        }
     } else {
-        ui.monospace(tex);
+        ui.add(egui::Label::new(egui::RichText::new(tex).monospace()).sense(Sense::click()))
     }
 }
 
@@ -111,7 +135,15 @@ pub(super) fn styled_input(
     width: f32,
     base: egui::TextFormat,
 ) -> std::sync::Arc<egui::Galley> {
-    let s = buffer.as_str();
+    let job = styled_job(ui, buffer.as_str(), width, base);
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+pub(super) fn styled_job(
+    ui: &Ui,
+    s: &str,
+    width: f32,
+    base: egui::TextFormat,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
     let mut muted = base.clone();
@@ -174,7 +206,7 @@ pub(super) fn styled_input(
         }
     }
     job.append(&s[pos..], 0., muted);
-    ui.fonts_mut(|f| f.layout_job(job))
+    job
 }
 
 pub(super) struct Writer {
@@ -367,6 +399,22 @@ impl Writer {
         self.caret(ctx, next, 0);
     }
     fn render(&mut self, ui: &mut Ui, i: usize) -> Option<String> {
+        let source = &self.parts[i];
+        let (regions, _) = crate::math_source::regions(source);
+        if let Some(region) = regions
+            .first()
+            .filter(|r| !r.inline && source.trim() == &source[r.source.clone()])
+        {
+            let response = if let Some(latex) = region.latex(source) {
+                math(&self.math, ui, &latex, false)
+            } else {
+                ui.label(egui::RichText::new(source).monospace())
+            };
+            if response.clicked() {
+                self.caret(ui.ctx(), i, end_of_text(source));
+            }
+            return None;
+        }
         if let Some(path) = self.parts[i]
             .trim()
             .strip_prefix("![](")
@@ -403,10 +451,49 @@ impl Writer {
         let cache = self.math.clone();
         let response = ui
             .push_id((self.session, i), |ui| {
-                CommonMarkViewer::new()
-                    .render_math_fn(Some(&move |ui, tex, inline| math(&cache, ui, tex, inline)))
-                    .show_mut(ui, &mut self.cache, &mut self.parts[i])
-                    .response
+                let render = move |ui: &mut Ui, tex: &str, inline| {
+                    math(&cache, ui, tex, inline);
+                };
+                let viewer = CommonMarkViewer::new().render_math_fn(Some(&render));
+                if regions.is_empty() {
+                    viewer
+                        .show_mut(ui, &mut self.cache, &mut self.parts[i])
+                        .response
+                } else {
+                    // Normalize only the preview. The editable part is always the exact original source.
+                    let mut preview = String::new();
+                    let mut copied = Vec::new();
+                    let mut end = 0;
+                    for region in regions {
+                        if let Some(latex) =
+                            region.latex(&self.parts[i]).filter(|s| !s.contains('$'))
+                        {
+                            let range = end..region.source.start;
+                            copied.push((preview.len(), range.clone()));
+                            preview.push_str(&self.parts[i][range]);
+                            end = region.source.end;
+                            let delim = if region.inline { "$" } else { "$$" };
+                            preview.push_str(delim);
+                            preview.push_str(&latex);
+                            preview.push_str(delim);
+                        }
+                    }
+                    let tail = end..self.parts[i].len();
+                    copied.push((preview.len(), tail.clone()));
+                    preview.push_str(&self.parts[i][tail]);
+                    let len = preview.len();
+                    let response = viewer.show_mut(ui, &mut self.cache, &mut preview).response;
+                    if response.changed() && preview.len() == len {
+                        // CommonMark mutates only the middle character of a task marker.
+                        // Mirror those changes in copied text, never in math replacements.
+                        for (at, range) in copied {
+                            if let Some(text) = preview.get(at..at + range.len()) {
+                                self.parts[i].replace_range(range, text);
+                            }
+                        }
+                    }
+                    response
+                }
             })
             .inner;
         for (url, clicked) in self.cache.link_hooks() {
@@ -513,22 +600,67 @@ impl Writer {
                     {
                         self.caret(ctx, 0, 0);
                     }
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.title)
-                            .id(title_id)
-                            .hint_text("Title")
-                            .font(egui::TextStyle::Heading)
-                            .desired_rows(1)
-                            .desired_width(f32::INFINITY)
-                            .frame(egui::Frame::NONE),
-                    );
+                    let title_font = egui::TextStyle::Heading.resolve(ui.style());
+                    let title_color = ui.visuals().text_color();
+                    let cursor = math_edit::cursor(ctx, title_id);
+                    let mut previews = Vec::new();
+                    let mut layout = |ui: &Ui, text: &dyn egui::TextBuffer, width| {
+                        math_edit::layout(
+                            ui,
+                            text.as_str(),
+                            width,
+                            egui::TextFormat::simple(title_font.clone(), title_color),
+                            egui::Align::LEFT,
+                            cursor,
+                            &mut previews,
+                        )
+                    };
+                    let mut editor = egui::TextEdit::multiline(&mut self.title)
+                        .id(title_id)
+                        .hint_text("Title")
+                        .font(egui::TextStyle::Heading)
+                        .desired_rows(1)
+                        .desired_width(f32::INFINITY)
+                        .frame(egui::Frame::NONE);
+                    if !self.source {
+                        editor = editor.layouter(&mut layout);
+                    }
+                    let out = editor.show(ui);
+                    if !self.source {
+                        math_edit::paint(
+                            ui,
+                            &out,
+                            &self.title,
+                            cursor,
+                            previews,
+                            &self.math,
+                            &title_font,
+                            title_color,
+                        );
+                    }
                     ui.add_space(8.);
                     let mut split = None;
                     for i in 0..self.parts.len() {
                         if self.active == Some(i) {
                             let id = self.field(i);
                             markdown::paste_link(ctx, id, &mut self.parts[i]);
-                            let mut layout = styled;
+                            let base = egui::TextFormat::simple(
+                                FontId::proportional(16.),
+                                ui.visuals().text_color(),
+                            );
+                            let cursor = math_edit::cursor(ctx, id);
+                            let mut previews = Vec::new();
+                            let mut layout = |ui: &Ui, text: &dyn egui::TextBuffer, width| {
+                                math_edit::layout(
+                                    ui,
+                                    text.as_str(),
+                                    width,
+                                    base.clone(),
+                                    egui::Align::LEFT,
+                                    cursor,
+                                    &mut previews,
+                                )
+                            };
                             let suffix = if self.source {
                                 String::new()
                             } else {
@@ -547,6 +679,18 @@ impl Writer {
                                 editor = editor.layouter(&mut layout);
                             }
                             let out = editor.show(ui);
+                            if !self.source {
+                                math_edit::paint(
+                                    ui,
+                                    &out,
+                                    &self.parts[i],
+                                    cursor,
+                                    previews,
+                                    &self.math,
+                                    &base.font_id,
+                                    base.color,
+                                );
+                            }
                             let entered_line = out.response.changed()
                                 && !self.source
                                 && self.parts[i].ends_with('\n')
@@ -564,17 +708,6 @@ impl Writer {
                             }
                             if entered_line {
                                 split = Some((i, suffix));
-                            }
-                            if !self.source && self.parts[i].contains('$') {
-                                for event in Parser::new_ext(&self.parts[i], Options::ENABLE_MATH) {
-                                    match event {
-                                        Event::InlineMath(tex) => math(&self.math, ui, &tex, true),
-                                        Event::DisplayMath(tex) => {
-                                            math(&self.math, ui, &tex, false)
-                                        }
-                                        _ => {}
-                                    }
-                                }
                             }
                             if out.response.lost_focus()
                                 && !entering
@@ -755,6 +888,24 @@ mod tests {
         assert_eq!(writer.parts[writer.active.unwrap()], " text");
     }
     #[test]
+    fn display_environments_are_single_edit_regions_and_never_rewrite_the_note() {
+        let source = "Lead text\n\n\\begin{align*}\na&=b \\\\ \n\nc&=d\n\\end{align*}\n\n%%\nalpha^2 +\nbeta^2\n%%\n\nMore";
+        let parts = blocks(source);
+        assert_eq!(parts.concat(), source);
+        assert!(
+            parts
+                .iter()
+                .any(|p| p.contains(r"\begin{align*}") && p.contains(r"\end{align*}"))
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|p| p.trim() == "%%\nalpha^2 +\nbeta^2\n%%")
+        );
+        assert!(!can_split("\\begin{align*}\na &= b\n"));
+        assert!(can_split("\\begin{align*}\na &= b\n\\end{align*}\n"));
+    }
+    #[test]
     fn live_lines_preserve_tables_lists_code_math_and_unicode() {
         let source = "魚\nnext\n\n```rs\nfoo\n\nbar\n```\n\n$$\na+b\n$$\n\n|A|B|\n|-|-|\n|x|y|\n";
         let parts = blocks(source);
@@ -772,7 +923,8 @@ mod tests {
     #[test]
     fn native_tex() {
         assert!(formula(r"\frac{1}{2} \int_a^b r^2 \d\theta", false).is_some());
-        let (s, size) = formula(r"\frac{\alpha}{\sqrt{x^2+1}}", true).unwrap();
+        let drawing = formula(r"\frac{\alpha}{\sqrt{x^2+1}}", true).unwrap();
+        let (s, size) = (drawing.svg, drawing.size);
         assert!(size.x > 3. && size.y > 10.);
         media::svg_check(s.as_bytes()).unwrap();
     }

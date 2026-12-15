@@ -10,6 +10,7 @@ mod import;
 mod inline;
 mod itmz;
 mod map_font;
+mod math_source;
 mod media;
 mod pages;
 mod picker;

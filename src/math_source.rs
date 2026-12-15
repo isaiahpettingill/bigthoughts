@@ -1,0 +1,346 @@
+//! Display math boundaries that CommonMark doesn't handle as a block.
+use pulldown_cmark::{Event, Options, Parser, Tag};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range};
+
+pub(crate) const MAX_TEX_BYTES: usize = 8192;
+
+pub(crate) fn environment(input: &str) -> Option<(&str, usize)> {
+    let tail = input.trim_start();
+    let group = tail.strip_prefix('{')?;
+    let (name, _) = group.split_once('}')?;
+    if name.is_empty()
+        || name.len() > 24
+        || !name.bytes().all(|c| c.is_ascii_alphabetic() || c == b'*')
+    {
+        return None;
+    }
+    Some((name, input.len() - tail.len() + name.len() + 2))
+}
+
+pub(crate) fn backend_environment(name: &str) -> Option<(&str, bool)> {
+    Some(match name {
+        "align*" => ("align", true),
+        "gather*" | "gathered" => ("gather", true),
+        "multline*" => ("multline", true),
+        "equation*" => ("equation", true),
+        "align" | "aligned" | "gather" | "multline" | "equation" | "split" | "array" | "cases"
+        | "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" => (name, false),
+        _ => return None,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Display {
+    pub source: Range<usize>,
+    pub tex: Range<usize>,
+    pub typst: bool,
+    pub inline: bool,
+}
+
+impl Display {
+    pub fn latex<'a>(&self, source: &'a str) -> Option<Cow<'a, str>> {
+        let text = source[self.tex.clone()].trim();
+        if self.typst {
+            typst_to_latex(text, self.inline).map(Cow::Owned)
+        } else {
+            Some(Cow::Borrowed(text))
+        }
+    }
+}
+
+type ConversionCache = HashMap<(String, bool), Option<String>>;
+thread_local! { static CONVERSIONS: RefCell<ConversionCache> = RefCell::new(HashMap::new()); }
+pub(crate) fn typst_to_latex(text: &str, inline: bool) -> Option<String> {
+    if text.is_empty() || text.len() > MAX_TEX_BYTES || text.contains(['#', '$']) {
+        return None;
+    }
+    let key = (text.to_owned(), inline);
+    if let Some(result) = CONVERSIONS.with_borrow(|c| c.get(&key).cloned()) {
+        return result;
+    }
+    let options = if inline {
+        tylax::T2LOptions::inline_math()
+    } else {
+        tylax::T2LOptions::block_math()
+    };
+    let raw = tylax::typst_to_latex_with_options(text, &options);
+    let raw = raw.trim();
+    let result = (!raw.is_empty() && crate::formula::allowed(raw)).then(|| raw.to_owned());
+    CONVERSIONS.with_borrow_mut(|c| {
+        if c.len() >= 96 {
+            c.clear();
+        }
+        c.insert(key, result.clone());
+    });
+    result
+}
+
+/// Also include CommonMark's `$…$` spans for editing.
+pub(crate) fn all(source: &str) -> Vec<Display> {
+    let mut items = regions(source).0;
+    if source.contains('$') {
+        let mut spans: Vec<_> =
+            Parser::new_ext(source, Options::ENABLE_MATH | Options::ENABLE_TABLES)
+                .into_offset_iter()
+                .filter_map(|(event, source)| {
+                    let (inline, fence) = match event {
+                        Event::InlineMath(_) => (true, 1),
+                        Event::DisplayMath(_) => (false, 2),
+                        _ => return None,
+                    };
+                    if items
+                        .iter()
+                        .any(|r| r.source.start < source.end && source.start < r.source.end)
+                    {
+                        return None;
+                    }
+                    let tex = source.start + fence..source.end - fence;
+                    Some(Display {
+                        source,
+                        tex,
+                        typst: false,
+                        inline,
+                    })
+                })
+                .collect();
+        items.append(&mut spans);
+        items.sort_unstable_by_key(|r| r.source.start);
+    }
+    items
+}
+
+pub(crate) fn open_at(prefix: &str) -> Option<Display> {
+    let anchor = prefix.len();
+    let (_, open) = regions(prefix);
+    if let Some(start) = open {
+        let text = &prefix[start..];
+        let typst = text.starts_with("%%");
+        let inline = text.starts_with(r"\(") || (typst && !text.contains(['\n', '\r']));
+        let from = start + if text.starts_with(r"\begin") { 0 } else { 2 };
+        return Some(Display {
+            source: start..anchor,
+            tex: from..anchor,
+            typst,
+            inline,
+        });
+    }
+    let line = prefix.rsplit('\n').next()?;
+    let offset = anchor - line.len();
+    let start = line
+        .match_indices('$')
+        .map(|(s, _)| offset + s)
+        .rfind(|&s| {
+            !escaped(prefix, s)
+                && prefix.as_bytes().get(s + 1) != Some(&b'$')
+                && (s == 0 || prefix.as_bytes()[s - 1] != b'$')
+        })?;
+    if start + 1 == anchor
+        || prefix[start + 1..].starts_with(char::is_whitespace)
+        || all(prefix).iter().any(|r| r.source.contains(&start))
+    {
+        return None;
+    }
+    if line[..start - offset].matches('`').count() % 2 != 0
+        || Parser::new_ext(prefix, Options::empty())
+            .into_offset_iter()
+            .any(|(event, range)| {
+                range.contains(&start)
+                    && matches!(
+                        event,
+                        Event::Start(Tag::CodeBlock(_))
+                            | Event::Code(_)
+                            | Event::Html(_)
+                            | Event::InlineHtml(_)
+                    )
+            })
+    {
+        return None;
+    }
+    Some(Display {
+        source: start..anchor,
+        tex: start + 1..anchor,
+        typst: false,
+        inline: true,
+    })
+}
+
+fn escaped(source: &str, at: usize) -> bool {
+    source.as_bytes()[..at]
+        .iter()
+        .rev()
+        .take_while(|&&c| c == b'\\')
+        .count()
+        % 2
+        != 0
+}
+fn pair(source: &str, at: usize, delimiter: u8) -> bool {
+    let bytes = source.as_bytes();
+    bytes.get(at..at + 2) == Some(&[delimiter; 2][..])
+        && (at == 0 || bytes[at - 1] != delimiter)
+        && bytes.get(at + 2) != Some(&delimiter)
+        && !escaped(source, at)
+}
+fn env_end(source: &str, from: usize, name: &str) -> Option<usize> {
+    let mut names = vec![name];
+    for (at, _) in source[from..].match_indices('\\') {
+        let at = at + from;
+        if escaped(source, at) {
+            continue;
+        }
+        let tail = &source[at + 1..];
+        if let Some(rest) = tail.strip_prefix("begin").and_then(environment) {
+            if names.len() >= 24 {
+                return None;
+            }
+            names.push(rest.0);
+        } else if let Some((end, len)) = tail.strip_prefix("end").and_then(environment) {
+            if names.pop()? != end {
+                return None;
+            }
+            if names.is_empty() {
+                return Some(at + 4 + len);
+            }
+        }
+    }
+    None
+}
+
+/// `(complete blocks, an open block at the end)`. Byte offsets always refer to the original source.
+pub(crate) fn regions(source: &str) -> (Vec<Display>, Option<usize>) {
+    if !source.contains("$$")
+        && !source.contains(r"\[")
+        && !source.contains(r"\(")
+        && !source.contains(r"\begin")
+        && !source.contains("%%")
+    {
+        return (vec![], None);
+    }
+    let mut protected: Vec<_> =
+        Parser::new_ext(source, Options::ENABLE_MATH | Options::ENABLE_TABLES)
+            .into_offset_iter()
+            .filter_map(|(e, range)| {
+                matches!(
+                    e,
+                    Event::Code(_)
+                        | Event::InlineMath(_)
+                        | Event::Html(_)
+                        | Event::InlineHtml(_)
+                        | Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. })
+                )
+                .then_some(range)
+            })
+            .collect();
+    protected.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut shields: Vec<Range<usize>> = Vec::new();
+    for range in protected {
+        if let Some(last) = shields.last_mut().filter(|r| r.end >= range.start) {
+            last.end = last.end.max(range.end);
+        } else {
+            shields.push(range);
+        }
+    }
+    let protected = |at| {
+        shields
+            .get(shields.partition_point(|r| r.end <= at))
+            .is_some_and(|r| r.contains(&at))
+    };
+    let mut result = Vec::new();
+    let mut from = 0;
+    let mut open = None;
+    for (at, _) in source.match_indices(['$', '\\', '%']) {
+        if at < from || protected(at) {
+            continue;
+        }
+        let end_limit = source.floor_char_boundary((at + MAX_TEX_BYTES + 4).min(source.len()));
+        let limited = &source[..end_limit];
+        let tail = &limited[at..];
+        let block = if pair(source, at, b'%') {
+            tail[2..]
+                .match_indices("%%")
+                .map(|(n, _)| at + 2 + n)
+                .find(|&n| pair(source, n, b'%'))
+                .map(|end| Display {
+                    source: at..end + 2,
+                    tex: at + 2..end,
+                    typst: true,
+                    inline: !source[at + 2..end].contains(['\n', '\r']),
+                })
+        } else if pair(source, at, b'$') {
+            tail[2..]
+                .match_indices("$$")
+                .map(|(n, _)| at + 2 + n)
+                .find(|&n| pair(source, n, b'$'))
+                .map(|end| Display {
+                    source: at..end + 2,
+                    tex: at + 2..end,
+                    typst: false,
+                    inline: false,
+                })
+        } else if let Some(body) = tail.strip_prefix(r"\(").filter(|_| !escaped(source, at)) {
+            body.match_indices(r"\)")
+                .map(|(n, _)| at + 2 + n)
+                .find(|&n| !escaped(source, n))
+                .map(|end| Display {
+                    source: at..end + 2,
+                    tex: at + 2..end,
+                    typst: false,
+                    inline: true,
+                })
+        } else if let Some(body) = tail.strip_prefix(r"\[").filter(|_| !escaped(source, at)) {
+            body.match_indices(r"\]")
+                .map(|(n, _)| at + 2 + n)
+                .find(|&n| !escaped(source, n))
+                .map(|end| Display {
+                    source: at..end + 2,
+                    tex: at + 2..end,
+                    typst: false,
+                    inline: false,
+                })
+        } else if let Some((name, len)) = tail
+            .strip_prefix(r"\begin")
+            .filter(|_| !escaped(source, at))
+            .and_then(environment)
+            && backend_environment(name).is_some()
+        {
+            env_end(limited, at + 6 + len, name).map(|end| Display {
+                source: at..end,
+                tex: at..end,
+                typst: false,
+                inline: false,
+            })
+        } else {
+            continue;
+        };
+        if let Some(block) = block {
+            from = block.source.end;
+            result.push(block);
+        } else if end_limit == source.len() {
+            open = Some(at);
+            break;
+        }
+    }
+    (result, open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn display_offsets_protect_literals_and_accept_nested_environments() {
+        let s = "`\\begin{align*}a\\end{align*}`\n\n```tex\n\\[x\\]\n```\n\\begin{align*}\r\nf &= \\begin{cases}1 & x>0 \\\\ 0 & x=0\\end{cases} \\\\ \r\ng &= 0\r\n\\end{align*}\n\n\\[y=2\\]";
+        let (blocks, open) = regions(s);
+        assert_eq!(open, None);
+        assert_eq!(blocks.len(), 2);
+        assert!(s[blocks[0].tex.clone()].contains(r"\end{cases}"));
+        assert_eq!(&s[blocks[1].tex.clone()], "y=2");
+        assert_eq!(regions("Prelude\n\\begin{gather*}\nx\n").1, Some(8));
+    }
+    #[test]
+    fn display_dollars_can_cross_blank_lines_without_eating_inline_math() {
+        let s = "$x$ and $$\ny\\\\\n\nz\n$$ then $w$";
+        let (blocks, open) = regions(s);
+        assert!(open.is_none());
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(s[blocks[0].tex.clone()].trim(), "y\\\\\n\nz");
+    }
+}

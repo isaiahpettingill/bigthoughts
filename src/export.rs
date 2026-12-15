@@ -7,10 +7,12 @@ use crate::{
 use base64::Engine;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fmt::Write as _, io::Write, path::Path};
+mod latex;
 mod portable;
 mod typst;
-pub const FORMATS: [(&str, &str); 10] = [
+pub const FORMATS: [(&str, &str); 11] = [
     ("Typst", "typ"),
+    ("LaTeX", "tex"),
     ("BigThoughts map", "bts"),
     ("iThoughts (partial)", "itmz"),
     ("Markdown outline", "md"),
@@ -324,9 +326,10 @@ fn svg(
             for run in &lines.runs {
                 let pos = body.center() + run.offset;
                 if let Some(inline) = run.math
-                    && let Some((svg, _)) = crate::formula::formula(&run.raw, inline)
+                    && let Some(drawing) = crate::formula::formula(&run.raw, inline)
                 {
-                    let tinted = svg
+                    let tinted = drawing
+                        .svg
                         .replace("#ffffff", &text_color)
                         .replace("#FFFFFF", &text_color);
                     let image = base64::engine::general_purpose::STANDARD.encode(tinted.as_bytes());
@@ -341,9 +344,11 @@ fn svg(
                 } else {
                     let _ = write!(
                         s,
-                        r#"<text x="{}" y="{}" text-anchor="middle" font-family="{family}" font-size="{font}" fill="{text_color}">{}</text>"#,
-                        pos.x,
-                        pos.y + font * 0.35,
+                        r#"<text xml:space="preserve" x="{}" y="{}" text-anchor="start" font-family="{family}" font-size="{font}" fill="{text_color}" font-weight="{}" font-style="{}">{}</text>"#,
+                        pos.x - run.size.x / 2.,
+                        pos.y + font * 0.33,
+                        if run.style.bold { "bold" } else { "normal" },
+                        if run.style.italic { "italic" } else { "normal" },
                         esc(&run.raw)
                     );
                 }
@@ -395,6 +400,9 @@ fn svg(
 fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
     if ext == "typ" {
         return Ok(typst::document(&w.doc).into_bytes());
+    }
+    if ext == "tex" {
+        return Ok(latex::document(&w.doc).into_bytes());
     }
     if ext == "itmz" {
         return portable::itmz(w);
@@ -511,6 +519,31 @@ pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn math_exports_cover_both_languages_and_render_display_equations() {
+        let mut w = Workspace::fresh(Document::new()).unwrap();
+        w.doc.topics[0].title = "%% alpha^2 %%".into();
+        w.doc.insert(
+            1,
+            1,
+            r"\begin{align*} x &= \frac{1}{2} \\ y &= \sqrt{3} \end{align*}",
+        );
+        let svg = String::from_utf8(bytes(&w, "svg").unwrap()).unwrap();
+        assert_eq!(svg.matches("data:image/svg+xml;base64,").count(), 2);
+        assert!(!svg.contains(r"\begin{align*}"));
+        let tex = String::from_utf8(bytes(&w, "tex").unwrap()).unwrap();
+        assert!(
+            tex.contains(r"\(\alpha^2\)") && tex.contains(r"\notag"),
+            "{tex}"
+        );
+        let typ = String::from_utf8(bytes(&w, "typ").unwrap()).unwrap();
+        assert!(
+            typ.contains("$alpha^2$")
+                && typ.contains("sqrt(3)")
+                && !typ.contains(r"\begin{align*}"),
+            "{typ}"
+        );
+    }
     #[test]
     fn exports_use_the_embedded_map_font() {
         let mut w = Workspace::fresh(Document::new()).unwrap();

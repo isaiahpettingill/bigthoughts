@@ -20,9 +20,27 @@ fn quoted(s: &str) -> String {
 }
 fn math(s: &mut String, tex: &str, inline: bool) {
     if crate::formula::allowed(tex) && !tex.contains(['#', '$']) {
-        let result = tylax::latex_to_typst(&crate::formula::expand(tex.trim()));
+        let result = tylax::latex_to_typst(&crate::formula::expand_symbols(tex.trim()));
         let converted = result.trim();
-        if !converted.is_empty() && !converted.contains(['#', '$', '\n']) {
+        // Tylax wraps top-level AMS environments. Accept only the math payload,
+        // never Typst code interpolated from a document.
+        let converted = if !inline {
+            let inner = converted
+                .strip_prefix("#math.equation(block: true, numbering: none)[")
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(converted)
+                .trim();
+            inner
+                .strip_prefix('$')
+                .and_then(|s| s.strip_suffix('$'))
+                .map_or(inner, str::trim)
+        } else {
+            converted
+        };
+        if !converted.is_empty()
+            && !converted.contains(['#', '$'])
+            && (!inline || !converted.contains('\n'))
+        {
             let gap = if inline { "" } else { " " };
             let _ = write!(s, "${gap}{converted}{gap}$");
             return;
@@ -31,14 +49,50 @@ fn math(s: &mut String, tex: &str, inline: bool) {
     let _ = write!(s, "#raw({})", quoted(tex));
 }
 fn markdown(s: &mut String, source: &str) {
+    let mut end = 0;
+    for region in crate::math_source::regions(source).0 {
+        adjacent_markdown(s, &source[end..region.source.start]);
+        let tex = source[region.tex.clone()].trim();
+        if region.typst {
+            if crate::math_source::typst_to_latex(tex, region.inline).is_some() {
+                let gap = if region.inline { "" } else { " " };
+                let _ = write!(s, "${gap}{tex}{gap}$");
+            } else {
+                let _ = write!(s, "#raw({})", quoted(&source[region.source.clone()]));
+            }
+        } else {
+            math(s, tex, region.inline);
+        }
+        end = region.source.end;
+    }
+    if end == 0 {
+        commonmark(s, source);
+    } else {
+        adjacent_markdown(s, &source[end..]);
+    }
+}
+fn adjacent_markdown(s: &mut String, source: &str) {
+    let leading = source.trim_start_matches([' ', '\t']);
+    let body = leading.trim_end_matches([' ', '\t']);
+    if leading.len() < source.len() {
+        s.push(' ');
+    }
+    commonmark(s, body);
+    if body.len() < leading.len() {
+        s.push(' ');
+    }
+}
+fn commonmark(s: &mut String, source: &str) {
     let mut code = false;
-    for ev in Parser::new_ext(
+    for (ev, range) in Parser::new_ext(
         source,
         Options::ENABLE_MATH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TABLES,
-    ) {
+    )
+    .into_offset_iter()
+    {
         match ev {
             Event::InlineMath(tex) => math(s, &tex, true),
             Event::DisplayMath(tex) => math(s, &tex, false),
@@ -63,9 +117,10 @@ fn markdown(s: &mut String, source: &str) {
             Event::Start(Tag::Item) => s.push_str("\n- "),
             Event::TaskListMarker(done) => s.push_str(if done { "☑ " } else { "☐ " }),
             Event::End(TagEnd::TableCell) => s.push_str("  "),
-            Event::End(TagEnd::Paragraph | TagEnd::TableRow | TagEnd::List(_)) => {
+            Event::End(TagEnd::Paragraph) if range.end < source.trim_end().len() => {
                 s.push_str("\n\n")
             }
+            Event::End(TagEnd::TableRow | TagEnd::List(_)) => s.push_str("\n\n"),
             Event::HardBreak | Event::SoftBreak => s.push_str("#linebreak()"),
             _ => {}
         }

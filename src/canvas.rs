@@ -320,6 +320,8 @@ pub(crate) fn branch_color(
         })
 }
 
+pub(crate) type TopicTextWidth<'a> = dyn Fn(&Topic, &str, f32, crate::inline::Style) -> f32 + 'a;
+
 impl Layout {
     #[cfg(test)]
     pub fn build(doc: &Document, focus: usize) -> Self {
@@ -335,6 +337,16 @@ impl Layout {
         draft: Option<(usize, &str)>,
         reveal: Option<usize>,
         typeface: Option<&crate::map_font::Typeface>,
+    ) -> Self {
+        Self::with_text_width(doc, focus, draft, reveal, typeface, None)
+    }
+    pub(crate) fn with_text_width(
+        doc: &Document,
+        focus: usize,
+        draft: Option<(usize, &str)>,
+        reveal: Option<usize>,
+        typeface: Option<&crate::map_font::Typeface>,
+        text_width: Option<&TopicTextWidth<'_>>,
     ) -> Self {
         let face = typeface.and_then(|font| font.metrics());
         let root = focus.min(doc.topics.len() - 1);
@@ -452,19 +464,29 @@ impl Layout {
                     .filter(|(idx, _)| i == *idx)
                     .map_or(t.title.as_str(), |(_, s)| s),
             );
-            let formula = if rich.is_some() || draft.is_some_and(|(idx, _)| i == idx) {
+            let has_math_regions = || !crate::math_source::regions(title).0.is_empty();
+            let formula = if (rich.is_some() && !has_math_regions())
+                || draft.is_some_and(|(idx, _)| i == idx)
+            {
                 None
             } else {
-                crate::formula::typeset(
-                    title,
-                    text_size(doc, t),
-                    style(doc, t, "textWidth")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(220.)
-                        .clamp(48., 1200.) as f32,
-                    face,
-                )
+                let width = style(doc, t, "textWidth")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(220.)
+                    .clamp(48., 1200.) as f32;
+                if let Some(text_width) = text_width {
+                    crate::formula::typeset_measured(
+                        title,
+                        text_size(doc, t),
+                        width,
+                        face,
+                        Some(&|s, f, st| text_width(t, s, f, st)),
+                    )
+                } else {
+                    crate::formula::typeset(title, text_size(doc, t), width, face)
+                }
             };
+            let rich = rich.filter(|_| formula.is_none());
             let size = geometry::outer(
                 size(doc, t, title, formula.as_ref(), rich.as_ref(), face),
                 shape(doc, t),

@@ -10,6 +10,7 @@ pub struct Style {
     pub code: bool,
 }
 
+#[derive(Clone)]
 pub struct Span<'a> {
     pub text: CowStr<'a>,
     pub style: Style,
@@ -214,6 +215,73 @@ fn plain_math(line: &str) -> Option<String> {
 }
 
 pub fn spans(source: &str) -> impl Iterator<Item = Span<'_>> {
+    let mut end = 0;
+    let mut parts = Vec::new();
+    for region in crate::math_source::regions(source)
+        .0
+        .into_iter()
+        .filter(|r| !r.inline)
+    {
+        if end < region.source.start {
+            parts.push((end..region.source.start, None));
+        }
+        end = region.source.end;
+        parts.push((region.source.clone(), Some(region)));
+    }
+    if end < source.len() {
+        parts.push((end..source.len(), None));
+    }
+    parts.into_iter().flat_map(
+        move |(range, region)| -> Box<dyn Iterator<Item = Span<'_>>> {
+            if let Some(region) = region {
+                let latex = region.latex(source);
+                let math = latex.as_ref().map(|_| region.inline);
+                let text = match latex {
+                    Some(std::borrow::Cow::Owned(s)) => s.into(),
+                    Some(std::borrow::Cow::Borrowed(s)) => s.into(),
+                    None => (&source[range]).into(),
+                };
+                Box::new(std::iter::once(Span {
+                    text,
+                    style: Style::default(),
+                    link: None,
+                    math,
+                }))
+            } else {
+                Box::new(plain_spans(&source[range]))
+            }
+        },
+    )
+}
+
+fn inline_markdown(line: &str) -> Option<String> {
+    let mut prepared = String::new();
+    let mut end = 0;
+    for region in crate::math_source::regions(line)
+        .0
+        .into_iter()
+        .filter(|r| r.inline)
+    {
+        let Some(tex) = region
+            .latex(line)
+            .filter(|s| !s.is_empty() && !s.contains('$'))
+        else {
+            continue;
+        };
+        prepared.push_str(&line[end..region.source.start]);
+        prepared.push('$');
+        prepared.push_str(&tex);
+        prepared.push('$');
+        end = region.source.end;
+    }
+    if end == 0 {
+        return plain_math(line);
+    }
+    prepared.push_str(&line[end..]);
+    Some(plain_math(&prepared).unwrap_or(prepared))
+}
+
+fn plain_spans(source: &str) -> impl Iterator<Item = Span<'_>> {
     let mut inline = Inline::default();
     // Preserve explicit blank lines in plain topic titles.
     source
@@ -221,7 +289,7 @@ pub fn spans(source: &str) -> impl Iterator<Item = Span<'_>> {
         .enumerate()
         .flat_map(|(i, line)| {
             let events: Box<dyn Iterator<Item = Event<'_>>> =
-                if let Some(normalized) = plain_math(line) {
+                if let Some(normalized) = inline_markdown(line) {
                     Box::new(
                         Parser::new_ext(&normalized, OPTIONS)
                             .map(Event::into_static)
