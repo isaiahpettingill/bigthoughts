@@ -76,6 +76,45 @@ impl Pages {
         self.active = to;
         true
     }
+    pub fn remove(&mut self, doc: &mut Document, id: &str) -> Option<Page> {
+        let index = self.find(id).filter(|_| self.items.len() > 1)?;
+        if index == self.active {
+            let adjacent = if index + 1 < self.items.len() {
+                index + 1
+            } else {
+                index - 1
+            };
+            if !self.turn(doc, adjacent) {
+                return None;
+            }
+        }
+        let removed = self.items.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+        remove_links_to(doc, id);
+        for page in &mut self.items {
+            if let Some(doc) = &mut page.doc {
+                remove_links_to(doc, id);
+            }
+        }
+        Some(removed)
+    }
+    pub fn prune_missing_jumps(&self, doc: &mut Document) {
+        filter_jump_links(doc, |link| {
+            link["page"]
+                .as_str()
+                .is_some_and(|id| self.find(id).is_some())
+        });
+    }
+    pub fn restore(&mut self, page: Page, index: usize) -> usize {
+        let index = index.min(self.items.len());
+        self.items.insert(index, page);
+        if index <= self.active {
+            self.active += 1;
+        }
+        index
+    }
     pub fn docs<'a>(&'a self, current: &'a Document) -> impl Iterator<Item = &'a Document> {
         self.items.iter().map(|p| p.doc.as_ref().unwrap_or(current))
     }
@@ -150,10 +189,88 @@ impl Pages {
     }
 }
 
+fn remove_links_to(doc: &mut Document, page_id: &str) {
+    filter_jump_links(doc, |link| link["page"] != page_id);
+}
+fn filter_jump_links(doc: &mut Document, mut keep: impl FnMut(&Value) -> bool) {
+    for topic in &mut doc.topics {
+        if let Some(links) = topic
+            .fields
+            .get_mut("jumpLinks")
+            .and_then(Value::as_array_mut)
+        {
+            links.retain(&mut keep);
+            if links.is_empty() {
+                topic.fields.shift_remove("jumpLinks");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::Workspace;
+
+    #[test]
+    fn deleting_a_page_preserves_the_selected_map_and_cleans_incoming_jumps() {
+        let mut w = Workspace::fresh(Document::new()).unwrap();
+        w.doc.topics[0].title = "First".into();
+        let mut second = Document::new();
+        second.topics[0].title = "Second".into();
+        let mut third = Document::new();
+        third.topics[0].title = "Third".into();
+        let second_index = w.pages.add(second).unwrap();
+        let second = w.pages.items[second_index].id.clone();
+        let third_index = w.pages.add(third).unwrap();
+        let third = w.pages.items[third_index].id.clone();
+        w.doc.topics[0].fields.insert(
+            "jumpLinks".into(),
+            json!([{"page":second,"topic":"root"},{"page":third,"topic":"root"}]),
+        );
+        assert!(w.pages.turn(&mut w.doc, second_index));
+        assert!(w.pages.remove(&mut w.doc, "page-1").is_some());
+        assert_eq!(w.pages.id(), second);
+        assert_eq!(w.doc.topics[0].title, "Second");
+        assert!(w.pages.turn(&mut w.doc, 1));
+        w.doc.topics[0].fields.insert(
+            "jumpLinks".into(),
+            json!([{"page":second,"topic":"root"},{"page":third,"topic":"root"}]),
+        );
+        assert!(w.pages.remove(&mut w.doc, &second).is_some());
+        assert_eq!(w.pages.id(), third);
+        assert_eq!(
+            w.doc.topics[0].fields["jumpLinks"],
+            json!([{"page":third,"topic":"root"}])
+        );
+        assert!(w.pages.remove(&mut w.doc, &third).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remaining.bts");
+        w.save_as(&path).unwrap();
+        let reopened = Workspace::open(&path).unwrap();
+        assert_eq!(reopened.pages.id(), third);
+        assert_eq!(reopened.doc.topics[0].title, "Third");
+    }
+
+    #[test]
+    fn deleting_the_active_page_selects_the_next_or_previous_page() {
+        let mut pages = Pages::default();
+        let mut active = Document::new();
+        let two = pages.add(Document::new()).unwrap();
+        let three = pages.add(Document::new()).unwrap();
+        let second = pages.items[two].id.clone();
+        let third = pages.items[three].id.clone();
+        assert!(pages.turn(&mut active, two));
+        let removed = pages.remove(&mut active, &second).unwrap();
+        assert_eq!(pages.id(), third);
+        assert!(pages.remove(&mut active, &third).is_some());
+        assert_eq!(pages.id(), "page-1");
+        assert!(!pages.is_book());
+        let restored = pages.restore(removed, 1);
+        assert_eq!(pages.id(), "page-1");
+        assert!(pages.turn(&mut active, restored));
+        assert_eq!(pages.id(), second);
+    }
 
     #[test]
     fn workbook_round_trip_keeps_page_ids_media_fonts_and_jump_targets() {

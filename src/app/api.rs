@@ -462,6 +462,7 @@ impl BigThoughts {
             || self.drag.is_some()
             || self.resize.is_some()
             || self.page_rename.is_some()
+            || self.page_delete.is_some()
             || self.keys.open
             || self.fonts.open
             || self.closing

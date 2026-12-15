@@ -515,6 +515,8 @@ pub struct BigThoughts {
     tabs: tabs::Tabs,
     page_history: HashMap<String, book::History>,
     page_rename: Option<(usize, String)>,
+    page_delete: Option<String>,
+    page_tab_focus: Option<(egui::Id, String)>,
     jump_source: Option<(String, String)>,
     summary: Option<(std::time::Instant, book::Stats)>,
     #[cfg(not(target_os = "android"))]
@@ -534,8 +536,8 @@ pub struct BigThoughts {
     fonts: fonts::Fonts,
     playing: HashMap<String, Play>,
     draft: Option<Draft>,
-    undo: Vec<(Document, usize, usize)>,
-    redo: Vec<(Document, usize, usize)>,
+    undo: Vec<book::Edit>,
+    redo: Vec<book::Edit>,
     notice: Option<String>,
     pending: Option<Action>,
     closing: bool,
@@ -591,6 +593,8 @@ impl BigThoughts {
             work,
             page_history: Default::default(),
             page_rename: None,
+            page_delete: None,
+            page_tab_focus: None,
             jump_source: None,
             summary: None,
             #[cfg(not(target_os = "android"))]
@@ -744,8 +748,11 @@ impl BigThoughts {
         while self.undo.len() >= max_steps {
             self.undo.remove(0);
         }
-        self.undo
-            .push((self.work.doc.clone(), self.selected, self.focus));
+        self.undo.push(book::Edit::Topic(
+            self.work.doc.clone(),
+            self.selected,
+            self.focus,
+        ));
         self.redo.clear();
         self.mark_dirty();
         #[cfg(not(target_os = "android"))]
@@ -756,25 +763,38 @@ impl BigThoughts {
         // Store the actual title, not the empty placeholder created by add().
         self.commit();
         self.layout_cache = None;
-        let (from, to) = if redo {
-            (&mut self.redo, &mut self.undo)
+        let entry = if redo {
+            self.redo.pop()
         } else {
-            (&mut self.undo, &mut self.redo)
+            self.undo.pop()
         };
-        if let Some((doc, i, focus)) = from.pop() {
-            to.push((
-                std::mem::replace(&mut self.work.doc, doc),
-                self.selected,
-                self.focus,
-            ));
-            self.selected = i.min(self.work.doc.topics.len() - 1);
-            self.focus = focus.min(self.work.doc.topics.len() - 1);
-            self.reveal = true;
-            self.drag = None;
-            self.resize = None;
-            self.link_from = None;
-            self.mark_dirty();
-            self.theme(ctx);
+        match entry {
+            Some(book::Edit::Topic(mut doc, i, focus)) => {
+                self.work.pages.prune_missing_jumps(&mut doc);
+                let before = book::Edit::Topic(
+                    std::mem::replace(&mut self.work.doc, doc),
+                    self.selected,
+                    self.focus,
+                );
+                if redo {
+                    self.undo.push(before);
+                } else {
+                    self.redo.push(before);
+                }
+                self.selected = i.min(self.work.doc.topics.len() - 1);
+                self.focus = focus.min(self.work.doc.topics.len() - 1);
+                self.reveal = true;
+                self.drag = None;
+                self.resize = None;
+                self.link_from = None;
+                self.mark_dirty();
+                self.theme(ctx);
+            }
+            Some(book::Edit::CreatedPage { id, previous }) => {
+                self.undo_page_creation(&id, &previous, ctx)
+            }
+            Some(book::Edit::RestorePage(page)) => self.redo_page_creation(page, ctx),
+            None => {}
         }
     }
     fn action(&mut self, a: Action, ctx: &egui::Context) {
@@ -1128,7 +1148,11 @@ impl BigThoughts {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending.is_some() || self.notice.is_some() || self.page_rename.is_some() {
+        if self.pending.is_some()
+            || self.notice.is_some()
+            || self.page_rename.is_some()
+            || self.page_delete.is_some()
+        {
             return;
         }
         if self.writer.is_some() {
@@ -1173,6 +1197,9 @@ impl BigThoughts {
             return;
         }
         if self.draft.is_none() && !ctx.text_edit_focused() {
+            if self.page_tab_delete(ctx) {
+                return;
+            }
             let event = ctx.input(|i| {
                 i.events
                     .iter()
@@ -4028,7 +4055,9 @@ impl eframe::App for BigThoughts {
             self.overlay = None;
             self.cancel_font_dialog();
         }
-        if self.page_rename.is_some() && self.pending.is_none() {
+        if self.page_delete.is_some() && self.pending.is_none() {
+            self.page_delete_dialog(&ctx);
+        } else if self.page_rename.is_some() && self.pending.is_none() {
             self.page_rename_dialog(&ctx);
         } else if self.fonts.open {
             self.font_dialog(&ctx);

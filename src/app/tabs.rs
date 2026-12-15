@@ -161,6 +161,8 @@ impl BigThoughts {
         self.tabs.active = None;
         self.jump_source = None;
         self.page_rename = None;
+        self.page_delete = None;
+        self.page_tab_focus = None;
         self.tools = Default::default();
         self.show = None;
         self.overlay = None;

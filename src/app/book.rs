@@ -1,6 +1,16 @@
 use super::*;
 
-pub(super) type History = (Vec<(Document, usize, usize)>, Vec<(Document, usize, usize)>);
+pub(super) type History = (Vec<Edit>, Vec<Edit>);
+pub(super) enum Edit {
+    Topic(Document, usize, usize),
+    CreatedPage { id: String, previous: String },
+    RestorePage(Box<RemovedPage>),
+}
+pub(super) struct RemovedPage {
+    index: usize,
+    page: crate::pages::Page,
+    history: History,
+}
 
 impl BigThoughts {
     pub(super) fn new_page(&mut self, ctx: &egui::Context) {
@@ -18,10 +28,16 @@ impl BigThoughts {
                 doc.style.insert(key.into(), value.clone());
             }
         }
+        let previous = self.work.pages.id().to_owned();
         match self.work.pages.add(doc) {
             Ok(i) => {
+                self.redo.clear();
                 self.mark_dirty();
                 self.turn_page(i, ctx);
+                self.undo.push(Edit::CreatedPage {
+                    id: self.work.pages.id().to_owned(),
+                    previous,
+                });
             }
             Err(error) => self.notice = Some(error),
         }
@@ -49,6 +65,129 @@ impl BigThoughts {
             self.reset_active_page(ctx);
         }
     }
+    fn remove_page(
+        &mut self,
+        id: &str,
+        preferred: Option<&str>,
+        ctx: &egui::Context,
+    ) -> Option<RemovedPage> {
+        let index = self
+            .work
+            .pages
+            .find(id)
+            .filter(|_| self.work.pages.items.len() > 1)?;
+        self.finish_writer();
+        self.commit();
+        if index == self.work.pages.active {
+            let next = preferred
+                .and_then(|id| self.work.pages.find(id))
+                .filter(|&i| i != index)
+                .unwrap_or_else(|| {
+                    if index + 1 < self.work.pages.items.len() {
+                        index + 1
+                    } else {
+                        index - 1
+                    }
+                });
+            self.turn_page(next, ctx);
+        }
+        let page = self.work.pages.remove(&mut self.work.doc, id)?;
+        if self
+            .jump_source
+            .as_ref()
+            .is_some_and(|(page, _)| page == id)
+        {
+            self.jump_source = None;
+        }
+        self.page_tab_focus = None;
+        self.mark_dirty();
+        ctx.request_repaint();
+        Some(RemovedPage {
+            index,
+            page,
+            history: self.page_history.remove(id).unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn undo_page_creation(&mut self, id: &str, previous: &str, ctx: &egui::Context) {
+        if self.work.pages.id() == id
+            && let Some(removed) = self.remove_page(id, Some(previous), ctx)
+        {
+            self.redo.push(Edit::RestorePage(Box::new(removed)));
+        }
+    }
+    pub(super) fn redo_page_creation(&mut self, removed: Box<RemovedPage>, ctx: &egui::Context) {
+        if self.work.pages.items.len() >= crate::pages::LIMIT {
+            self.redo.push(Edit::RestorePage(removed));
+            self.notice = Some("Page limit reached".into());
+            return;
+        }
+        let RemovedPage {
+            index,
+            page,
+            mut history,
+        } = *removed;
+        let previous = self.work.pages.id().to_owned();
+        let id = page.id.clone();
+        let index = self.work.pages.restore(page, index);
+        history.0.push(Edit::CreatedPage {
+            id: id.clone(),
+            previous,
+        });
+        self.page_history.insert(id, history);
+        self.turn_page(index, ctx);
+        self.mark_dirty();
+    }
+
+    pub(super) fn page_tab_delete(&mut self, ctx: &egui::Context) -> bool {
+        let Some((widget, page)) = &self.page_tab_focus else {
+            return false;
+        };
+        if !ctx.memory(|m| m.has_focus(*widget))
+            || !ctx.input_mut(|i| {
+                i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, Key::Delete)
+            })
+        {
+            return false;
+        }
+        if self.work.pages.items.len() > 1 {
+            self.page_delete = Some(page.clone());
+        }
+        // Delete while focused on the only page must not delete a canvas topic.
+        true
+    }
+
+    pub(super) fn page_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.page_delete.take() else {
+            return;
+        };
+        let Some(index) = self
+            .work
+            .pages
+            .find(&id)
+            .filter(|_| self.work.pages.items.len() > 1)
+        else {
+            return;
+        };
+        let name = &self.work.pages.items[index].name;
+        let dialog = egui::Modal::new(egui::Id::unique("delete map page")).show(ctx, |ui| {
+            ui.heading("Delete page?");
+            ui.label(name);
+            ui.horizontal(|ui| (ui.button("Cancel").clicked(), ui.button("Delete").clicked()))
+                .inner
+        });
+        let (cancel, delete) = dialog.inner;
+        if !cancel
+            && (delete
+                || (dialog.is_top_modal
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))))
+        {
+            self.remove_page(&id, None, ctx);
+        } else if !cancel && !dialog.should_close() {
+            self.page_delete = Some(id);
+        }
+    }
+
     pub(super) fn reset_active_page(&mut self, ctx: &egui::Context) {
         self.outline_active = false;
         self.extra.clear();
@@ -65,6 +204,8 @@ impl BigThoughts {
     pub(super) fn pages_bar(&mut self, ui: &mut Ui) {
         let mut page = None;
         let mut add = false;
+        let mut tab_focus = None;
+        let can_delete = self.work.pages.items.len() > 1;
         egui::Panel::bottom("map pages")
             .exact_size(31.)
             .resizable(false)
@@ -78,9 +219,22 @@ impl BigThoughts {
                             ui.horizontal(|ui| {
                                 for (i, info) in self.work.pages.items.iter().enumerate() {
                                     let button = ui
-                                        .selectable_label(i == self.work.pages.active, &info.name);
+                                        .push_id(&info.id, |ui| {
+                                            ui.selectable_label(
+                                                i == self.work.pages.active,
+                                                &info.name,
+                                            )
+                                        })
+                                        .inner;
                                     if button.clicked() {
+                                        button.request_focus();
                                         page = Some(i);
+                                    }
+                                    if button.clicked_elsewhere() {
+                                        button.surrender_focus();
+                                    }
+                                    if button.has_focus() {
+                                        tab_focus = Some((button.id, info.id.clone()));
                                     }
                                     if button.double_clicked() {
                                         self.page_rename = Some((i, info.name.clone()));
@@ -90,12 +244,24 @@ impl BigThoughts {
                                             self.page_rename = Some((i, info.name.clone()));
                                             ui.close();
                                         }
+                                        if ui
+                                            .add_enabled(
+                                                can_delete,
+                                                egui::Button::new("Delete page…")
+                                                    .shortcut_text("Delete"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.page_delete = Some(info.id.clone());
+                                            ui.close();
+                                        }
                                     });
                                 }
                             });
                         });
                 });
             });
+        self.page_tab_focus = tab_focus;
         if add {
             self.new_page(ui.ctx());
         } else if let Some(i) = page {
