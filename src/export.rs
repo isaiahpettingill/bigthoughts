@@ -483,6 +483,12 @@ fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
     resvg::render(&tree, Default::default(), &mut pix.as_mut());
     pix.encode_png().map_err(err)
 }
+#[cfg(not(target_os = "android"))]
+pub(crate) fn print_image(w: &Workspace) -> Result<Vec<u8>> {
+    // Print the active page, even when the workbook holds additional maps.
+    bytes(w, "png")
+}
+
 pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Result<()> {
     if path == w.path
         || path == w.destination()

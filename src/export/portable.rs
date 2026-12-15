@@ -54,6 +54,12 @@ pub(super) fn branch(w: &Workspace, i: usize, ext: &str) -> Result<Workspace> {
         {
             t.fields.remove("link");
         }
+        if let Some(jumps) = t.fields.get_mut("jumpLinks").and_then(Value::as_array_mut) {
+            jumps.retain(|jump| jump["page"] == w.pages.id() && internal(&jump["topic"]));
+            for jump in jumps {
+                jump["page"] = json!("page-1");
+            }
+        }
         if t.depth == 0 {
             for k in [
                 "side",

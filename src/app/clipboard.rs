@@ -78,7 +78,8 @@ fn file_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
 
 impl BigThoughts {
     pub(super) fn request_paste(&mut self, ctx: &egui::Context, placement: Placement) {
-        if self.pending.is_none()
+        if self.tabs.editing()
+            && self.pending.is_none()
             && self.notice.is_none()
             && self.overlay.is_none()
             && self.tools.open.is_none()

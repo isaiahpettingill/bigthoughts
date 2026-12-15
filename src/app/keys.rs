@@ -31,6 +31,13 @@ impl Chord {
 }
 const DEFAULTS: &[(&str, Key, u8)] = &[
     ("New", Key::N, 1),
+    ("New tab", Key::T, 1),
+    ("Close tab", Key::W, 1),
+    ("Close all tabs", Key::W, 3),
+    ("New window with map", Key::N, 3),
+    ("New window", Key::T, 3),
+    ("New page", Key::N, 4),
+    ("Print", Key::P, 1),
     ("Open", Key::O, 1),
     ("Save", Key::S, 1),
     ("Save as", Key::S, 3),
@@ -46,8 +53,8 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Delete branch", Key::Delete, 0),
     ("Fold / unfold", Key::Space, 0),
     ("Link topics", Key::L, 1),
-    ("Callout", Key::T, 1),
-    ("Notes pane", Key::T, 3),
+    ("Callout", Key::T, 5),
+    ("Notes pane", Key::T, 7),
     ("Outline", Key::O, 3),
     ("Fit map", Key::Num0, 1),
     ("Move left", Key::ArrowLeft, 0),
@@ -66,6 +73,9 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Export", Key::E, 1),
     ("Bold", Key::B, 1),
     ("Italic", Key::I, 1),
+    ("Underline", Key::U, 1),
+    ("Strikethrough", Key::Backtick, 3),
+    ("Strikethrough alternate", Key::Backtick, 1),
     ("Inspector", Key::I, 5),
     ("Actual size", Key::Num1, 1),
     ("Zoom in", Key::Equals, 1),
@@ -143,6 +153,12 @@ impl Keys {
                 if *name == "Inspector"
                     && data.get("Italic").is_none()
                     && data[*name] == json!(["I", 1])
+                {
+                    continue;
+                }
+                if data.get("New tab").is_none()
+                    && ((*name == "Callout" && data[*name] == json!(["T", 1]))
+                        || (*name == "Notes pane" && data[*name] == json!(["T", 3])))
                 {
                     continue;
                 }

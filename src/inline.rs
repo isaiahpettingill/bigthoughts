@@ -6,6 +6,7 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub strike: bool,
+    pub underline: bool,
     pub code: bool,
 }
 
@@ -21,6 +22,7 @@ pub struct Inline {
     bold: usize,
     italic: usize,
     strike: usize,
+    underline: usize,
     link: Option<Arc<str>>,
 }
 impl Inline {
@@ -32,6 +34,10 @@ impl Inline {
             Event::End(TagEnd::Emphasis) => self.italic = self.italic.saturating_sub(1),
             Event::Start(Tag::Strikethrough) => self.strike += 1,
             Event::End(TagEnd::Strikethrough) => self.strike = self.strike.saturating_sub(1),
+            Event::InlineHtml(s) if s.eq_ignore_ascii_case("<u>") => self.underline += 1,
+            Event::InlineHtml(s) if s.eq_ignore_ascii_case("</u>") => {
+                self.underline = self.underline.saturating_sub(1)
+            }
             Event::Start(Tag::Link { dest_url, .. }) if !dest_url.is_empty() => {
                 self.link = Some(Arc::from(dest_url.as_ref()))
             }
@@ -53,6 +59,7 @@ impl Inline {
                         bold: self.bold > 0,
                         italic: self.italic > 0,
                         strike: self.strike > 0,
+                        underline: self.underline > 0,
                         code,
                     },
                 });

@@ -1,6 +1,8 @@
 use crate::{
     document::{self, Document, Result},
-    itmz, media, project, records,
+    itmz, media,
+    pages::Pages,
+    project, records,
 };
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +15,7 @@ const LIMIT: u64 = 16 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Workspace {
     pub doc: Document,
+    pub pages: Pages,
     pub path: PathBuf,
     pub manifest: Option<Value>,
     pub dirty: bool,
@@ -22,6 +25,10 @@ pub struct Workspace {
     archive: Option<PathBuf>,
     pub password: Option<age::secrecy::SecretString>,
     source_hash: Option<[u8; 32]>,
+}
+pub(crate) struct MediaSource {
+    pub path: PathBuf,
+    _scratch: Option<Arc<TempDir>>,
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -71,6 +78,7 @@ impl Workspace {
         let dir = project::scratch().map_err(err)?;
         Ok(Self {
             doc,
+            pages: Pages::default(),
             path: dir.path().join(project::RECORDS),
             archive: None,
             password: None,
@@ -163,7 +171,7 @@ impl Workspace {
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .filter(|v| v.get("bigthoughts").is_some())
         {
-            let doc = records::parse(text)?;
+            let (doc, pages) = Pages::decode(records::parse(text)?, &header)?;
             let project_meta = Some(metadata(header.get("project").cloned()));
             let packaged = native(path) && scratch.is_some();
             let git = path.ends_with(project::RECORDS)
@@ -172,12 +180,19 @@ impl Workspace {
                 let mut w = Self::fresh(doc)?;
                 project::copy_assets(&file, &w.path)?;
                 rewrite_media(&mut w.doc, &file, &w.path);
+                w.pages = pages;
+                for page in &mut w.pages.items {
+                    if let Some(doc) = &mut page.doc {
+                        rewrite_media(doc, &file, &w.path);
+                    }
+                }
                 w.manifest = project_meta;
                 w.dirty = true;
                 return Ok(w);
             }
             return Ok(Self {
                 doc,
+                pages,
                 path: file,
                 manifest: project_meta,
                 dirty: false,
@@ -207,6 +222,12 @@ impl Workspace {
         w.dirty = true;
         Ok(w)
     }
+    pub(crate) fn media_source(&self) -> MediaSource {
+        MediaSource {
+            path: self.path.clone(),
+            _scratch: self._scratch.clone(),
+        }
+    }
     pub fn destination(&self) -> &Path {
         self.archive.as_deref().unwrap_or(&self.path)
     }
@@ -231,19 +252,25 @@ impl Workspace {
                 "The file changed outside BigThoughts. Save As to keep both copies.".into(),
             );
         }
-        let text = records::encode_project(&self.doc, self.manifest.as_ref())?;
+        let text = self.pages.encode(&self.doc, self.manifest.as_ref())?;
         if text.len() as u64 > LIMIT {
             return Err("Document exceeds 16 MiB".into());
         }
         document::save(&self.path, &text).map_err(err)?;
         if let Some(out) = &self.archive {
-            let manifest = json!({"format":"bigthoughts","version":2,"document":project::RECORDS});
-            let font = self.doc.style.get(crate::map_font::KEY);
+            let version = if self.pages.is_book() { 3 } else { 2 };
+            let manifest =
+                json!({"format":"bigthoughts","version":version,"document":project::RECORDS});
+            let fonts: Vec<_> = self
+                .pages
+                .docs(&self.doc)
+                .filter_map(|doc| doc.style.get(crate::map_font::KEY))
+                .collect();
             if let Some(secret) = &self.password {
                 use std::io::Write;
                 let dir = project::scratch().map_err(err)?;
                 let plain = dir.path().join("map.bts");
-                project::pack(&self.path, &manifest, &plain, font)?;
+                project::pack(&self.path, &manifest, &plain, &fonts)?;
                 let mut recipient = age::scrypt::Recipient::new(secret.clone());
                 recipient.set_work_factor(16);
                 let mut temp =
@@ -260,7 +287,7 @@ impl Workspace {
                 temp.as_file().sync_all().map_err(err)?;
                 temp.persist(out).map_err(err)?;
             } else {
-                project::pack(&self.path, &manifest, out, font)?;
+                project::pack(&self.path, &manifest, out, &fonts)?;
             }
         }
         self.source_hash = Some(fingerprint(self.destination())?);
@@ -288,6 +315,7 @@ impl Workspace {
             return Err("Choose a .bts or .bigthoughts filename".into());
         }
         let mut next = Self::fresh(self.doc.clone())?;
+        next.pages = self.pages.clone();
         project::copy_assets(&self.path, &next.path)?;
         next.manifest = self.manifest.clone();
         next.password = self.password.clone();
@@ -305,6 +333,7 @@ impl Workspace {
         project::copy_assets(&self.path, &dest)?;
         let mut next = Self {
             doc: self.doc.clone(),
+            pages: self.pages.clone(),
             path: dest,
             manifest: self.manifest.clone(),
             dirty: true,

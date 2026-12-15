@@ -82,7 +82,7 @@ fn read(s: &str) -> Result<Table> {
     for l in s.lines().filter(|l| !l.trim().is_empty()) {
         let row: V = serde_json::from_str(l).map_err(|e| e.to_string())?;
         let key = match row["t"].as_str() {
-            Some("map") if row["bigthoughts"] == 1 => "map".into(),
+            Some("map") if matches!(row["bigthoughts"].as_u64(), Some(1 | 2)) => "map".into(),
             Some(k @ ("node" | "note" | "rel")) => {
                 format!("{k}:{}", row["id"].as_str().ok_or("Missing record ID")?)
             }

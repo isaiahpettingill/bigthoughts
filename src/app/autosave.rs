@@ -212,7 +212,7 @@ impl BigThoughts {
             && self.draft.is_none()
             && let Some(action) = self.pending.take()
         {
-            self.execute(action, ctx);
+            self.action(action, ctx);
         }
     }
 }

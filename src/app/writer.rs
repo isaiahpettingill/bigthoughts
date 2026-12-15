@@ -298,7 +298,7 @@ impl Writer {
             .unwrap_or(self.parts.len() - 1);
         let id = self.field(i);
         let s = &mut self.parts[i];
-        if matches!(wrap, "**" | "*" | "~~" | "`" | "$") {
+        if matches!(wrap, "**" | "*" | "<u>" | "~~" | "`" | "$") {
             markdown::format_edit(ctx, id, s, wrap);
             self.activate(i);
             return;
@@ -459,6 +459,7 @@ impl Writer {
                     ("heading-2", "Heading", "## "),
                     ("bold", "Bold", "**"),
                     ("italic", "Italic", "*"),
+                    ("underline", "Underline", "<u>"),
                     ("strikethrough", "Strikethrough", "~~"),
                     ("code", "Code", "`"),
                     ("quote", "Quote", "> "),

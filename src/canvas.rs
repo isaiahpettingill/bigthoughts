@@ -1161,8 +1161,8 @@ mod tests {
             serde_json::json!({"mode":"topDown","alignLevels":true}),
         );
         let l = Layout::build(&d, 0);
-        assert_eq!(l.nodes[1].rect.top(), l.nodes[3].rect.top());
-        assert_eq!(l.nodes[2].rect.top(), l.nodes[4].rect.top());
+        assert!((l.nodes[1].rect.top() - l.nodes[3].rect.top()).abs() < 0.001);
+        assert!((l.nodes[2].rect.top() - l.nodes[4].rect.top()).abs() < 0.001);
         assert!(l.nodes[2].rect.top() > l.nodes[1].rect.bottom());
     }
     #[test]

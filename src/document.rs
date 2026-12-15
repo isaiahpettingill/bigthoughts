@@ -120,10 +120,13 @@ fn fence_line(line: &str) -> Option<(char, usize, &str)> {
 }
 impl Document {
     pub fn new() -> Self {
-        Self::parse(
+        let mut doc = Self::parse(
             "<!-- bigthoughts:1 -->\n\n# Central Idea <!-- node: {\"id\":\"central-idea\"} -->\n",
         )
-        .unwrap()
+        .unwrap();
+        doc.style
+            .insert("levels".into(), json!({"0":{"shape":"oval"}}));
+        doc
     }
     pub fn parse(source: &str) -> Result<Self> {
         let mut lines = source.trim_start_matches('\u{feff}').lines().enumerate();

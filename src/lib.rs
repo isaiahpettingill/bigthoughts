@@ -11,6 +11,7 @@ mod inline;
 mod itmz;
 mod map_font;
 mod media;
+mod pages;
 mod picker;
 mod project;
 mod records;

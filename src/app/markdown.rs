@@ -201,6 +201,7 @@ pub(super) fn wrap(
         .unwrap_or((count, count));
     let byte = |i| text.char_indices().nth(i).map_or(text.len(), |(b, _)| b);
     let (a, b) = (byte(start), byte(end));
+    let close = if mark == "<u>" { "</u>" } else { mark };
     let n = mark.len();
     // In ***bold italic***, the italic delimiters are the odd asterisks.
     // A pair of bold delimiters alone must not be mistaken for italic.
@@ -212,14 +213,14 @@ pub(super) fn wrap(
     let wrapped = if mark == "*" {
         italic_wrapped()
     } else {
-        text[..a].ends_with(mark) && text[b..].starts_with(mark)
+        text[..a].ends_with(mark) && text[b..].starts_with(close)
     };
     let (start, end) = if wrapped {
-        text.replace_range(b..b + n, "");
+        text.replace_range(b..b + close.len(), "");
         text.replace_range(a - n..a, "");
         (start - n, end - n)
     } else {
-        text.insert_str(b, mark);
+        text.insert_str(b, close);
         text.insert_str(a, mark);
         (start + n, end + n)
     };
@@ -242,9 +243,11 @@ pub(super) fn format_shortcut(ctx: &egui::Context) -> Option<&'static str> {
                     repeat: false,
                     modifiers,
                     ..
-                } if modifiers.command_only() => match key {
-                    Key::B => Some((index, "**")),
-                    Key::I => Some((index, "*")),
+                } if modifiers.command && !modifiers.alt => match key {
+                    Key::B if !modifiers.shift => Some((index, "**")),
+                    Key::I if !modifiers.shift => Some((index, "*")),
+                    Key::U if !modifiers.shift => Some((index, "<u>")),
+                    Key::Backtick => Some((index, "~~")),
                     _ => None,
                 },
                 _ => None,

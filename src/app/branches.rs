@@ -6,6 +6,9 @@ use std::ops::Range;
 pub(super) struct Clip {
     text: String,
     forest: Document,
+    source: Option<crate::workspace::MediaSource>,
+    page: String,
+    project: Value,
 }
 fn roots(d: &Document, main: usize, extra: &HashSet<String>) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
@@ -54,9 +57,21 @@ fn capture(d: &Document, ranges: &[Range<usize>]) -> Clip {
         })
         .cloned()
         .collect();
-    Clip { text, forest }
+    Clip {
+        text: text.replace("\r\n", "\n"),
+        forest,
+        source: None,
+        page: String::new(),
+        project: Value::Null,
+    }
 }
-fn insert(d: &mut Document, mut forest: Document, at: usize, depth: usize) {
+fn insert(
+    d: &mut Document,
+    mut forest: Document,
+    at: usize,
+    depth: usize,
+    destinations: Option<(&str, &str, bool)>,
+) {
     let mut ids = HashMap::new();
     for t in &mut forest.topics {
         let new = format!("n{:016x}", getrandom::u64().expect("topic id"));
@@ -91,6 +106,21 @@ fn insert(d: &mut Document, mut forest: Document, at: usize, depth: usize) {
             .and_then(|id| ids.get(id))
         {
             t.fields.insert("link".into(), json!(format!("#{link}")));
+        }
+        if let Some((source_page, dest_page, same_project)) = destinations
+            && let Some(jumps) = t.fields.get_mut("jumpLinks").and_then(Value::as_array_mut)
+        {
+            jumps.retain_mut(|jump| {
+                if jump["page"] == source_page
+                    && let Some(id) = jump["topic"].as_str().and_then(|id| ids.get(id))
+                {
+                    jump["page"] = json!(dest_page);
+                    jump["topic"] = json!(id);
+                    true
+                } else {
+                    same_project
+                }
+            });
         }
         if let Some(members) = t.fields.get_mut("members").and_then(Value::as_array_mut) {
             for item in members {
@@ -245,12 +275,28 @@ impl BigThoughts {
                 let depth = self.work.doc.topics[range.start].depth;
                 let at = range.end;
                 let clip = capture(&self.work.doc, &[range]);
-                insert(&mut self.work.doc, clip.forest, at, depth);
+                let page = self.work.pages.id();
+                insert(
+                    &mut self.work.doc,
+                    clip.forest,
+                    at,
+                    depth,
+                    Some((page, page, true)),
+                );
             }
             self.selected = at;
             self.reveal = true;
         } else {
-            let clip = capture(d, &ranges);
+            let mut clip = capture(d, &ranges);
+            clip.source = Some(self.work.media_source());
+            clip.page = self.work.pages.id().into();
+            clip.project = self
+                .work
+                .manifest
+                .as_ref()
+                .map(|m| m["projectId"].clone())
+                .unwrap_or_default();
+            let _ = super::clip_packet::publish(&self.work, &clip.text, &clip.forest);
             ctx.copy_text(clip.text.clone());
             self.clip = Some(clip);
             if cmd == "Cut" {
@@ -259,8 +305,48 @@ impl BigThoughts {
         }
     }
     pub(super) fn paste_branches(&mut self, text: &str, placement: Placement) {
+        let mut origin = None;
+        let project = self
+            .work
+            .manifest
+            .as_ref()
+            .map(|p| p["projectId"].clone())
+            .unwrap_or_default();
         let forest = if let Some(clip) = self.clip.as_ref().filter(|c| c.text == text) {
+            if let Some(source) = &clip.source
+                && let Err(error) =
+                    super::clip_packet::copy_media(&clip.forest, &source.path, &self.work.path)
+            {
+                self.notice = Some(error);
+                return;
+            }
+            origin = Some((
+                clip.page.clone(),
+                clip.source
+                    .as_ref()
+                    .is_some_and(|s| s.path == self.work.path)
+                    || (!project.is_null() && project == clip.project),
+            ));
             clip.forest.clone()
+        } else if let Some(packet) = super::clip_packet::receive(text) {
+            if let Err(error) =
+                super::clip_packet::copy_media(&packet.doc, &packet.path, &self.work.path)
+            {
+                self.notice = Some(error);
+                return;
+            }
+            origin = packet
+                .doc
+                .style
+                .get("clipboardPage")
+                .and_then(Value::as_str)
+                .map(|page| {
+                    (
+                        page.to_owned(),
+                        !project.is_null() && packet.doc.style["clipboardProject"] == project,
+                    )
+                });
+            packet.doc
         } else {
             if text.len() > 16 * 1024 * 1024
                 || text
@@ -274,9 +360,24 @@ impl BigThoughts {
             }
             outline(text)
         };
-        self.paste_forest(forest, placement);
+        let page = self.work.pages.id().to_owned();
+        self.paste_forest_with_links(
+            forest,
+            placement,
+            origin
+                .as_ref()
+                .map(|(from, same)| (from.as_str(), page.as_str(), *same)),
+        );
     }
     pub(super) fn paste_forest(&mut self, forest: Document, placement: Placement) {
+        self.paste_forest_with_links(forest, placement, None);
+    }
+    fn paste_forest_with_links(
+        &mut self,
+        forest: Document,
+        placement: Placement,
+        destinations: Option<(&str, &str, bool)>,
+    ) {
         if forest.topics.is_empty() {
             return;
         }
@@ -300,7 +401,7 @@ impl BigThoughts {
         self.snapshot();
         let d = &mut self.work.doc;
         d.topics[slot.parent].fields.remove("folded");
-        insert(d, forest, slot.at, slot.depth);
+        insert(d, forest, slot.at, slot.depth, destinations);
         if let Some((side, parent_side)) = sides {
             for t in d.topics[slot.at..slot.at + len]
                 .iter_mut()
@@ -321,6 +422,32 @@ impl BigThoughts {
 mod tests {
     use super::*;
     #[test]
+    fn pasted_jump_links_follow_remapped_topic_ids_and_drop_out_of_document_targets() {
+        let mut forest = outline("Source\n\tTarget");
+        let target = forest.topics[1].id().to_owned();
+        forest.topics[0].fields.insert(
+            "jumpLinks".into(),
+            json!([
+                {"page":"source-page", "topic":target},
+                {"page":"other-page", "topic":"not-copied"}
+            ]),
+        );
+        let mut doc = outline("Root");
+        insert(
+            &mut doc,
+            forest,
+            1,
+            1,
+            Some(("source-page", "dest-page", false)),
+        );
+        assert_eq!(
+            doc.topics[1].fields["jumpLinks"],
+            json!([
+                {"page":"dest-page", "topic":doc.topics[2].id()}
+            ])
+        );
+    }
+    #[test]
     fn paste_places_the_forest_as_children_or_after_the_target_subtree() {
         for (mode, depth) in [(Placement::Child, 2), (Placement::After, 1)] {
             let mut doc = outline("R\n\tTarget\n\t\tExisting\n\tFollowing");
@@ -331,6 +458,7 @@ mod tests {
                 outline("Pasted\n\tChild\nAnother"),
                 slot.at,
                 slot.depth,
+                None,
             );
             let titles: Vec<_> = doc
                 .topics
@@ -378,7 +506,7 @@ mod tests {
         let rs = roots(&d, 1, &HashSet::from(["2".into()]));
         assert_eq!(rs.len(), 1);
         let c = capture(&d, &rs);
-        insert(&mut d, c.forest, 3, 1);
+        insert(&mut d, c.forest, 3, 1, None);
         assert_eq!(d.topics[3].id(), d.notes[1].id);
         assert_eq!(d.links[1]["to"], d.topics[4].id());
         assert_ne!(d.topics[3].id(), d.topics[1].id());

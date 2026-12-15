@@ -1,0 +1,483 @@
+use super::*;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+const TAB_LIMIT: usize = 64;
+
+struct Parked {
+    work: Workspace,
+    history: book::History,
+    page_history: HashMap<String, book::History>,
+    #[cfg(not(target_os = "android"))]
+    autosave: autosave::Autosave,
+}
+
+enum State {
+    Landing,
+    Dormant(PathBuf),
+    Loading(Receiver<Result<Workspace, String>>),
+    Ready(Box<Parked>),
+    Active,
+}
+struct Tab {
+    state: State,
+    source: Option<PathBuf>,
+}
+
+pub(super) struct Tabs {
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    pub drawer: bool,
+    placeholder: Workspace,
+    session: Option<PathBuf>,
+}
+impl Tabs {
+    pub fn new(placeholder: Workspace, primary: bool) -> Self {
+        let session = (primary && !cfg!(target_os = "android"))
+            .then(|| media::cache_dir().join("open-maps.json"));
+        let paths: Vec<Option<PathBuf>> = session
+            .as_deref()
+            .and_then(|path| media::read_file(path, 256 * 1024).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        let mut seen = HashSet::new();
+        let tabs = paths
+            .into_iter()
+            .filter(|p| {
+                p.as_ref()
+                    .is_none_or(|p| p.is_absolute() && seen.insert(p.clone()))
+            })
+            .take(TAB_LIMIT)
+            .map(|path| Tab {
+                state: path.clone().map_or(State::Landing, State::Dormant),
+                source: path,
+            })
+            .collect();
+        Self {
+            tabs,
+            active: None,
+            drawer: false,
+            placeholder,
+            session,
+        }
+    }
+    pub fn editing(&self) -> bool {
+        self.active
+            .is_some_and(|i| matches!(self.tabs[i].state, State::Active))
+    }
+    fn loading(&self) -> bool {
+        self.active
+            .is_some_and(|i| matches!(self.tabs[i].state, State::Loading(_)))
+    }
+    fn title(&self, i: usize, work: &Workspace) -> String {
+        let (title, dirty) = match &self.tabs[i].state {
+            State::Active => (work.label(), work.dirty),
+            State::Ready(tab) => (tab.work.label(), tab.work.dirty),
+            State::Dormant(path) => (path_label(path), false),
+            State::Loading(_) => (
+                self.tabs[i]
+                    .source
+                    .as_deref()
+                    .map(path_label)
+                    .unwrap_or_else(|| "Opening…".into()),
+                false,
+            ),
+            State::Landing => ("New tab".into(), false),
+        };
+        if dirty { format!("{title} •") } else { title }
+    }
+    fn paths(&self, work: &Workspace) -> Vec<Option<PathBuf>> {
+        let mut seen = HashSet::new();
+        self.tabs
+            .iter()
+            .filter_map(|tab| {
+                let path = match &tab.state {
+                    State::Active if !work.unsaved => Some(work.destination()),
+                    State::Ready(state) if !state.work.unsaved => Some(state.work.destination()),
+                    State::Dormant(path) => Some(path.as_path()),
+                    State::Loading(_) => tab.source.as_deref(),
+                    _ => None,
+                };
+                match path {
+                    None => Some(None),
+                    Some(path) => {
+                        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+                        (path.is_absolute() && path.to_str().is_some() && seen.insert(path.clone()))
+                            .then_some(Some(path))
+                    }
+                }
+            })
+            .collect()
+    }
+    fn persist(&self, work: &Workspace) {
+        if let Some(path) = &self.session
+            && let Ok(data) = serde_json::to_string(&self.paths(work))
+        {
+            let _ = std::fs::create_dir_all(path.parent().unwrap())
+                .and_then(|_| document::save(path, &data));
+        }
+    }
+}
+fn path_label(path: &Path) -> String {
+    let path = if path.ends_with(crate::project::RECORDS) {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into()
+}
+
+impl BigThoughts {
+    pub(super) fn persist_tabs(&self) {
+        self.tabs.persist(&self.work);
+    }
+    pub(super) fn refresh_tab_path(&mut self) {
+        if let Some(i) = self.tabs.active
+            && !self.work.unsaved
+        {
+            self.tabs.tabs[i].source = self.work.destination().canonicalize().ok();
+        }
+        self.persist_tabs();
+    }
+    fn park_tab(&mut self) {
+        if self.tabs.editing() {
+            self.finish_writer();
+            self.commit();
+            self.store_view();
+            let state = Parked {
+                work: std::mem::replace(&mut self.work, self.tabs.placeholder.clone()),
+                history: (
+                    std::mem::take(&mut self.undo),
+                    std::mem::take(&mut self.redo),
+                ),
+                page_history: std::mem::take(&mut self.page_history),
+                #[cfg(not(target_os = "android"))]
+                autosave: std::mem::replace(&mut self.autosave, autosave::Autosave::load()),
+            };
+            self.tabs.tabs[self.tabs.active.unwrap()].state = State::Ready(Box::new(state));
+        }
+        self.tabs.active = None;
+        self.jump_source = None;
+        self.page_rename = None;
+        self.tools = Default::default();
+        self.show = None;
+        self.overlay = None;
+        self.dock = None;
+        self.layout_cache = None;
+        self.scene_cache = None;
+        self.summary = None;
+    }
+    fn select_tab(&mut self, i: usize, ctx: &egui::Context) {
+        if self.tabs.active == Some(i) || i >= self.tabs.tabs.len() {
+            return;
+        }
+        self.park_tab();
+        self.tabs.active = Some(i);
+        let state = std::mem::replace(&mut self.tabs.tabs[i].state, State::Landing);
+        match state {
+            State::Ready(state) => {
+                self.work = state.work;
+                (self.undo, self.redo) = state.history;
+                self.page_history = state.page_history;
+                #[cfg(not(target_os = "android"))]
+                {
+                    self.autosave = state.autosave;
+                    self.sync.status.clear();
+                }
+                self.tabs.tabs[i].state = State::Active;
+                self.graphics.clear();
+                self.reset_active_page(ctx);
+            }
+            State::Dormant(path) => self.begin_tab_open(i, path, ctx),
+            other => self.tabs.tabs[i].state = other,
+        }
+        ctx.request_repaint();
+    }
+    fn empty_tab(&mut self, ctx: &egui::Context) -> Option<usize> {
+        if self.tabs.tabs.len() >= TAB_LIMIT {
+            self.notice = Some("Tab limit reached".into());
+            return None;
+        }
+        let i = self.tabs.tabs.len();
+        self.tabs.tabs.push(Tab {
+            state: State::Landing,
+            source: None,
+        });
+        self.select_tab(i, ctx);
+        Some(i)
+    }
+    pub(super) fn new_tab(&mut self, ctx: &egui::Context) {
+        self.tabs.drawer = true;
+        self.empty_tab(ctx);
+    }
+    fn landing_slot(&mut self, ctx: &egui::Context) -> Option<usize> {
+        if let Some(i) = self.tabs.active
+            && matches!(self.tabs.tabs[i].state, State::Landing)
+        {
+            Some(i)
+        } else {
+            self.empty_tab(ctx)
+        }
+    }
+    pub(super) fn new_map(&mut self, ctx: &egui::Context) {
+        if self.landing_slot(ctx).is_some() {
+            self.load_result(Workspace::fresh(Document::new()), ctx);
+        }
+    }
+    pub(super) fn open_map_tab(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let full = path.canonicalize().unwrap_or(path);
+        if let Some(i) = self
+            .tabs
+            .tabs
+            .iter()
+            .position(|t| t.source.as_ref() == Some(&full))
+        {
+            self.select_tab(i, ctx);
+            return;
+        }
+        if let Some(i) = self.landing_slot(ctx) {
+            self.begin_tab_open(i, full, ctx);
+        }
+    }
+    fn begin_tab_open(&mut self, i: usize, path: PathBuf, ctx: &egui::Context) {
+        self.tabs.tabs[i].source = Some(path.clone());
+        if Workspace::protected(&path) {
+            self.tabs.tabs[i].source = None;
+            self.tools.unlock = Some(path);
+            self.tool_open("Password", 0);
+            return;
+        }
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.tabs.tabs[i].state = State::Loading(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(Workspace::open(&path));
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn poll_tabs(&mut self, ctx: &egui::Context) {
+        for i in 0..self.tabs.tabs.len() {
+            let State::Loading(rx) = &self.tabs.tabs[i].state else {
+                continue;
+            };
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err("Map loading stopped".into()),
+            };
+            self.tabs.tabs[i].state = State::Landing;
+            if result.is_err() {
+                self.tabs.tabs[i].source = None;
+            }
+            #[cfg(not(target_os = "android"))]
+            if result.is_ok()
+                && let Some(path) = &self.tabs.tabs[i].source
+            {
+                self.recent.remember(path);
+            }
+            if self.tabs.active == Some(i) {
+                self.load_result(result, ctx);
+            } else if let Ok(work) = result {
+                self.tabs.tabs[i].state = State::Ready(Box::new(Parked {
+                    work,
+                    history: Default::default(),
+                    page_history: Default::default(),
+                    #[cfg(not(target_os = "android"))]
+                    autosave: autosave::Autosave::load(),
+                }));
+                self.persist_tabs();
+            }
+        }
+    }
+    pub(super) fn mark_tab_active(&mut self, ctx: &egui::Context) -> bool {
+        if self.tabs.active.is_none() && self.empty_tab(ctx).is_none() {
+            return false;
+        }
+        self.tabs.tabs[self.tabs.active.unwrap()].state = State::Active;
+        true
+    }
+    pub(super) fn has_unsaved_tabs(&self) -> bool {
+        (self.tabs.editing() && (self.work.dirty || self.draft.is_some() || self.autosave_busy()))
+            || self
+                .tabs
+                .tabs
+                .iter()
+                .any(|t| matches!(&t.state, State::Ready(p) if p.work.dirty || parked_busy(p)))
+    }
+    pub(super) fn select_tab_needing_save(&mut self, ctx: &egui::Context) -> bool {
+        if self.tabs.editing() && (self.work.dirty || self.draft.is_some() || self.autosave_busy())
+        {
+            return true;
+        }
+        if let Some(i) = self
+            .tabs
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.state, State::Ready(p) if p.work.dirty || parked_busy(p)))
+        {
+            self.select_tab(i, ctx);
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn close_map_tab(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.tabs.active {
+            self.park_tab();
+            self.tabs.tabs.remove(i);
+            if !self.tabs.tabs.is_empty() {
+                self.select_tab(i.min(self.tabs.tabs.len() - 1), ctx);
+            }
+            self.persist_tabs();
+        }
+    }
+    pub(super) fn clear_map_tabs(&mut self) {
+        self.park_tab();
+        self.tabs.tabs.clear();
+        self.persist_tabs();
+    }
+    pub(super) fn tabs_drawer(&mut self, ui: &mut Ui) {
+        if !self.tabs.drawer {
+            return;
+        }
+        let mut choose = None;
+        let mut close = None;
+        let mut add = false;
+        egui::Panel::left("vertical maps")
+            .exact_size((ui.available_width() * 0.36).clamp(135., 224.))
+            .resizable(false)
+            .show(ui, |ui| {
+                egui::Panel::bottom("maps new tab")
+                    .exact_size(37.)
+                    .show(ui, |ui| {
+                        add = tool(ui, &mut self.icons, "plus", "New tab", false, 30.);
+                    });
+                egui::ScrollArea::vertical()
+                    .id_salt("open maps")
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        for i in 0..self.tabs.tabs.len() {
+                            ui.horizontal(|ui| {
+                                let title = self.tabs.title(i, &self.work);
+                                let button = egui::Button::new(&title)
+                                    .selected(self.tabs.active == Some(i))
+                                    .truncate();
+                                if ui
+                                    .add_sized([(ui.available_width() - 31.).max(20.), 29.], button)
+                                    .on_hover_text(title)
+                                    .clicked()
+                                {
+                                    choose = Some(i);
+                                }
+                                if tool(ui, &mut self.icons, "x", "Close tab", false, 23.) {
+                                    close = Some(i);
+                                }
+                            });
+                        }
+                    });
+            });
+        if let Some(i) = close {
+            self.select_tab(i, ui.ctx());
+            self.action(Action::CloseTab, ui.ctx());
+        } else if let Some(i) = choose {
+            self.select_tab(i, ui.ctx());
+        }
+        if add {
+            self.new_tab(ui.ctx());
+        }
+    }
+    pub(super) fn landing(&mut self, ui: &mut Ui) {
+        let mut new = false;
+        let mut open = false;
+        #[allow(unused_mut)]
+        let mut selected: Option<PathBuf> = None;
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(rect, 0., ui.visuals().panel_fill);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.add_space((rect.height() * 0.30).min(180.));
+                ui.heading("BigThoughts");
+                ui.add_space(8.);
+                if self.tabs.loading() {
+                    ui.spinner();
+                    return;
+                }
+                new = ui.button("New map").clicked();
+                open = ui.button("Open map…").clicked();
+                #[cfg(not(target_os = "android"))]
+                if !self.recent.paths().is_empty() {
+                    ui.add_space(12.);
+                    ui.strong("Recent maps");
+                    for path in self.recent.paths().iter().take(5) {
+                        if ui
+                            .add(egui::Button::new(path_label(path)).truncate())
+                            .on_hover_text(path.to_string_lossy())
+                            .clicked()
+                        {
+                            selected = Some(path.clone());
+                        }
+                    }
+                }
+            });
+        });
+        if new {
+            self.new_map(ui.ctx());
+        } else if open {
+            self.pick(ui.ctx(), false);
+        } else if let Some(path) = selected {
+            self.open_map_tab(path, ui.ctx());
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn new_window(&mut self, map: bool) {
+        let result = (|| -> std::io::Result<()> {
+            #[cfg(target_os = "linux")]
+            let executable = update::running_appimage()
+                .map(Ok)
+                .unwrap_or_else(std::env::current_exe)?;
+            #[cfg(not(target_os = "linux"))]
+            let executable = std::env::current_exe()?;
+            let mut cmd = std::process::Command::new(executable);
+            #[cfg(target_os = "linux")]
+            if update::running_appimage().is_some() {
+                for key in [
+                    "APPIMAGE",
+                    "APPDIR",
+                    "OWD",
+                    "ARGV0",
+                    "APPIMAGE_EXTRACT_AND_RUN",
+                    "LD_LIBRARY_PATH",
+                ] {
+                    cmd.env_remove(key);
+                }
+            }
+            let mut child = cmd
+                .arg(if map {
+                    "--new-map-window"
+                } else {
+                    "--new-window"
+                })
+                .spawn()?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.notice = Some(error.to_string());
+        }
+    }
+}
+fn parked_busy(tab: &Parked) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        tab.autosave.busy()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = tab;
+        false
+    }
+}

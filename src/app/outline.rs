@@ -177,6 +177,9 @@ impl BigThoughts {
             self.fold(i);
         }
         if let Some((i, edit)) = pick {
+            if self.finish_jump_link(i) {
+                return;
+            }
             self.jump_to(i);
             self.outline_active = true;
             if edit {

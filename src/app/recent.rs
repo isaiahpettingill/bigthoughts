@@ -26,6 +26,10 @@ impl Recent {
         Self { path, entries }
     }
 
+    pub(super) fn paths(&self) -> &[PathBuf] {
+        &self.entries
+    }
+
     fn persist(&self) {
         if let Ok(json) = serde_json::to_string(&self.entries) {
             let _ = std::fs::create_dir_all(self.path.parent().unwrap())

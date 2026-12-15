@@ -4,7 +4,7 @@ use tempfile::TempDir;
 #[derive(Default)]
 pub(super) struct Saf {
     request: Option<(i32, TempDir)>,
-    opened: Option<TempDir>,
+    opened: Vec<TempDir>,
 }
 impl BigThoughts {
     pub(super) fn android_url(&mut self, url: &str) {
@@ -91,15 +91,13 @@ impl BigThoughts {
             match op {
                 1 => {
                     self.execute(Action::Open(file), ctx);
-                    if self.notice.is_none() || self.work.unsaved {
-                        self.saf.opened = Some(dir);
-                    }
+                    self.saf.opened.push(dir);
                 }
                 2 => {
                     self.work.dirty = false;
                     self.work.unsaved = false;
                     if let Some(action) = self.pending.take() {
-                        self.execute(action, ctx);
+                        self.action(action, ctx);
                     }
                 }
                 7 => {}
