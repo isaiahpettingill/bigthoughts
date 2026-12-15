@@ -41,12 +41,14 @@ fn ready<T>(task: &mut Option<Receiver<document::Result<T>>>) -> Option<document
 
 impl BigThoughts {
     pub(super) fn map_layout(&self, focus: usize) -> Layout {
-        Layout::with_typeface(
+        Layout::with_measurements(
             &self.work.doc,
             focus,
             None,
             None,
             self.fonts.current.as_ref(),
+            None,
+            Some(&|kind, source| self.drawings.size_hint(kind, source)),
         )
     }
     fn font_key(&self) -> Option<(PathBuf, String)> {

@@ -2954,7 +2954,7 @@ impl BigThoughts {
             self.scene_cache = None;
             self.layout_cache = Some((
                 self.focus,
-                std::sync::Arc::new(Layout::with_text_width(
+                std::sync::Arc::new(Layout::with_measurements(
                     &self.work.doc,
                     self.focus,
                     self.draft.as_ref().map(|d| (d.index, d.text.as_str())),
@@ -2977,6 +2977,7 @@ impl BigThoughts {
                             fonts.layout_job(math_text_job(text, format)).size().x
                         })
                     }),
+                    Some(&|kind, source| self.drawings.measure(&ctx, kind, source)),
                 )),
             ));
         }
@@ -3619,6 +3620,12 @@ impl BigThoughts {
                         bold_weight,
                         color,
                     };
+                    let body = n.drawing_width.map_or(body, |width| {
+                        Rect::from_center_size(
+                            body.center(),
+                            vec2((width * z).min(body.width()), body.height()),
+                        )
+                    });
                     match style.paint(
                         &p,
                         rich,
@@ -3987,6 +3994,10 @@ impl eframe::App for BigThoughts {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.drawings.poll(&ctx) {
+            self.layout_cache = None;
+            self.scene_cache = None;
+        }
         #[cfg(not(target_os = "android"))]
         self.poll_autosave(&ctx);
         #[cfg(not(target_os = "android"))]

@@ -167,13 +167,22 @@ impl TopicStyle<'_> {
                     y += h + gap;
                 }
                 Block::Drawing(kind, source) => {
-                    let height = Rich::drawing_height(width);
                     let preview = drawings.get(p.ctx(), kind, &source);
+                    let natural = match &preview {
+                        drawings::Preview::Ready(_, size) => Some(*size),
+                        _ => drawings.size_hint(kind, &source),
+                    };
+                    let size = Rich::drawing_size(
+                        width,
+                        font,
+                        font / canvas::text_size(self.doc, self.topic),
+                        natural,
+                    );
                     items.push(Paint::Drawing(
-                        Rect::from_min_size(pos2(0., y), vec2(width, height)),
+                        Rect::from_min_size(pos2((width - size.x) / 2., y), size),
                         preview,
                     ));
-                    y += height + gap;
+                    y += size.y + gap;
                 }
                 Block::Table(table) => {
                     use pulldown_cmark::Alignment;
@@ -243,12 +252,8 @@ impl TopicStyle<'_> {
                 Paint::Drawing(rect, result) => {
                     let rect = rect.translate(origin);
                     match result {
-                        drawings::Preview::Ready(texture, size) => {
-                            let area = Rect::from_center_size(
-                                rect.center(),
-                                drawings::fit(size, rect.size()),
-                            );
-                            p.image(texture.id(), area, UV, Color32::WHITE);
+                        drawings::Preview::Ready(texture, _) => {
+                            p.image(texture.id(), rect, UV, Color32::WHITE);
                         }
                         drawings::Preview::Pending => {
                             p.text(

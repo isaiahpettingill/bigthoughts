@@ -204,6 +204,9 @@ pub fn toggle_task(source: &mut String, byte: usize) -> bool {
     true
 }
 
+pub(crate) type DrawingMeasure<'a> =
+    dyn Fn(crate::drawing::Kind, &str) -> Option<eframe::egui::Vec2> + 'a;
+
 impl Rich<'_> {
     pub fn has_table(&self) -> bool {
         self.0.iter().any(|b| matches!(b, Block::Table(_)))
@@ -211,14 +214,57 @@ impl Rich<'_> {
     pub fn has_drawing(&self) -> bool {
         self.0.iter().any(|b| matches!(b, Block::Drawing(..)))
     }
-    pub fn drawing_height(width: f32) -> f32 {
-        width * 0.64
+    pub fn drawing_size(
+        width: f32,
+        font: f32,
+        zoom: f32,
+        natural: Option<eframe::egui::Vec2>,
+    ) -> eframe::egui::Vec2 {
+        use eframe::egui::vec2;
+        natural.map_or_else(
+            || vec2(width.min(140. * zoom), font * 1.25),
+            |size| crate::drawing::fit(size * zoom, vec2(width, 380. * zoom)),
+        )
+    }
+    pub fn drawing_width(
+        &self,
+        regular_width: f32,
+        font: f32,
+        measure: Option<&DrawingMeasure<'_>>,
+    ) -> f32 {
+        self.0
+            .iter()
+            .map(|block| match block {
+                Block::Drawing(kind, source) => measure
+                    .and_then(|f| f(*kind, source))
+                    .map_or(regular_width, |size| {
+                        Self::drawing_size(360., font, 1., Some(size)).x
+                    }),
+                Block::Table(_) => 360.,
+                Block::Line(line) => {
+                    let size = line.scale() * font;
+                    let advance = line
+                        .spans
+                        .iter()
+                        .map(|span| {
+                            span.text
+                                .chars()
+                                .map(crate::map_font::approx_advance)
+                                .sum::<f32>()
+                                * span.style.size.map(f32::from).unwrap_or(size)
+                        })
+                        .sum::<f32>();
+                    (advance + line.inset(font)).min(regular_width)
+                }
+            })
+            .fold(56., f32::max)
     }
     pub fn height(
         &self,
         width: f32,
         font: f32,
         metrics: Option<&crate::map_font::Metrics<'_>>,
+        drawing: Option<&DrawingMeasure<'_>>,
     ) -> f32 {
         let rows = |spans: &[Span<'_>], width: f32, font: f32| {
             if spans.iter().any(|s| s.math.is_some())
@@ -276,7 +322,10 @@ impl Rich<'_> {
                         font * line.scale(),
                     ) + 0.25 * font
                 }
-                Block::Drawing(..) => Self::drawing_height(width) + 0.25 * font,
+                Block::Drawing(kind, source) => {
+                    Self::drawing_size(width, font, 1., drawing.and_then(|f| f(*kind, source))).y
+                        + 0.25 * font
+                }
                 Block::Table(table) => {
                     let cell_width =
                         (width / table.align.len().max(1) as f32 - 0.65 * font).max(16.);

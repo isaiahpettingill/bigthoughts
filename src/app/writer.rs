@@ -409,7 +409,14 @@ impl Writer {
                 .insert("style".into(), json!({"fontSize":16}));
             let font = 16.;
             let width = ui.available_width().max(20.);
-            let height = rich.height(width, font, None).max(font * 1.2);
+            let height = rich
+                .height(
+                    width,
+                    font,
+                    None,
+                    Some(&|kind, source| drawings.measure(ui.ctx(), kind, source)),
+                )
+                .max(font * 1.2);
             let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
             let style = markdown::TopicStyle {
                 doc: &doc,

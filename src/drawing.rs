@@ -1,9 +1,9 @@
 //! Local, bounded diagram rendering. Typst can see only its source and embedded packages.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Read,
     path::PathBuf,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 use typst::{
     Library, LibraryExt, World,
@@ -289,7 +289,60 @@ static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|
     db.set_monospace_family("Hack");
     Arc::new(db)
 });
-pub(crate) fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
+// Cache source-addressed SVG separately from GPU textures so changing pages or
+// evicting a texture doesn't force the renderer to compile a drawing again.
+// Keep map content in memory only, including drawings from locked documents.
+struct RenderedCache {
+    items: VecDeque<((Kind, String), Drawing)>,
+    bytes: usize,
+}
+static RENDERED: LazyLock<Mutex<RenderedCache>> = LazyLock::new(|| {
+    Mutex::new(RenderedCache {
+        items: VecDeque::new(),
+        bytes: 0,
+    })
+});
+fn cached(kind: Kind, source: &str) -> Option<Drawing> {
+    if source.len() > 12 * 1024 {
+        return None;
+    }
+    let key = (kind, crate::media::digest(source.as_bytes()));
+    let mut cache = RENDERED.lock().unwrap();
+    let index = cache.items.iter().position(|(k, _)| *k == key)?;
+    let item = cache.items.remove(index)?;
+    let drawing = item.1.clone();
+    cache.items.push_back(item);
+    Some(drawing)
+}
+pub(crate) fn render_cached(kind: Kind, source: &str) -> Result<Drawing, String> {
+    if let Some(drawing) = cached(kind, source) {
+        return Ok(drawing);
+    }
+    let drawing = render(kind, source)?;
+    let key = (kind, crate::media::digest(source.as_bytes()));
+    let mut cache = RENDERED.lock().unwrap();
+    if cache.items.iter().any(|(k, _)| *k == key) {
+        return Ok(drawing);
+    }
+    while cache.items.len() >= 128 || cache.bytes + drawing.svg.len() > 24 * 1024 * 1024 {
+        let Some((_, old)) = cache.items.pop_front() else {
+            break;
+        };
+        cache.bytes -= old.svg.len();
+    }
+    cache.bytes += drawing.svg.len();
+    cache.items.push_back((key, drawing.clone()));
+    Ok(drawing)
+}
+
+pub(crate) fn fit(natural: eframe::egui::Vec2, bounds: eframe::egui::Vec2) -> eframe::egui::Vec2 {
+    natural
+        * (bounds.x / natural.x)
+            .min(bounds.y / natural.y)
+            .clamp(0., 1.)
+}
+
+fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
     if source.trim().is_empty() || source.len() > 12 * 1024 || source.lines().count() > 512 {
         return Err("Drawing source limit exceeded".into());
     }
@@ -344,6 +397,13 @@ pub(crate) fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_same_source_reuses_the_rendered_svg() {
+        let one = render_cached(Kind::Pikchr, "box \"Shared\"; arrow; box").unwrap();
+        let two = render_cached(Kind::Pikchr, "box \"Shared\"; arrow; box").unwrap();
+        assert!(Arc::ptr_eq(&one.svg, &two.svg));
+        assert_eq!(one.size, two.size);
+    }
     #[test]
     fn four_drawing_kinds_produce_safe_local_svg() {
         for (kind, src) in [

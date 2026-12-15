@@ -380,12 +380,14 @@ impl BigThoughts {
             self.focus = if s.saved { s.steps[s.page] } else { 0 };
             self.layout_cache = Some((
                 self.focus,
-                std::sync::Arc::new(Layout::with_typeface(
+                std::sync::Arc::new(Layout::with_measurements(
                     &self.work.doc,
                     self.focus,
                     None,
                     (!s.saved).then_some(s.steps[s.page]),
                     self.fonts.current.as_ref(),
+                    None,
+                    Some(&|kind, source| self.drawings.measure(&ctx, kind, source)),
                 )),
             ));
             self.scene_cache = None;

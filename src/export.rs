@@ -109,31 +109,21 @@ fn outline(d: &Document, ext: &str) -> Result<String> {
     }
     Ok(s)
 }
-fn diagram_image(
-    out: &mut String,
-    kind: crate::drawing::Kind,
-    source: &str,
-    bounds: eframe::egui::Rect,
-) -> bool {
-    let Ok(drawing) = crate::drawing::render(kind, source) else {
-        return false;
-    };
-    let [w, h] = drawing.size;
-    let scale = (bounds.width() / w).min(bounds.height() / h);
-    let (w, h) = (w * scale, h * scale);
+fn diagram_image(out: &mut String, drawing: &crate::drawing::Drawing, bounds: eframe::egui::Rect) {
+    let size = crate::drawing::fit(drawing.size.into(), bounds.size());
+    let (w, h) = (size.x, size.y);
     let (x, y) = (bounds.center().x - w / 2., bounds.center().y - h / 2.);
     let image = base64::engine::general_purpose::STANDARD.encode(drawing.svg.as_bytes());
     let _ = write!(
         out,
         r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="white"/><image x="{x}" y="{y}" width="{w}" height="{h}" xlink:href="data:image/svg+xml;base64,{image}"/>"#
     );
-    true
 }
 fn html_note(source: &str) -> String {
     let mut out = String::new();
     let mut cursor = 0;
     for (range, kind, code) in crate::drawing::fenced(source).into_iter().take(32) {
-        if let Ok(drawing) = crate::drawing::render(kind, &code) {
+        if let Ok(drawing) = crate::drawing::render_cached(kind, &code) {
             if range.start > cursor {
                 let _ = write!(out, "<pre>{}</pre>", esc(&source[cursor..range.start]));
             }
@@ -160,7 +150,20 @@ fn svg(
     let d = &w.doc;
     let face = embedded.map(|f| &f.face);
     let metrics = face.and_then(|f| f.metrics());
-    let l = Layout::with_typeface(d, 0, None, None, face);
+    let drawings = std::cell::RefCell::new(HashMap::new());
+    let resolve = |kind: crate::drawing::Kind, source: &str| -> Option<crate::drawing::Drawing> {
+        let key = (kind, media::digest(source.as_bytes()));
+        let mut cache = drawings.borrow_mut();
+        if !cache.contains_key(&key) && cache.len() >= 128 {
+            return None;
+        }
+        cache
+            .entry(key)
+            .or_insert_with(|| crate::drawing::render_cached(kind, source).ok())
+            .clone()
+    };
+    let measure = |kind, source: &str| resolve(kind, source).map(|drawing| drawing.size.into());
+    let l = Layout::with_measurements(d, 0, None, None, face, None, Some(&measure));
     let topic_family = esc(topic_family);
     let dark = canvas::dark_appearance(d, false);
     let bg = canvas::hex(canvas::background(d, dark));
@@ -369,18 +372,32 @@ fn svg(
             && (rich.has_drawing() || crate::markup::has(&t.title))
         {
             use crate::topic_markdown::{Block, Rich};
+            let body = n.drawing_width.map_or(body, |width| {
+                eframe::egui::Rect::from_center_size(
+                    body.center(),
+                    eframe::egui::vec2(width.min(body.width()), body.height()),
+                )
+            });
             let mut top = (body.center().y
-                - rich.height(body.width(), font, metrics.as_ref()) / 2.)
+                - rich.height(body.width(), font, metrics.as_ref(), Some(&measure)) / 2.)
                 .max(body.top());
             for part in rich.0 {
                 match part {
                     Block::Drawing(kind, source) => {
-                        let h = Rich::drawing_height(body.width());
-                        let rect = eframe::egui::Rect::from_min_size(
-                            eframe::egui::pos2(body.left(), top),
-                            eframe::egui::vec2(body.width(), h),
+                        let drawing = resolve(kind, &source);
+                        let size = Rich::drawing_size(
+                            body.width(),
+                            font,
+                            1.,
+                            drawing.as_ref().map(|d| d.size.into()),
                         );
-                        if !diagram_image(&mut s, kind, &source, rect) {
+                        let rect = eframe::egui::Rect::from_min_size(
+                            eframe::egui::pos2(body.center().x - size.x / 2., top),
+                            size,
+                        );
+                        if let Some(drawing) = drawing {
+                            diagram_image(&mut s, &drawing, rect);
+                        } else {
                             let _ = write!(
                                 s,
                                 r#"<text x="{}" y="{}" font-size="{font}" fill="{text_color}">{}</text>"#,
@@ -389,7 +406,7 @@ fn svg(
                                 esc(source.lines().next().unwrap_or(""))
                             );
                         }
-                        top += h + font * 0.25;
+                        top += size.y + font * 0.25;
                     }
                     Block::Line(line) => {
                         let size = font * line.scale();

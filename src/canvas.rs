@@ -179,7 +179,8 @@ fn size(
     formula: Option<&crate::formula::LineBox>,
     rich: Option<&crate::topic_markdown::Rich<'_>>,
     face: Option<&crate::map_font::Metrics<'_>>,
-) -> Vec2 {
+    drawing: Option<&crate::topic_markdown::DrawingMeasure<'_>>,
+) -> (Vec2, Option<f32>) {
     let image = image_size(t);
     let root = t.depth == 0;
     let font = text_size(doc, t);
@@ -206,7 +207,9 @@ fn size(
         .map(|v| v.clamp(48., 1200.) as f32);
     let tw = custom.unwrap_or_else(|| {
         if let Some(rich) = rich {
-            return if rich.has_table() || rich.has_drawing() {
+            return if rich.has_drawing() {
+                rich.drawing_width(max_width, font, drawing)
+            } else if rich.has_table() {
                 max_width.max(360.)
             } else {
                 max_width
@@ -241,7 +244,7 @@ fn size(
         .sum::<f32>()
         .min(256.);
     let height = if let Some(rich) = rich {
-        (height as f32).max(rich.height(tw, font, face) + 22.)
+        (height as f32).max(rich.height(tw, font, face, drawing) + 22.)
     } else if let Some(l) = formula {
         (height as f32).max(l.size.y + 16.)
     } else {
@@ -253,17 +256,16 @@ fn size(
                     font * 1.2
                 }
     };
-    if image == Vec2::ZERO {
-        return vec2(width, height);
-    }
-    if title.is_empty() && extra == 0. {
-        return image + Vec2::splat(16.);
-    }
-    if matches!(t.string("imagePosition"), Some("left" | "right")) {
+    let size = if image == Vec2::ZERO {
+        vec2(width, height)
+    } else if title.is_empty() && extra == 0. {
+        image + Vec2::splat(16.)
+    } else if matches!(t.string("imagePosition"), Some("left" | "right")) {
         vec2(width + image.x + 7., height.max(image.y + 14.))
     } else {
         vec2(width.max(image.x + 14.), height + image.y + 4.)
-    }
+    };
+    (size, rich.filter(|rich| rich.has_drawing()).map(|_| tw))
 }
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -276,6 +278,7 @@ pub struct Node {
     pub preview: Option<String>,
     pub formula: Option<crate::formula::LineBox>,
     pub rich_title: bool,
+    pub drawing_width: Option<f32>,
     pub rib: Option<Pos2>,
     pub vertical: bool,
 }
@@ -338,15 +341,16 @@ impl Layout {
         reveal: Option<usize>,
         typeface: Option<&crate::map_font::Typeface>,
     ) -> Self {
-        Self::with_text_width(doc, focus, draft, reveal, typeface, None)
+        Self::with_measurements(doc, focus, draft, reveal, typeface, None, None)
     }
-    pub(crate) fn with_text_width(
+    pub(crate) fn with_measurements(
         doc: &Document,
         focus: usize,
         draft: Option<(usize, &str)>,
         reveal: Option<usize>,
         typeface: Option<&crate::map_font::Typeface>,
         text_width: Option<&TopicTextWidth<'_>>,
+        drawing: Option<&crate::topic_markdown::DrawingMeasure<'_>>,
     ) -> Self {
         let face = typeface.and_then(|font| font.metrics());
         let root = focus.min(doc.topics.len() - 1);
@@ -459,11 +463,12 @@ impl Layout {
             let face = face
                 .as_ref()
                 .filter(|_| !style(doc, t, "family").is_some_and(|v| v == "mono"));
-            let rich = crate::topic_markdown::parse(
-                draft
-                    .filter(|(idx, _)| i == *idx)
-                    .map_or(t.title.as_str(), |(_, s)| s),
-            );
+            let editing = draft.is_some_and(|(idx, _)| i == idx);
+            let rich = if editing {
+                None
+            } else {
+                crate::topic_markdown::parse(&t.title)
+            };
             let has_math_regions = || !crate::math_source::regions(title).0.is_empty();
             let formula = if (rich.is_some()
                 && (!has_math_regions()
@@ -490,10 +495,16 @@ impl Layout {
                 }
             };
             let rich = rich.filter(|_| formula.is_none());
-            let size = geometry::outer(
-                size(doc, t, title, formula.as_ref(), rich.as_ref(), face),
-                shape(doc, t),
+            let (size, drawing_width) = size(
+                doc,
+                t,
+                title,
+                formula.as_ref(),
+                rich.as_ref(),
+                face,
+                drawing,
             );
+            let size = geometry::outer(size, shape(doc, t));
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -506,6 +517,7 @@ impl Layout {
                 preview,
                 formula,
                 rich_title: rich.is_some(),
+                drawing_width,
                 rib: None,
                 vertical: false,
             });
@@ -1004,6 +1016,41 @@ impl Drop for GpuCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagram_aspect_ratio_changes_node_height_and_branch_layout() {
+        let mut doc = Document::new();
+        doc.insert(
+            1,
+            1,
+            "Dependencies\n\n```mermaid\nflowchart LR\n A --> B --> C\n```\n",
+        );
+        doc.insert(2, 1, "Next topic");
+        doc.style
+            .insert("layout".into(), serde_json::json!({"direction":"right"}));
+        let wide = Layout::with_measurements(
+            &doc,
+            0,
+            None,
+            None,
+            None,
+            None,
+            Some(&|_, _| Some(vec2(500., 50.))),
+        );
+        let tall = Layout::with_measurements(
+            &doc,
+            0,
+            None,
+            None,
+            None,
+            None,
+            Some(&|_, _| Some(vec2(100., 250.))),
+        );
+        assert!(wide.nodes[1].rect.height() < 100.);
+        assert!(tall.nodes[1].rect.height() > 250.);
+        assert!((wide.nodes[2].rect.center().y - tall.nodes[2].rect.center().y).abs() > 20.);
+        assert!(wide.nodes[1].drawing_width.unwrap() > tall.nodes[1].drawing_width.unwrap());
+    }
     #[test]
     fn filtered_layout_rules_and_numbering_are_nondestructive() {
         use serde_json::json;

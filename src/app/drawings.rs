@@ -18,7 +18,9 @@ pub(super) enum Preview {
 struct Worker {
     tx: mpsc::SyncSender<Job>,
     rx: mpsc::Receiver<Done>,
-    cache: HashMap<Key, Preview>,
+    cache: HashMap<Key, (Preview, u64)>,
+    sizes: HashMap<Key, Vec2>,
+    clock: u64,
 }
 #[derive(Clone, Default)]
 pub(super) struct Cache(std::rc::Rc<RefCell<Option<Worker>>>);
@@ -29,7 +31,7 @@ impl Worker {
         std::thread::spawn(move || {
             while let Ok(job) = queue.recv() {
                 let result = std::panic::catch_unwind(|| {
-                    let drawing = drawing::render(job.key.0, &job.source)?;
+                    let drawing = drawing::render_cached(job.key.0, &job.source)?;
                     use resvg::{tiny_skia, usvg};
                     let tree = usvg::Tree::from_str(&drawing.svg, &usvg::Options::default())
                         .map_err(|e| e.to_string())?;
@@ -67,37 +69,82 @@ impl Worker {
             tx,
             rx,
             cache: HashMap::new(),
+            sizes: HashMap::new(),
+            clock: 0,
         }
     }
 }
 impl Cache {
+    /// Publish worker results before layout starts so geometry and painting see
+    /// the same drawing sizes for the entire frame.
+    pub fn poll(&self, ctx: &egui::Context) -> bool {
+        let mut slot = self.0.borrow_mut();
+        let Some(worker) = slot.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        while let Ok((key, state)) = worker.rx.try_recv() {
+            if let Ok((_, size)) = &state {
+                if worker.sizes.len() >= 4096
+                    && !worker.sizes.contains_key(&key)
+                    && let Some(old) = worker.sizes.keys().next().cloned()
+                {
+                    worker.sizes.remove(&old);
+                }
+                changed |= worker.sizes.insert(key.clone(), *size) != Some(*size);
+            }
+            worker.cache.insert(
+                key,
+                (
+                    match state {
+                        Ok((pixels, size)) => Preview::Ready(
+                            ctx.load_texture("drawing", pixels, egui::TextureOptions::LINEAR),
+                            size,
+                        ),
+                        Err(error) => Preview::Error(error.chars().take(500).collect()),
+                    },
+                    worker.clock,
+                ),
+            );
+        }
+        changed
+    }
+    pub fn size_hint(&self, kind: Kind, source: &str) -> Option<Vec2> {
+        if source.len() > 12 * 1024 {
+            return None;
+        }
+        self.0
+            .borrow()
+            .as_ref()?
+            .sizes
+            .get(&(kind, media::digest(source.as_bytes())))
+            .copied()
+    }
+    pub fn measure(&self, ctx: &egui::Context, kind: Kind, source: &str) -> Option<Vec2> {
+        self.size_hint(kind, source)
+            .or_else(|| match self.get(ctx, kind, source) {
+                Preview::Ready(_, size) => Some(size),
+                _ => None,
+            })
+    }
     pub fn get(&self, ctx: &egui::Context, kind: Kind, source: &str) -> Preview {
         if source.len() > 12 * 1024 {
             return Preview::Error("Drawing source limit exceeded".into());
         }
         let mut slot = self.0.borrow_mut();
         let worker = slot.get_or_insert_with(Worker::start);
-        while let Ok((key, state)) = worker.rx.try_recv() {
-            worker.cache.insert(
-                key,
-                match state {
-                    Ok((pixels, size)) => Preview::Ready(
-                        ctx.load_texture("drawing", pixels, egui::TextureOptions::LINEAR),
-                        size,
-                    ),
-                    Err(error) => Preview::Error(error.chars().take(500).collect()),
-                },
-            );
-        }
+        worker.clock += 1;
         let key = (kind, media::digest(source.as_bytes()));
-        if let Some(result) = worker.cache.get(&key) {
+        if let Some((result, used)) = worker.cache.get_mut(&key) {
+            *used = worker.clock;
             return result.clone();
         }
         if worker.cache.len() >= 24 {
             if let Some(old) = worker
                 .cache
                 .iter()
-                .find(|(_, v)| !matches!(v, Preview::Pending))
+                .filter(|(_, (v, _))| !matches!(v, Preview::Pending))
+                .min_by_key(|(_, (_, used))| *used)
                 .map(|(k, _)| k.clone())
             {
                 worker.cache.remove(&old);
@@ -114,14 +161,14 @@ impl Cache {
             })
             .is_ok()
         {
-            worker.cache.insert(key, Preview::Pending);
+            worker.cache.insert(key, (Preview::Pending, worker.clock));
         }
         Preview::Pending
     }
     pub fn block(&self, ui: &mut Ui, kind: Kind, source: &str) {
         match self.get(ui.ctx(), kind, source) {
             Preview::Ready(texture, natural) => {
-                let size = fit(natural, vec2(ui.available_width().min(640.), 380.));
+                let size = drawing::fit(natural, vec2(ui.available_width().min(640.), 380.));
                 ui.add(egui::Image::new((texture.id(), size)));
             }
             Preview::Pending => {
@@ -132,7 +179,4 @@ impl Cache {
             }
         }
     }
-}
-pub(super) fn fit(natural: Vec2, bounds: Vec2) -> Vec2 {
-    natural * (bounds.x / natural.x).min(bounds.y / natural.y).max(0.01)
 }
