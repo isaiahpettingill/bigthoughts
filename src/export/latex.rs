@@ -23,22 +23,22 @@ fn text(out: &mut String, raw: &str) {
     }
 }
 fn safe_math(tex: &str) -> bool {
-    if !crate::formula::allowed(tex) || tex.contains(['\0', '\u{7f}']) || tex.contains("^^") {
+    if !crate::formula::allowed(tex)
+        || tex.contains(['#', '$', '%', '\0', '\u{7f}'])
+        || tex.contains("^^")
+    {
         return false;
     }
     // Don't emit active TeX control sequences from a map (including those hidden
     // inside a renderer's text group). Unknown syntax stays escaped as text.
     let mut rest = tex;
-    while let Some((prefix, tail)) = rest.split_once('\\') {
-        if prefix.contains(['#', '$', '%']) {
-            return false;
-        }
+    while let Some((_, tail)) = rest.split_once('\\') {
         let count = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
         if count == 0 {
             let Some(ch) = tail.chars().next() else {
                 return false;
             };
-            if !r"\{} ,;!|:&_<>#%$".contains(ch) {
+            if !r"\{} ,;!|:&_<>".contains(ch) {
                 return false;
             }
             rest = &tail[ch.len_utf8()..];
@@ -76,8 +76,6 @@ fn safe_math(tex: &str) -> bool {
                 | "Biggl"
                 | "Biggr"
                 | "text"
-                | "mbox"
-                | "textasciicircum"
                 | "mathrm"
                 | "mathit"
                 | "mathbf"
@@ -149,7 +147,7 @@ fn safe_math(tex: &str) -> bool {
         }
         rest = suffix;
     }
-    !rest.contains(['#', '$', '%']) && latex_rust::parse(tex).is_ok()
+    latex_rust::parse(tex).is_ok()
 }
 fn math(out: &mut String, tex: &str, inline: bool, fallback: &str) {
     let cooked = crate::formula::expand(tex.trim());
@@ -250,16 +248,6 @@ pub(super) fn document(d: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn text_group_punctuation_is_portable_in_latex_export() {
-        let mut doc = Document::new();
-        doc.topics[0].title = r"Fit $x_{\text{is_fish}}$ and $\text{50% & #1}$".to_owned();
-        let out = document(&doc);
-        assert!(out.contains(r"\(x_{\text{is\_fish}}\)"), "{out}");
-        assert!(out.contains(r"\(\text{50\% \& \#1}\)"), "{out}");
-        assert!(!safe_math("x % comment"));
-        assert!(!safe_math(r"\text{\input{other}}"));
-    }
     #[test]
     fn export_converts_typst_but_not_code_or_executable_tex() {
         let mut doc = Document::new();
