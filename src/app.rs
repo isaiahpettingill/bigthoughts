@@ -740,15 +740,18 @@ impl BigThoughts {
             false
         }
     }
-    fn snapshot(&mut self) {
-        self.extra.clear();
-        self.layout_cache = None;
+    fn push_undo(&mut self, entry: book::Edit) {
         // Cap the number of cloned topic records as well as the number of edits.
         let max_steps = (120_000 / self.work.doc.topics.len().max(1)).clamp(4, 60);
         while self.undo.len() >= max_steps {
             self.undo.remove(0);
         }
-        self.undo.push(book::Edit::Topic(
+        self.undo.push(entry);
+    }
+    fn snapshot(&mut self) {
+        self.extra.clear();
+        self.layout_cache = None;
+        self.push_undo(book::Edit::Topic(
             self.work.doc.clone(),
             self.selected,
             self.focus,
@@ -793,7 +796,9 @@ impl BigThoughts {
             Some(book::Edit::CreatedPage { id, previous }) => {
                 self.undo_page_creation(&id, &previous, ctx)
             }
-            Some(book::Edit::RestorePage(page)) => self.redo_page_creation(page, ctx),
+            Some(book::Edit::RestorePage(page)) => self.restore_removed_page(page, true, ctx),
+            Some(book::Edit::DeletedPage(page)) => self.restore_removed_page(page, false, ctx),
+            Some(book::Edit::DeletePageAgain(id)) => self.delete_page(&id, true, ctx),
             None => {}
         }
     }

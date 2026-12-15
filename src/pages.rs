@@ -14,6 +14,17 @@ pub struct Page {
     // The active page is edited directly through Workspace::doc.
     pub doc: Option<Document>,
 }
+pub(crate) struct PageRemoval {
+    pub page: Page,
+    index: usize,
+    incoming: Vec<Incoming>,
+}
+struct Incoming {
+    page: String,
+    topic: String,
+    links: Vec<(usize, Value)>,
+}
+
 #[derive(Clone)]
 pub struct Pages {
     pub items: Vec<Page>,
@@ -76,7 +87,7 @@ impl Pages {
         self.active = to;
         true
     }
-    pub fn remove(&mut self, doc: &mut Document, id: &str) -> Option<Page> {
+    pub fn remove(&mut self, doc: &mut Document, id: &str) -> Option<PageRemoval> {
         let index = self.find(id).filter(|_| self.items.len() > 1)?;
         if index == self.active {
             let adjacent = if index + 1 < self.items.len() {
@@ -92,13 +103,43 @@ impl Pages {
         if index < self.active {
             self.active -= 1;
         }
-        remove_links_to(doc, id);
+        let mut incoming = Vec::new();
         for page in &mut self.items {
-            if let Some(doc) = &mut page.doc {
-                remove_links_to(doc, id);
+            let map = page.doc.as_mut().unwrap_or(doc);
+            for topic in &mut map.topics {
+                let Some(links) = topic
+                    .fields
+                    .get_mut("jumpLinks")
+                    .and_then(Value::as_array_mut)
+                else {
+                    continue;
+                };
+                if !links.iter().any(|link| link["page"] == id) {
+                    continue;
+                }
+                let mut dropped = Vec::new();
+                for (position, link) in std::mem::take(links).into_iter().enumerate() {
+                    if link["page"] == id {
+                        dropped.push((position, link));
+                    } else {
+                        links.push(link);
+                    }
+                }
+                if links.is_empty() {
+                    topic.fields.shift_remove("jumpLinks");
+                }
+                incoming.push(Incoming {
+                    page: page.id.clone(),
+                    topic: topic.id().to_owned(),
+                    links: dropped,
+                });
             }
         }
-        Some(removed)
+        Some(PageRemoval {
+            page: removed,
+            index,
+            incoming,
+        })
     }
     pub fn prune_missing_jumps(&self, doc: &mut Document) {
         filter_jump_links(doc, |link| {
@@ -107,11 +148,37 @@ impl Pages {
                 .is_some_and(|id| self.find(id).is_some())
         });
     }
-    pub fn restore(&mut self, page: Page, index: usize) -> usize {
-        let index = index.min(self.items.len());
-        self.items.insert(index, page);
+    pub fn restore(&mut self, active: &mut Document, removed: PageRemoval) -> usize {
+        let index = removed.index.min(self.items.len());
+        self.items.insert(index, removed.page);
         if index <= self.active {
             self.active += 1;
+        }
+        for incoming in removed.incoming {
+            let Some(i) = self.find(&incoming.page) else {
+                continue;
+            };
+            let Some(topic) = self
+                .get_mut(active, i)
+                .unwrap()
+                .topics
+                .iter_mut()
+                .find(|t| t.id() == incoming.topic)
+            else {
+                continue;
+            };
+            let field = topic.fields.entry("jumpLinks").or_insert_with(|| json!([]));
+            if let Some(links) = field.as_array_mut() {
+                for (position, link) in incoming.links {
+                    if !links.contains(&link) {
+                        links.insert(position.min(links.len()), link);
+                    }
+                }
+            }
+        }
+        if let Some(mut doc) = self.items[index].doc.take() {
+            self.prune_missing_jumps(&mut doc);
+            self.items[index].doc = Some(doc);
         }
         index
     }
@@ -189,9 +256,6 @@ impl Pages {
     }
 }
 
-fn remove_links_to(doc: &mut Document, page_id: &str) {
-    filter_jump_links(doc, |link| link["page"] != page_id);
-}
 fn filter_jump_links(doc: &mut Document, mut keep: impl FnMut(&Value) -> bool) {
     for topic in &mut doc.topics {
         if let Some(links) = topic
@@ -237,7 +301,7 @@ mod tests {
             "jumpLinks".into(),
             json!([{"page":second,"topic":"root"},{"page":third,"topic":"root"}]),
         );
-        assert!(w.pages.remove(&mut w.doc, &second).is_some());
+        let removed = w.pages.remove(&mut w.doc, &second).unwrap();
         assert_eq!(w.pages.id(), third);
         assert_eq!(
             w.doc.topics[0].fields["jumpLinks"],
@@ -250,6 +314,18 @@ mod tests {
         let reopened = Workspace::open(&path).unwrap();
         assert_eq!(reopened.pages.id(), third);
         assert_eq!(reopened.doc.topics[0].title, "Third");
+        assert_eq!(w.pages.restore(&mut w.doc, removed), 0);
+        assert_eq!(w.pages.id(), third);
+        assert_eq!(w.pages.get(&w.doc, 0).unwrap().topics[0].title, "Second");
+        assert_eq!(
+            w.doc.topics[0].fields["jumpLinks"],
+            json!([{"page":second,"topic":"root"},{"page":third,"topic":"root"}])
+        );
+        assert!(w.pages.remove(&mut w.doc, &second).is_some());
+        assert_eq!(
+            w.doc.topics[0].fields["jumpLinks"],
+            json!([{"page":third,"topic":"root"}])
+        );
     }
 
     #[test]
@@ -266,7 +342,7 @@ mod tests {
         assert!(pages.remove(&mut active, &third).is_some());
         assert_eq!(pages.id(), "page-1");
         assert!(!pages.is_book());
-        let restored = pages.restore(removed, 1);
+        let restored = pages.restore(&mut active, removed);
         assert_eq!(pages.id(), "page-1");
         assert!(pages.turn(&mut active, restored));
         assert_eq!(pages.id(), second);

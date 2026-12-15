@@ -5,10 +5,12 @@ pub(super) enum Edit {
     Topic(Document, usize, usize),
     CreatedPage { id: String, previous: String },
     RestorePage(Box<RemovedPage>),
+    DeletedPage(Box<RemovedPage>),
+    DeletePageAgain(String),
 }
 pub(super) struct RemovedPage {
-    index: usize,
-    page: crate::pages::Page,
+    page: crate::pages::PageRemoval,
+    was_active: bool,
     history: History,
 }
 
@@ -78,7 +80,8 @@ impl BigThoughts {
             .filter(|_| self.work.pages.items.len() > 1)?;
         self.finish_writer();
         self.commit();
-        if index == self.work.pages.active {
+        let was_active = index == self.work.pages.active;
+        if was_active {
             let next = preferred
                 .and_then(|id| self.work.pages.find(id))
                 .filter(|&i| i != index)
@@ -103,8 +106,8 @@ impl BigThoughts {
         self.mark_dirty();
         ctx.request_repaint();
         Some(RemovedPage {
-            index,
             page,
+            was_active,
             history: self.page_history.remove(id).unwrap_or_default(),
         })
     }
@@ -116,27 +119,52 @@ impl BigThoughts {
             self.redo.push(Edit::RestorePage(Box::new(removed)));
         }
     }
-    pub(super) fn redo_page_creation(&mut self, removed: Box<RemovedPage>, ctx: &egui::Context) {
+    pub(super) fn restore_removed_page(
+        &mut self,
+        removed: Box<RemovedPage>,
+        creation: bool,
+        ctx: &egui::Context,
+    ) {
         if self.work.pages.items.len() >= crate::pages::LIMIT {
-            self.redo.push(Edit::RestorePage(removed));
+            if creation {
+                self.redo.push(Edit::RestorePage(removed));
+            } else {
+                self.undo.push(Edit::DeletedPage(removed));
+            }
             self.notice = Some("Page limit reached".into());
             return;
         }
         let RemovedPage {
-            index,
             page,
+            was_active,
             mut history,
         } = *removed;
-        let previous = self.work.pages.id().to_owned();
-        let id = page.id.clone();
-        let index = self.work.pages.restore(page, index);
-        history.0.push(Edit::CreatedPage {
-            id: id.clone(),
-            previous,
-        });
-        self.page_history.insert(id, history);
-        self.turn_page(index, ctx);
+        let id = page.page.id.clone();
+        if creation {
+            history.0.push(Edit::CreatedPage {
+                id: id.clone(),
+                previous: self.work.pages.id().to_owned(),
+            });
+        }
+        let index = self.work.pages.restore(&mut self.work.doc, page);
+        self.page_history.insert(id.clone(), history);
+        if was_active {
+            self.turn_page(index, ctx);
+        }
+        if !creation {
+            self.redo.push(Edit::DeletePageAgain(id));
+        }
         self.mark_dirty();
+        ctx.request_repaint();
+    }
+
+    pub(super) fn delete_page(&mut self, id: &str, redo: bool, ctx: &egui::Context) {
+        if let Some(removed) = self.remove_page(id, None, ctx) {
+            if !redo {
+                self.redo.clear();
+            }
+            self.push_undo(Edit::DeletedPage(Box::new(removed)));
+        }
     }
 
     pub(super) fn page_tab_delete(&mut self, ctx: &egui::Context) -> bool {
@@ -182,7 +210,7 @@ impl BigThoughts {
                 || (dialog.is_top_modal
                     && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))))
         {
-            self.remove_page(&id, None, ctx);
+            self.delete_page(&id, false, ctx);
         } else if !cancel && !dialog.should_close() {
             self.page_delete = Some(id);
         }
