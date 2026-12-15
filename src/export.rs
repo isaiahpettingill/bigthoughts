@@ -492,8 +492,10 @@ pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Resul
     {
         return Err("Export must not replace the open project".into());
     }
-    let branch = root.map(|i| portable::branch(w, i, ext)).transpose()?;
-    let data = bytes(branch.as_ref().unwrap_or(w), ext)?;
+    let data = match root {
+        Some(topic) => bytes(&portable::branch(w, topic, ext)?, ext)?,
+        None => bytes(w, ext)?,
+    };
     let mut f =
         tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))).map_err(err)?;
     f.write_all(&data).map_err(err)?;

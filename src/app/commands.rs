@@ -13,7 +13,59 @@ pub(super) struct Overlay {
     cursor: usize,
     first: bool,
     export_topic: String,
+    export_selected: bool,
 }
+impl Overlay {
+    fn export_root(&self, doc: &Document) -> document::Result<Option<usize>> {
+        if self.kind == Panel::BranchExport || self.export_selected {
+            doc.topics
+                .iter()
+                .position(|t| t.id() == self.export_topic)
+                .map(Some)
+                .ok_or_else(|| "Export topic not found".into())
+        } else {
+            Ok(None)
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn explicit_branch_export_keeps_the_clicked_topic_even_if_indices_change() {
+    let mut doc = Document::new();
+    doc.insert(1, 1, "Parent outside export");
+    doc.insert(2, 2, "Clicked topic");
+    doc.insert(3, 3, "Included child");
+    doc.insert(4, 2, "Excluded sibling");
+    let mut modal = Overlay {
+        kind: Panel::BranchExport,
+        query: String::new(),
+        cursor: 0,
+        first: true,
+        export_topic: doc.topics[2].id().to_owned(),
+        export_selected: false,
+    };
+    doc.insert(1, 1, "Another branch");
+    let w = Workspace::fresh(doc).unwrap();
+    assert_eq!(modal.export_root(&w.doc).unwrap(), Some(3));
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("branch.bts");
+    crate::export::save(&w, &out, "bts", modal.export_root(&w.doc).unwrap()).unwrap();
+    let branch = Workspace::open(&out).unwrap();
+    assert_eq!(
+        branch
+            .doc
+            .topics
+            .iter()
+            .map(|t| (t.depth, t.title.as_str()))
+            .collect::<Vec<_>>(),
+        [(0, "Clicked topic"), (1, "Included child")]
+    );
+    modal.export_topic.clear();
+    assert!(modal.export_root(&w.doc).is_err());
+    modal.kind = Panel::Export;
+    assert_eq!(modal.export_root(&w.doc).unwrap(), None);
+}
+
 pub(super) struct Show {
     steps: Vec<usize>,
     saved: bool,
@@ -33,6 +85,7 @@ impl BigThoughts {
             first: true,
             cursor: 0,
             export_topic: self.work.doc.topics[topic].id().to_owned(),
+            export_selected: false,
         });
     }
     pub(super) fn jump_to(&mut self, i: usize) {
@@ -68,30 +121,33 @@ impl BigThoughts {
         let modal = egui::Modal::new(egui::Id::unique("actions")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.).clamp(200., 500.));
             if matches!(o.kind, Panel::Export | Panel::BranchExport) {
-                let topic = self
-                    .work
-                    .doc
-                    .topics
-                    .iter()
-                    .position(|t| t.id() == o.export_topic);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut o.kind, Panel::Export, "Whole map");
-                    if topic.is_some() {
-                        ui.selectable_value(
-                            &mut o.kind,
-                            Panel::BranchExport,
-                            "Topic with children",
-                        );
-                    }
-                });
-                let root = if o.kind == Panel::BranchExport {
-                    let Some(topic) = topic else {
+                if o.kind == Panel::BranchExport {
+                    ui.heading("Export with children");
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut o.export_selected, false, "Whole map");
+                        if self
+                            .work
+                            .doc
+                            .topics
+                            .iter()
+                            .any(|t| t.id() == o.export_topic)
+                        {
+                            ui.selectable_value(
+                                &mut o.export_selected,
+                                true,
+                                "Topic with children",
+                            );
+                        }
+                    });
+                }
+                let root = match o.export_root(&self.work.doc) {
+                    Ok(root) => root,
+                    Err(error) => {
+                        self.notice = Some(error);
                         close = true;
                         return;
-                    };
-                    Some(topic)
-                } else {
-                    None
+                    }
                 };
                 ui.strong(&self.work.doc.topics[root.unwrap_or(0)].title);
                 ui.separator();
