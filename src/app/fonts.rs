@@ -56,7 +56,10 @@ impl BigThoughts {
         ))
     }
     fn activate_font(&mut self, ctx: &egui::Context, face: Option<Typeface>) {
-        ctx.set_fonts(face.as_ref().map(Typeface::definitions).unwrap_or_default());
+        ctx.set_fonts(
+            face.as_ref()
+                .map_or_else(map_font::base_definitions, Typeface::definitions),
+        );
         self.fonts.current = face;
         self.layout_cache = None;
         self.scene_cache = None;

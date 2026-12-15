@@ -177,6 +177,7 @@ fn size(
     t: &Topic,
     title: &str,
     formula: Option<&crate::formula::LineBox>,
+    rich: Option<&crate::topic_markdown::Rich<'_>>,
     face: Option<&crate::map_font::Metrics<'_>>,
 ) -> Vec2 {
     let image = image_size(t);
@@ -193,7 +194,7 @@ fn size(
         } else {
             0.
         };
-    let max_width = if root {
+    let max_width: f32 = if root {
         185.
     } else if t.depth == 1 {
         215.
@@ -204,6 +205,13 @@ fn size(
         .and_then(|v| v.as_f64())
         .map(|v| v.clamp(48., 1200.) as f32);
     let tw = custom.unwrap_or_else(|| {
+        if let Some(rich) = rich {
+            return if rich.has_table() {
+                max_width.max(360.)
+            } else {
+                max_width
+            };
+        }
         formula.map_or_else(
             || preferred_width.clamp(56., max_width),
             |l| l.size.x.max(56.),
@@ -232,7 +240,9 @@ fn size(
         })
         .sum::<f32>()
         .min(256.);
-    let height = if let Some(l) = formula {
+    let height = if let Some(rich) = rich {
+        (height as f32).max(rich.height(tw, font, face) + 22.)
+    } else if let Some(l) = formula {
         (height as f32).max(l.size.y + 16.)
     } else {
         (height as f32).max(line_height + 12.)
@@ -265,6 +275,7 @@ pub struct Node {
     pub children: bool,
     pub preview: Option<String>,
     pub formula: Option<crate::formula::LineBox>,
+    pub rich_title: bool,
     pub rib: Option<Pos2>,
     pub vertical: bool,
 }
@@ -394,7 +405,12 @@ impl Layout {
             let face = face
                 .as_ref()
                 .filter(|_| !style(doc, t, "family").is_some_and(|v| v == "mono"));
-            let formula = if draft.is_some_and(|(idx, _)| i == idx) {
+            let rich = crate::topic_markdown::parse(
+                draft
+                    .filter(|(idx, _)| i == *idx)
+                    .map_or(t.title.as_str(), |(_, s)| s),
+            );
+            let formula = if rich.is_some() || draft.is_some_and(|(idx, _)| i == idx) {
                 None
             } else {
                 crate::formula::typeset(
@@ -407,7 +423,10 @@ impl Layout {
                     face,
                 )
             };
-            let size = geometry::outer(size(doc, t, title, formula.as_ref(), face), shape(doc, t));
+            let size = geometry::outer(
+                size(doc, t, title, formula.as_ref(), rich.as_ref(), face),
+                shape(doc, t),
+            );
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -419,6 +438,7 @@ impl Layout {
                 children: has,
                 preview,
                 formula,
+                rich_title: rich.is_some(),
                 rib: None,
                 vertical: false,
             });

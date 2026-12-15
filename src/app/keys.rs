@@ -64,7 +64,9 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Paste", Key::V, 1),
     ("Paste as sibling", Key::V, 5),
     ("Export", Key::E, 1),
-    ("Inspector", Key::I, 1),
+    ("Bold", Key::B, 1),
+    ("Italic", Key::I, 1),
+    ("Inspector", Key::I, 5),
     ("Actual size", Key::Num1, 1),
     ("Zoom in", Key::Equals, 1),
     ("Zoom out", Key::Minus, 1),
@@ -135,6 +137,12 @@ impl Keys {
                 if *name == "Delete topic"
                     && data.get("Delete topic alternate").is_none()
                     && data[*name] == json!(["Delete", 1])
+                {
+                    continue;
+                }
+                if *name == "Inspector"
+                    && data.get("Italic").is_none()
+                    && data[*name] == json!(["I", 1])
                 {
                     continue;
                 }

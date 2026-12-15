@@ -1,6 +1,6 @@
+use crate::inline;
 use eframe::egui::{Vec2, vec2};
 use latex_rust::{MathFont, SvgOptions};
-use pulldown_cmark::{Event, Options, Parser};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 pub fn expand(tex: &str) -> String {
@@ -64,6 +64,8 @@ pub fn formula(tex: &str, inline: bool) -> Option<Drawing> {
 pub struct Run {
     pub raw: String,
     pub math: Option<bool>,
+    pub style: inline::Style,
+    pub link: Option<Arc<str>>,
     pub offset: Vec2,
     pub size: Vec2,
 }
@@ -90,50 +92,49 @@ pub fn typeset(
     let line_height = font * face.map_or(1.25, |m| m.line_height());
     let mut h = line_height;
     let mut found = false;
-    for (i, line) in source.split('\n').enumerate() {
-        if i > 0 {
+    for span in inline::spans(source) {
+        if span.text.as_ref() == "\n" {
             rows.push((start, runs.len(), x, h));
             start = runs.len();
             x = 0.;
             h = line_height;
+            continue;
         }
-        for ev in Parser::new_ext(line, Options::ENABLE_MATH | Options::ENABLE_STRIKETHROUGH) {
-            let (raw, math) = match ev {
-                Event::InlineMath(s) => (s, Some(true)),
-                Event::DisplayMath(s) => (s, Some(false)),
-                Event::Text(s) | Event::Code(s) => (s, None),
-                _ => continue,
-            };
-            let mut add = |text: &str, kind: Option<bool>, size: Vec2| {
-                if x > 0. && x + size.x > width {
-                    rows.push((start, runs.len(), x, h));
-                    start = runs.len();
-                    x = 0.;
-                    h = line_height;
-                }
-                h = h.max(size.y + 2.);
-                runs.push(Run {
-                    raw: text.into(),
-                    math: kind,
-                    offset: vec2(x, 0.),
-                    size,
-                });
-                x += size.x;
-            };
-            if let Some(inline) = math
-                && let Some((_, s)) = formula(&raw, inline)
-            {
-                found = true;
-                let s = s * (font / 16.).min(width / s.x);
-                add(&raw, math, s);
-            } else {
-                for word in raw.split_inclusive(char::is_whitespace) {
-                    let w = face.map_or_else(
+        let mut add = |text: &str, math, size: Vec2| {
+            if x > 0. && x + size.x > width {
+                rows.push((start, runs.len(), x, h));
+                start = runs.len();
+                x = 0.;
+                h = line_height;
+            }
+            h = h.max(size.y + 2.);
+            runs.push(Run {
+                raw: text.into(),
+                math,
+                style: span.style,
+                link: span.link.clone(),
+                offset: vec2(x, 0.),
+                size,
+            });
+            x += size.x;
+        };
+        if let Some(inline) = span.math
+            && let Some((_, size)) = formula(&span.text, inline)
+        {
+            found = true;
+            let size = size * (font / 16.).min(width / size.x);
+            add(&span.text, span.math, size);
+        } else {
+            for word in span.text.split_inclusive(char::is_whitespace) {
+                let w = if span.style.code {
+                    word.chars().count() as f32 * 0.58
+                } else {
+                    face.map_or_else(
                         || word.chars().map(crate::map_font::approx_advance).sum(),
                         |m| m.width(word),
-                    ) * font;
-                    add(word, None, vec2(w, line_height));
-                }
+                    ) * if span.style.bold { 1.09 } else { 1. }
+                } * font;
+                add(word, None, vec2(w, line_height));
             }
         }
     }
@@ -161,6 +162,36 @@ pub fn typeset(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn links_and_styles_survive_formula_layout() {
+        let b = typeset(
+            r"[*Graphormer*](#go) and [$x^2$](#math) [**bold**](#other)",
+            16.,
+            200.,
+            None,
+        )
+        .unwrap();
+        let link = b.runs.iter().find(|run| run.raw == "Graphormer").unwrap();
+        assert_eq!(link.link.as_deref(), Some("#go"));
+        assert!(link.style.italic);
+        assert_eq!(
+            b.runs
+                .iter()
+                .find(|run| run.math.is_some())
+                .unwrap()
+                .link
+                .as_deref(),
+            Some("#math")
+        );
+        assert!(
+            b.runs
+                .iter()
+                .find(|run| run.raw == "bold")
+                .unwrap()
+                .style
+                .bold
+        );
+    }
     #[test]
     fn inline_and_code() {
         let b = typeset(r"Cost `a$b$` and $\frac{1}{2}$ plus $x^2$", 16., 200., None).unwrap();

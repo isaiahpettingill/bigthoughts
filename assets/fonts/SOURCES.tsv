@@ -1,8 +1,8 @@
 font	source	revision	license
 Noto Sans	https://github.com/google/fonts/tree/main/ofl/notosans	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	noto-sans.txt
 Noto Serif	https://github.com/google/fonts/tree/main/ofl/notoserif	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	noto-serif.txt
-JetBrains Mono	https://github.com/google/fonts/tree/main/ofl/jetbrainsmono	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	jetbrains-mono.txt
-Ubuntu (internal name Ubuntu derivative BigThoughts, renamed for the WOFF2 conversion)	https://github.com/google/fonts/tree/main/ufl/ubuntu	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	ubuntu.txt
+JetBrains Mono (editor bold face instantiated at wght=700 from the bundled variable font)	https://github.com/google/fonts/tree/main/ofl/jetbrainsmono	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	jetbrains-mono.txt
+Ubuntu (WOFF2 regular renamed Ubuntu derivative BigThoughts; Ubuntu-Bold.ttf original)	https://github.com/google/fonts/tree/main/ufl/ubuntu	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	ubuntu.txt
 Roboto	https://github.com/google/fonts/tree/main/ofl/roboto	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	roboto.txt
 Inter	https://github.com/google/fonts/tree/main/ofl/inter	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	inter.txt
 Roboto Mono	https://github.com/google/fonts/tree/main/ofl/robotomono	99c71a05dd6b9e1224bd42d3ecef52ad91f72f65	roboto-mono.txt

@@ -1,0 +1,295 @@
+use crate::inline::{Inline, Span};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    Bullet,
+    Number(u64),
+    Task { checked: bool, byte: usize },
+}
+
+#[derive(Default)]
+pub struct Line<'a> {
+    pub spans: Vec<Span<'a>>,
+    pub heading: u8,
+    pub indent: usize,
+    pub marker: Option<Marker>,
+}
+impl Line<'_> {
+    pub fn scale(&self) -> f32 {
+        match self.heading {
+            1 => 1.55,
+            2 => 1.36,
+            3 => 1.20,
+            4.. => 1.12,
+            _ => 1.,
+        }
+    }
+    pub fn inset(&self, font: f32) -> f32 {
+        (self.indent.min(5) as f32 * 0.9
+            + match self.marker {
+                Some(Marker::Number(n)) => 1.2 + n.checked_ilog10().unwrap_or(0) as f32 * 0.58,
+                Some(_) => 1.4,
+                None => 0.,
+            })
+            * font
+    }
+}
+
+#[derive(Default)]
+pub struct Table<'a> {
+    pub align: Vec<Alignment>,
+    pub rows: Vec<Vec<Vec<Span<'a>>>>,
+}
+
+pub enum Block<'a> {
+    Line(Line<'a>),
+    Table(Table<'a>),
+}
+
+#[derive(Default)]
+pub struct Rich<'a>(pub Vec<Block<'a>>);
+impl<'a> Rich<'a> {
+    fn line(&mut self, line: &mut Line<'a>) {
+        if !line.spans.is_empty() || line.marker.is_some() {
+            self.0.push(Block::Line(std::mem::take(line)));
+        }
+    }
+}
+
+pub fn parse(source: &str) -> Option<Rich<'_>> {
+    let candidate = source.lines().any(|s| {
+        let s = s.trim_start();
+        s.starts_with(['#', '-', '*', '+', '='])
+            || s.contains('|')
+            || s.starts_with(|c: char| c.is_ascii_digit())
+    });
+    if !candidate {
+        return None;
+    }
+    let mut blocks = Rich::default();
+    let mut line = Line::default();
+    let mut list = Vec::<Option<u64>>::new();
+    let mut table = None::<Table<'_>>;
+    let mut inline = Inline::default();
+    let mut rich = false;
+    for (ev, range) in Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_MATH,
+    )
+    .into_offset_iter()
+    {
+        if blocks.0.len() >= 256 {
+            break;
+        }
+        match ev {
+            Event::Start(Tag::Heading { level, .. }) => {
+                rich = true;
+                blocks.line(&mut line);
+                line.heading = level as u8;
+            }
+            Event::Start(Tag::List(start)) => {
+                rich = true;
+                blocks.line(&mut line);
+                list.push(start);
+            }
+            Event::End(TagEnd::List(_)) => {
+                blocks.line(&mut line);
+                list.pop();
+            }
+            Event::Start(Tag::Item) => {
+                blocks.line(&mut line);
+                line.indent = list.len().saturating_sub(1);
+                line.marker = Some(match list.last_mut() {
+                    Some(Some(n)) => {
+                        let marker = Marker::Number(*n);
+                        *n = n.saturating_add(1);
+                        marker
+                    }
+                    _ => Marker::Bullet,
+                });
+            }
+            Event::TaskListMarker(checked) => {
+                if let Some(start) = source[range.clone()].find('[') {
+                    line.marker = Some(Marker::Task {
+                        checked,
+                        byte: range.start + start + 1,
+                    });
+                }
+            }
+            Event::End(TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item) => {
+                blocks.line(&mut line)
+            }
+            Event::Start(Tag::Table(align)) => {
+                rich = true;
+                blocks.line(&mut line);
+                table = Some(Table {
+                    align,
+                    rows: vec![],
+                });
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                if let Some(t) = table.as_mut() {
+                    t.rows.push(vec![]);
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                if let Some(row) = table.as_mut().and_then(|t| t.rows.last_mut()) {
+                    row.push(vec![]);
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(t) = table.take()
+                    && !t.rows.is_empty()
+                {
+                    blocks.0.push(Block::Table(t));
+                }
+            }
+            event => {
+                if let Some(span) = inline.span(event) {
+                    if let Some(cell) = table.as_mut().and_then(|t| t.rows.last_mut()?.last_mut()) {
+                        cell.push(span);
+                    } else {
+                        line.spans.push(span);
+                    }
+                }
+            }
+        }
+    }
+    blocks.line(&mut line);
+    rich.then_some(blocks)
+}
+
+pub fn toggle_task(source: &mut String, byte: usize) -> bool {
+    let mark = match source.as_bytes().get(byte) {
+        Some(b' ') => "x",
+        Some(b'x' | b'X') => " ",
+        _ => return false,
+    };
+    if byte == 0
+        || source.as_bytes()[byte - 1] != b'['
+        || source.as_bytes().get(byte + 1) != Some(&b']')
+    {
+        return false;
+    }
+    source.replace_range(byte..byte + 1, mark);
+    true
+}
+
+impl Rich<'_> {
+    pub fn has_table(&self) -> bool {
+        self.0.iter().any(|b| matches!(b, Block::Table(_)))
+    }
+    pub fn height(
+        &self,
+        width: f32,
+        font: f32,
+        metrics: Option<&crate::map_font::Metrics<'_>>,
+    ) -> f32 {
+        let rows = |spans: &[Span<'_>], width: f32, font: f32| {
+            let mut x = 0.;
+            let mut lines = 1.;
+            for span in spans {
+                for word in span.text.split_inclusive(char::is_whitespace) {
+                    if word != "\n" {
+                        let word = word.trim_end_matches('\n');
+                        let w: f32 = if span.style.code {
+                            word.chars().count() as f32 * 0.6
+                        } else {
+                            metrics.map_or_else(
+                                || word.chars().map(crate::map_font::approx_advance).sum(),
+                                |face| face.width(word),
+                            )
+                        } * font
+                            * if span.style.bold { 1.10 } else { 1. };
+                        if x > 0. && x + w > width {
+                            lines += 1.;
+                            x = 0.;
+                        }
+                        let wraps = (w / width).ceil().max(1.) - 1.;
+                        lines += wraps;
+                        x += w - wraps * width;
+                    }
+                    if span.text.as_ref() == "\n" || word.ends_with('\n') {
+                        lines += 1.;
+                        x = 0.;
+                    }
+                }
+            }
+            lines * font * metrics.map_or(1.28, |f| f.line_height().max(1.22))
+        };
+        self.0
+            .iter()
+            .map(|b| match b {
+                Block::Line(line) => {
+                    rows(
+                        &line.spans,
+                        (width - line.inset(font)).max(20.),
+                        font * line.scale(),
+                    ) + 0.25 * font
+                }
+                Block::Table(table) => {
+                    let cell_width =
+                        (width / table.align.len().max(1) as f32 - 0.65 * font).max(16.);
+                    table
+                        .rows
+                        .iter()
+                        .map(|r| {
+                            r.iter()
+                                .map(|cell| rows(cell, cell_width, font))
+                                .fold(font, f32::max)
+                                + 0.6 * font
+                        })
+                        .sum::<f32>()
+                        + 0.25 * font
+                }
+            })
+            .sum::<f32>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_headings_numbered_and_nested_bullets_tables_and_tracks_tasks() {
+        let mut source = "# Heading\n\n3. First\n   - Nested\n   - [ ] Check α\n\n| Name | Value |\n| :--- | ---: |\n| a | **b** |".to_owned();
+        let rich = parse(&source).unwrap();
+        let Block::Line(heading) = &rich.0[0] else {
+            panic!()
+        };
+        assert_eq!(heading.heading, 1);
+        let markers: Vec<_> = rich
+            .0
+            .iter()
+            .filter_map(|b| {
+                if let Block::Line(l) = b {
+                    l.marker
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(markers[0], Marker::Number(3));
+        assert_eq!(markers[1], Marker::Bullet);
+        let Marker::Task {
+            checked: false,
+            byte,
+        } = markers[2]
+        else {
+            panic!()
+        };
+        let Block::Table(table) = rich.0.last().unwrap() else {
+            panic!()
+        };
+        assert_eq!(table.rows.len(), 2);
+        assert!(table.rows[1][1][0].style.bold);
+        assert!(toggle_task(&mut source, byte));
+        assert!(source.contains("[x] Check α"));
+        assert!(toggle_task(&mut source, byte));
+        assert!(source.contains("[ ] Check α"));
+    }
+}

@@ -120,9 +120,13 @@ impl BigThoughts {
                     if self.outline_active
                         && let Some(d) = self.draft.as_mut().filter(|d| d.index == i)
                     {
+                        let id = ui.make_persistent_id(("outline", t.id()));
+                        let formatted = markdown::prepare_edit(ui.ctx(), id, &mut d.text);
+                        let mut style = writer::styled;
                         let response = ui.add(
                             egui::TextEdit::multiline(&mut d.text)
-                                .id_salt(("outline", t.id()))
+                                .id(id)
+                                .layouter(&mut style)
                                 .return_key(self.keys.newline())
                                 .desired_rows(1)
                                 .desired_width(f32::INFINITY),
@@ -134,7 +138,7 @@ impl BigThoughts {
                         } else if response.lost_focus() {
                             finish = true;
                         }
-                        if response.changed() {
+                        if formatted || response.changed() {
                             self.layout_cache = None;
                         }
                     } else {

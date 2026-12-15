@@ -1,0 +1,378 @@
+use super::*;
+use crate::topic_markdown::{Block, Marker, Rich};
+use std::sync::Arc;
+
+pub(super) enum Hit {
+    Link(Arc<str>),
+    Task(usize),
+}
+
+enum Paint {
+    Text(Pos2, Arc<egui::Galley>, Vec<TitleLink>),
+    Line([Pos2; 2]),
+    Fill(Rect),
+    Check(Rect, bool, usize),
+}
+
+pub(super) struct TopicStyle<'a> {
+    pub doc: &'a Document,
+    pub topic: &'a document::Topic,
+    pub family: &'a egui::FontFamily,
+    pub bold_weight: Option<f32>,
+    pub color: Color32,
+}
+impl TopicStyle<'_> {
+    pub fn paint(
+        &self,
+        p: &egui::Painter,
+        rich: Rich<'_>,
+        body: Rect,
+        font: f32,
+        pointer: Option<Pos2>,
+    ) -> Option<Hit> {
+        let width = body.width().max(10.);
+        let gap = font * 0.25;
+        let mut items = Vec::new();
+        let mut y = 0.;
+        for block in rich.0 {
+            match block {
+                Block::Line(line) => {
+                    let inset = line.inset(font).min(width / 2.);
+                    let size = font * line.scale();
+                    match line.marker {
+                        Some(Marker::Task { checked, byte }) => {
+                            let rect = Rect::from_center_size(
+                                pos2(inset - 0.75 * font, y + size * 0.65),
+                                Vec2::splat(size * 0.82),
+                            );
+                            items.push(Paint::Check(rect, checked, byte));
+                        }
+                        Some(marker) => {
+                            let text = match marker {
+                                Marker::Bullet => "•".into(),
+                                Marker::Number(n) => format!("{n}."),
+                                _ => unreachable!(),
+                            };
+                            let gal = p.layout_no_wrap(
+                                text,
+                                FontId::new(size, self.family.clone()),
+                                self.color,
+                            );
+                            items.push(Paint::Text(
+                                pos2((inset - size * 0.35 - gal.size().x).max(0.), y),
+                                gal,
+                                vec![],
+                            ));
+                        }
+                        None => {}
+                    }
+                    let (gal, links) = title_spans(
+                        p,
+                        line.spans,
+                        "",
+                        size,
+                        (width - inset).max(10.),
+                        egui::Align::LEFT,
+                        self,
+                        line.heading != 0,
+                    );
+                    let h = gal.size().y.max(size * 1.1);
+                    items.push(Paint::Text(pos2(inset, y), gal, links));
+                    y += h + gap;
+                }
+                Block::Table(table) => {
+                    use pulldown_cmark::Alignment;
+                    let cols = table.align.len();
+                    if cols == 0 {
+                        continue;
+                    }
+                    let cell_width = width / cols as f32;
+                    let pad = (font * 0.35).min(cell_width * 0.12);
+                    let top = y;
+                    for (row_index, row) in table.rows.into_iter().enumerate() {
+                        let mut height = font * 1.15;
+                        let mut texts = vec![];
+                        for (col, spans) in row.into_iter().enumerate().take(cols) {
+                            let (align, offset) = match table.align[col] {
+                                Alignment::Right => (egui::Align::RIGHT, cell_width - pad),
+                                Alignment::Center => (egui::Align::Center, cell_width / 2.),
+                                _ => (egui::Align::LEFT, pad),
+                            };
+                            let (gal, links) = title_spans(
+                                p,
+                                spans,
+                                "",
+                                font,
+                                (cell_width - 2. * pad).max(1.),
+                                align,
+                                self,
+                                row_index == 0,
+                            );
+                            height = height.max(gal.size().y);
+                            texts.push(Paint::Text(
+                                pos2(col as f32 * cell_width + offset, y + pad),
+                                gal,
+                                links,
+                            ));
+                        }
+                        height += 2. * pad;
+                        if row_index == 0 || row_index % 2 == 0 {
+                            items.push(Paint::Fill(Rect::from_min_size(
+                                pos2(0., y),
+                                vec2(width, height),
+                            )));
+                        }
+                        items.append(&mut texts);
+                        items.push(Paint::Line([pos2(0., y), pos2(width, y)]));
+                        y += height;
+                    }
+                    items.push(Paint::Line([pos2(0., y), pos2(width, y)]));
+                    for col in 0..=cols {
+                        let x = col as f32 * cell_width;
+                        items.push(Paint::Line([pos2(x, top), pos2(x, y)]));
+                    }
+                    y += gap;
+                }
+            }
+        }
+        let origin = vec2(body.left(), body.center().y - (y - gap).max(0.) / 2.);
+        let mut hit = None;
+        for item in items {
+            match item {
+                Paint::Text(at, gal, links) => {
+                    let at = at + origin;
+                    if !links.is_empty()
+                        && let Some(pos) = pointer
+                        && let Some(url) = title_link_at(&gal, &links, pos - at.to_vec2())
+                    {
+                        hit = Some(Hit::Link(Arc::from(url)));
+                    }
+                    p.galley(at, gal, self.color);
+                }
+                Paint::Line([a, b]) => {
+                    p.line_segment(
+                        [a + origin, b + origin],
+                        Stroke::new(1., self.color.gamma_multiply(0.38)),
+                    );
+                }
+                Paint::Fill(rect) => {
+                    p.rect_filled(rect.translate(origin), 0., self.color.gamma_multiply(0.09));
+                }
+                Paint::Check(rect, checked, byte) => {
+                    let rect = rect.translate(origin);
+                    p.rect_stroke(
+                        rect,
+                        2.,
+                        Stroke::new(1.2, self.color),
+                        egui::StrokeKind::Inside,
+                    );
+                    if checked {
+                        let a = rect.left_center() + vec2(rect.width() * 0.20, 0.);
+                        let b =
+                            rect.center_bottom() - vec2(rect.width() * 0.08, rect.height() * 0.24);
+                        let c = rect.right_top() + vec2(-rect.width() * 0.19, rect.height() * 0.23);
+                        p.add(egui::Shape::line(
+                            vec![a, b, c],
+                            Stroke::new(1.5, self.color),
+                        ));
+                    }
+                    if pointer.is_some_and(|pos| rect.expand(3.).contains(pos)) {
+                        hit = Some(Hit::Task(byte));
+                    }
+                }
+            }
+        }
+        hit
+    }
+}
+
+// Formatting a text selection also keeps it selected, so another style can be applied.
+pub(super) fn wrap(
+    text: &mut String,
+    range: Option<egui::text::CCursorRange>,
+    mark: &str,
+) -> egui::text::CCursorRange {
+    let count = text.chars().count();
+    let (start, end) = range
+        .map(|r| {
+            let range = r.as_sorted_char_range();
+            (range.start.0.min(count), range.end.0.min(count))
+        })
+        .unwrap_or((count, count));
+    let byte = |i| text.char_indices().nth(i).map_or(text.len(), |(b, _)| b);
+    let (a, b) = (byte(start), byte(end));
+    let n = mark.len();
+    // In ***bold italic***, the italic delimiters are the odd asterisks.
+    // A pair of bold delimiters alone must not be mistaken for italic.
+    let italic_wrapped = || {
+        let left = text[..a].bytes().rev().take_while(|b| *b == b'*').count();
+        let right = text[b..].bytes().take_while(|b| *b == b'*').count();
+        left % 2 == 1 && right % 2 == 1
+    };
+    let wrapped = if mark == "*" {
+        italic_wrapped()
+    } else {
+        text[..a].ends_with(mark) && text[b..].starts_with(mark)
+    };
+    let (start, end) = if wrapped {
+        text.replace_range(b..b + n, "");
+        text.replace_range(a - n..a, "");
+        (start - n, end - n)
+    } else {
+        text.insert_str(b, mark);
+        text.insert_str(a, mark);
+        (start + n, end + n)
+    };
+    egui::text::CCursorRange::two(
+        egui::text::CCursor::new(start),
+        egui::text::CCursor::new(end),
+    )
+}
+
+pub(super) fn format_shortcut(ctx: &egui::Context) -> Option<&'static str> {
+    ctx.input_mut(|i| {
+        let (index, mark) = i
+            .events
+            .iter()
+            .enumerate()
+            .find_map(|(index, event)| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if modifiers.command_only() => match key {
+                    Key::B => Some((index, "**")),
+                    Key::I => Some((index, "*")),
+                    _ => None,
+                },
+                _ => None,
+            })?;
+        i.events.remove(index);
+        Some(mark)
+    })
+}
+
+fn web_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    let (scheme, rest) = s.split_once("://")?;
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+        || rest.split(['/', '?', '#']).next().is_none_or(str::is_empty)
+        || rest
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '\\'))
+    {
+        return None;
+    }
+    Some(format!("{}://{rest}", scheme.to_ascii_lowercase()))
+}
+
+fn link_selection(text: &mut String, range: egui::text::CCursorRange, url: &str) -> usize {
+    let range = range.as_sorted_char_range();
+    let byte = |i| text.char_indices().nth(i).map_or(text.len(), |(b, _)| b);
+    let (start, end) = (byte(range.start.0), byte(range.end.0));
+    let label = text[start..end]
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace(['\n', '\r'], " ");
+    let markup = if url.contains(['(', ')']) {
+        format!("[{label}](<{url}>)")
+    } else {
+        format!("[{label}]({url})")
+    };
+    text.replace_range(start..end, &markup);
+    range.start.0 + markup.chars().count()
+}
+
+pub(super) fn paste_link(ctx: &egui::Context, id: egui::Id, text: &mut String) -> bool {
+    if !ctx.memory(|m| m.has_focus(id)) {
+        return false;
+    }
+    let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
+        return false;
+    };
+    let Some(range) = state.cursor.char_range().filter(|range| !range.is_empty()) else {
+        return false;
+    };
+    let url = ctx.input_mut(|i| {
+        let (index, url) = i
+            .events
+            .iter()
+            .enumerate()
+            .find_map(|(index, event)| match event {
+                egui::Event::Paste(s) => web_url(s).map(|url| (index, url)),
+                _ => None,
+            })?;
+        i.events.remove(index);
+        Some(url)
+    });
+    let Some(url) = url else {
+        return false;
+    };
+    let at = link_selection(text, range, &url);
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(at),
+        )));
+    state.store(ctx, id);
+    true
+}
+
+pub(super) fn prepare_edit(ctx: &egui::Context, id: egui::Id, text: &mut String) -> bool {
+    if !ctx.memory(|m| m.has_focus(id)) {
+        return false;
+    }
+    let mut changed = false;
+    while let Some(mark) = format_shortcut(ctx) {
+        format_edit(ctx, id, text, mark);
+        changed = true;
+    }
+    paste_link(ctx, id, text) || changed
+}
+
+pub(super) fn format_edit(ctx: &egui::Context, id: egui::Id, text: &mut String, mark: &str) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(wrap(text, state.cursor.char_range(), mark)));
+    state.store(ctx, id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn formatting_toggles_around_a_unicode_selection() {
+        let mut text = "A café".to_owned();
+        let range =
+            egui::text::CCursorRange::two(egui::text::CCursor::new(2), egui::text::CCursor::new(6));
+        let wrapped = wrap(&mut text, Some(range), "**");
+        assert_eq!(text, "A **café**");
+        let combined = wrap(&mut text, Some(wrapped), "*");
+        assert_eq!(text, "A ***café***");
+        assert_eq!(wrap(&mut text, Some(combined), "*"), wrapped);
+        assert_eq!(text, "A **café**");
+        assert_eq!(wrap(&mut text, Some(wrapped), "**"), range);
+        assert_eq!(text, "A café");
+    }
+    #[test]
+    fn url_paste_uses_selected_text_for_the_label() {
+        let mut text = "A café [here] now".to_owned();
+        let range = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(2),
+            egui::text::CCursor::new(13),
+        );
+        let url = web_url(" https://example.org/page(a) \n").unwrap();
+        link_selection(&mut text, range, &url);
+        assert_eq!(
+            text,
+            "A [café \\[here\\]](<https://example.org/page(a)>) now"
+        );
+        assert!(web_url("regular pasted text").is_none());
+        assert!(web_url("javascript:alert(1)").is_none());
+        assert!(web_url("https:///missing").is_none());
+    }
+}

@@ -7,12 +7,14 @@ mod formula;
 #[cfg(not(target_os = "android"))]
 mod git;
 mod import;
+mod inline;
 mod itmz;
 mod map_font;
 mod media;
 mod picker;
 mod project;
 mod records;
+mod topic_markdown;
 mod workspace;
 
 const VERSION: &str = match option_env!("BIGTHOUGHTS_VERSION") {

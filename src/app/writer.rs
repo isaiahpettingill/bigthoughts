@@ -93,11 +93,27 @@ fn math(cache: &MathCache, ui: &mut Ui, tex: &str, inline: bool) {
 
 // TextEdit cursor positions refer to the source, so style spans without
 // dropping any characters. Unfocused blocks use the rendered CommonMark view.
-fn styled(ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn styled(
+    ui: &Ui,
+    buffer: &dyn egui::TextBuffer,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    styled_input(
+        ui,
+        buffer,
+        width,
+        egui::TextFormat::simple(FontId::proportional(16.), ui.visuals().text_color()),
+    )
+}
+pub(super) fn styled_input(
+    ui: &Ui,
+    buffer: &dyn egui::TextBuffer,
+    width: f32,
+    base: egui::TextFormat,
+) -> std::sync::Arc<egui::Galley> {
     let s = buffer.as_str();
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
-    let base = egui::TextFormat::simple(FontId::proportional(16.), ui.visuals().text_color());
     let mut muted = base.clone();
     muted.color = ui.visuals().weak_text_color();
     let mut stack = vec![base.clone()];
@@ -114,19 +130,23 @@ fn styled(ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32) -> std::sync::Arc<
                 match tag {
                     Tag::Heading { level, .. } => {
                         f.font_id.size = match level {
-                            pulldown_cmark::HeadingLevel::H1 => 25.,
-                            pulldown_cmark::HeadingLevel::H2 => 21.,
-                            _ => 18.,
+                            pulldown_cmark::HeadingLevel::H1 => base.font_id.size * 1.55,
+                            pulldown_cmark::HeadingLevel::H2 => base.font_id.size * 1.32,
+                            _ => base.font_id.size * 1.15,
                         }
                     }
                     Tag::Strong => {
-                        f.font_id.size += 1.;
-                        f.color = ui.visuals().strong_text_color();
+                        f.font_id.family = crate::map_font::bold_family(
+                            f.font_id.family == egui::FontFamily::Monospace,
+                        );
                     }
                     Tag::Emphasis => f.italics = true,
                     Tag::Strikethrough => f.strikethrough = Stroke::new(1., f.color),
-                    Tag::Link { .. } => f.color = ui.visuals().hyperlink_color,
-                    Tag::CodeBlock(_) => f.font_id = FontId::monospace(15.),
+                    Tag::Link { .. } => {
+                        f.color = ui.visuals().hyperlink_color;
+                        f.underline = Stroke::new(1., f.color);
+                    }
+                    Tag::CodeBlock(_) => f.font_id = FontId::monospace(base.font_id.size * 0.95),
                     _ => {}
                 }
                 stack.push(f);
@@ -137,7 +157,12 @@ fn styled(ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32) -> std::sync::Arc<
                 continue;
             }
             Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => {
-                f.font_id = FontId::monospace(15.);
+                let size = base.font_id.size * 0.95;
+                f.font_id = if f.font_id.family == crate::map_font::bold_family(false) {
+                    FontId::new(size, crate::map_font::bold_family(true))
+                } else {
+                    FontId::monospace(size)
+                };
                 f.background = ui.visuals().faint_bg_color;
             }
             _ => {}
@@ -272,8 +297,13 @@ impl Writer {
             .or(self.last_edit)
             .unwrap_or(self.parts.len() - 1);
         let id = self.field(i);
-        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         let s = &mut self.parts[i];
+        if matches!(wrap, "**" | "*" | "~~" | "`" | "$") {
+            markdown::format_edit(ctx, id, s, wrap);
+            self.activate(i);
+            return;
+        }
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         let (start, end) = state
             .cursor
             .char_range()
@@ -460,8 +490,11 @@ impl Writer {
                     }
                 });
             });
-            for (key, mark) in [(Key::B, "**"), (Key::I, "*")] {
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+            let title_id = egui::Id::unique(("writer title", &self.id));
+            if let Some(mark) = markdown::format_shortcut(ctx) {
+                if ctx.memory(|m| m.has_focus(title_id)) {
+                    markdown::format_edit(ctx, title_id, &mut self.title, mark);
+                } else {
                     self.format(ctx, mark);
                 }
             }
@@ -473,7 +506,7 @@ impl Writer {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let title_id = egui::Id::unique(("writer title", &self.id));
+                    markdown::paste_link(ctx, title_id, &mut self.title);
                     if ctx.memory(|m| m.has_focus(title_id))
                         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
                     {
@@ -493,6 +526,7 @@ impl Writer {
                     for i in 0..self.parts.len() {
                         if self.active == Some(i) {
                             let id = self.field(i);
+                            markdown::paste_link(ctx, id, &mut self.parts[i]);
                             let mut layout = styled;
                             let suffix = if self.source {
                                 String::new()

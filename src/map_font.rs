@@ -40,13 +40,48 @@ pub static PRESETS: &[Preset] = &[
 
 pub struct Typeface {
     pub data: Arc<FontData>,
+    pub bold_weight: Option<f32>,
+}
+
+pub fn base_definitions() -> FontDefinitions {
+    let mut defs = FontDefinitions::default();
+    for (name, bytes, fallback) in [
+        (
+            "BigThoughts Bold",
+            include_bytes!("../assets/fonts/ubuntu-bold.ttf").as_slice(),
+            FontFamily::Proportional,
+        ),
+        (
+            "BigThoughts Mono Bold",
+            include_bytes!("../assets/fonts/jetbrains-mono-bold.ttf").as_slice(),
+            FontFamily::Monospace,
+        ),
+    ] {
+        defs.font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        let mut fonts = defs.families[&fallback].clone();
+        fonts.insert(0, name.into());
+        defs.families.insert(FontFamily::Name(name.into()), fonts);
+    }
+    defs
+}
+
+pub fn bold_family(mono: bool) -> FontFamily {
+    FontFamily::Name(
+        if mono {
+            "BigThoughts Mono Bold"
+        } else {
+            "BigThoughts Bold"
+        }
+        .into(),
+    )
 }
 impl Typeface {
     pub fn egui_family() -> FontFamily {
         FontFamily::Name(FAMILY.into())
     }
     pub fn definitions(&self) -> FontDefinitions {
-        let mut defs = FontDefinitions::default();
+        let mut defs = base_definitions();
         defs.font_data.insert(FAMILY.into(), self.data.clone());
         let mut fallback = defs.families[&FontFamily::Proportional].clone();
         fallback.insert(0, FAMILY.into());
@@ -131,9 +166,14 @@ fn decode(data: &[u8]) -> document::Result<Typeface> {
     let sfnt = std::panic::catch_unwind(|| wuff::decompress_woff2(data))
         .map_err(|_| "Invalid WOFF2 font")?
         .map_err(|e| e.to_string())?;
-    valid_face(&sfnt)?;
+    let bold_weight = valid_face(&sfnt)?
+        .variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght") && axis.max_value >= 600.)
+        .map(|axis| 700f32.clamp(axis.min_value, axis.max_value));
     Ok(Typeface {
         data: Arc::new(FontData::from_owned(sfnt)),
+        bold_weight,
     })
 }
 impl Embedded {

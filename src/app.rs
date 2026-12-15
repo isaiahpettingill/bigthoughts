@@ -110,17 +110,40 @@ fn tex_index(g: &media::Graphic, elapsed: f64) -> (usize, Option<Duration>) {
     }
     (0, Some(g.frames[0].delay))
 }
-fn take_initial_text(events: &mut Vec<egui::Event>) -> Option<String> {
-    let mut text = String::new();
-    for event in events.iter() {
-        if let egui::Event::Text(s) = event {
-            text.push_str(s);
+fn committed_text(event: &egui::Event) -> Option<&str> {
+    match event {
+        egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn prefer_unicode_input(events: &mut Vec<egui::Event>) {
+    // A remapped/compose key can send a physical key fallback as well as the
+    // actual character. Don't let that fallback run a map or editor command.
+    let mut i = 1;
+    while i < events.len() {
+        let text = match &events[i] {
+            egui::Event::Text(text) => !text.is_ascii() && !text.trim().is_empty(),
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => !text.trim().is_empty(),
+            _ => false,
+        };
+        if text
+            && matches!(&events[i - 1], egui::Event::Key { pressed: true, modifiers, .. }
+            if !(modifiers.command || modifiers.ctrl || modifiers.mac_cmd))
+        {
+            events.remove(i - 1);
+        } else {
+            i += 1;
         }
     }
+}
+
+fn take_initial_text(events: &mut Vec<egui::Event>) -> Option<String> {
+    let text: String = events.iter().filter_map(committed_text).collect();
     if text.trim().is_empty() {
         return None;
     }
-    events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    events.retain(|e| committed_text(e).is_none());
     Some(text)
 }
 
@@ -136,6 +159,27 @@ fn typing_starts_with_the_entire_input_batch() {
     assert!(matches!(events.as_slice(), [egui::Event::Copy]));
 }
 
+#[test]
+fn remapped_character_or_ime_commit_wins_over_the_physical_key() {
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let mut events = vec![
+        key(Key::Backspace, egui::Modifiers::NONE),
+        egui::Event::Text("™".into()),
+        key(Key::Enter, egui::Modifiers::NONE),
+        egui::Event::Ime(egui::ImeEvent::Commit("©".into())),
+        key(Key::B, egui::Modifiers::COMMAND),
+    ];
+    prefer_unicode_input(&mut events);
+    assert_eq!(take_initial_text(&mut events).as_deref(), Some("™©"));
+    assert_eq!(events, [key(Key::B, egui::Modifiers::COMMAND)]);
+}
+
 fn topic_font(
     doc: &Document,
     t: &document::Topic,
@@ -147,6 +191,83 @@ fn topic_font(
         map_family.clone()
     }
 }
+struct TitleLink {
+    chars: std::ops::Range<usize>,
+    url: std::sync::Arc<str>,
+}
+
+fn title_link_at<'a>(
+    galley: &egui::Galley,
+    links: &'a [TitleLink],
+    point: Pos2,
+) -> Option<&'a str> {
+    let mut offset = 0;
+    for row in &galley.rows {
+        if row.rect().contains(point) {
+            let point = point - row.pos.to_vec2();
+            if let Some(glyph) = row
+                .glyphs
+                .iter()
+                .position(|g| g.advance_width > 0. && g.logical_rect().contains(point))
+            {
+                let index = offset + glyph;
+                let next = links.partition_point(|span| span.chars.end <= index);
+                return links
+                    .get(next)
+                    .filter(|span| span.chars.contains(&index))
+                    .map(|span| span.url.as_ref());
+            }
+        }
+        offset += row.char_count_including_newline().0;
+    }
+    None
+}
+
+fn title_format(
+    doc: &Document,
+    t: &document::Topic,
+    family: &egui::FontFamily,
+    sz: f32,
+    c: Color32,
+    style: crate::inline::Style,
+    link: bool,
+    math: bool,
+    bold_weight: Option<f32>,
+) -> egui::TextFormat {
+    let on = |key| canvas::style(doc, t, key).is_some_and(|v| v == true);
+    let bold = style.bold || on("bold");
+    let mono = style.code || *family == egui::FontFamily::Monospace;
+    let weight = bold_weight.filter(|_| bold && !mono);
+    let family = if bold && weight.is_none() {
+        crate::map_font::bold_family(mono)
+    } else if mono {
+        egui::FontFamily::Monospace
+    } else {
+        family.clone()
+    };
+    let mut format = egui::TextFormat {
+        font_id: FontId::new(if mono { sz * 0.95 } else { sz }, family),
+        color: c,
+        italics: style.italic || math || on("italic"),
+        ..Default::default()
+    };
+    if let Some(weight) = weight {
+        format.coords.push(b"wght", weight);
+    }
+    if style.strike || on("strike") {
+        format.strikethrough = Stroke::new(1., c);
+    }
+    if link || on("underline") {
+        format.underline = Stroke::new(1., c);
+    }
+    if style.code {
+        format.background = Color32::from_black_alpha(16);
+    } else if on("highlight") {
+        format.background = Color32::from_rgb(255, 231, 134);
+    }
+    format
+}
+
 fn title_galley(
     p: &egui::Painter,
     text: &str,
@@ -156,104 +277,146 @@ fn title_galley(
     doc: &Document,
     t: &document::Topic,
     family: &egui::FontFamily,
-) -> std::sync::Arc<egui::Galley> {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width;
-    let prop = |key: &str| canvas::style(doc, t, key);
-    let on = |key: &str| prop(key).is_some_and(|v| v == true);
-    job.halign = match prop("align").and_then(Value::as_str) {
+    bold_weight: Option<f32>,
+) -> (std::sync::Arc<egui::Galley>, Vec<TitleLink>) {
+    let align = match canvas::style(doc, t, "align").and_then(Value::as_str) {
         Some("left") => egui::Align::LEFT,
         Some("right") => egui::Align::RIGHT,
         _ => egui::Align::Center,
     };
-    let (mut bold, mut italic, mut strike, mut link) = (false, false, false, false);
-    // Keep explicit and blank lines even when Markdown would collapse them.
-    let events = text.split('\n').enumerate().flat_map(|(i, line)| {
-        (i != 0)
-            .then_some(Event::HardBreak)
-            .into_iter()
-            .chain(Parser::new_ext(
-                line,
-                Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH,
-            ))
-    });
-    for ev in events {
-        let (s, mono, math) = match ev {
-            Event::Start(Tag::Strong) => {
-                bold = true;
-                continue;
-            }
-            Event::End(TagEnd::Strong) => {
-                bold = false;
-                continue;
-            }
-            Event::Start(Tag::Emphasis) => {
-                italic = true;
-                continue;
-            }
-            Event::End(TagEnd::Emphasis) => {
-                italic = false;
-                continue;
-            }
-            Event::Start(Tag::Strikethrough) => {
-                strike = true;
-                continue;
-            }
-            Event::End(TagEnd::Strikethrough) => {
-                strike = false;
-                continue;
-            }
-            Event::Start(Tag::Link { .. }) => {
-                link = true;
-                continue;
-            }
-            Event::End(TagEnd::Link) => {
-                link = false;
-                continue;
-            }
-            Event::HardBreak | Event::SoftBreak => ("\n".into(), false, false),
-            Event::Code(s) => (s, true, false),
-            Event::InlineMath(s) | Event::DisplayMath(s) => (s, false, true),
-            Event::Text(s) | Event::InlineHtml(s) => (s, false, false),
-            _ => continue,
-        };
-        let mut f = egui::TextFormat {
-            font_id: if mono || prop("family").is_some_and(|v| v == "mono") {
-                FontId::monospace(sz * 0.95)
+    let style = markdown::TopicStyle {
+        doc,
+        topic: t,
+        family,
+        bold_weight,
+        color: c,
+    };
+    title_spans(
+        p,
+        crate::inline::spans(text),
+        text,
+        sz,
+        width,
+        align,
+        &style,
+        false,
+    )
+}
+
+fn title_spans<'a>(
+    p: &egui::Painter,
+    spans: impl IntoIterator<Item = crate::inline::Span<'a>>,
+    fallback: &str,
+    sz: f32,
+    width: f32,
+    align: egui::Align,
+    style: &markdown::TopicStyle<'_>,
+    strong: bool,
+) -> (std::sync::Arc<egui::Galley>, Vec<TitleLink>) {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    job.halign = align;
+    let mut links: Vec<TitleLink> = Vec::new();
+    let mut chars = 0;
+    for mut span in spans {
+        span.style.bold |= strong;
+        let end = chars + span.text.chars().count();
+        let format = title_format(
+            style.doc,
+            style.topic,
+            style.family,
+            sz,
+            style.color,
+            span.style,
+            span.link.is_some(),
+            span.math.is_some(),
+            style.bold_weight,
+        );
+        if let Some(url) = span.link
+            && chars < end
+        {
+            if let Some(previous) = links.last_mut()
+                && previous.chars.end == chars
+                && previous.url == url
+            {
+                previous.chars.end = end;
             } else {
-                FontId::new(
-                    if bold || on("bold") { sz * 1.09 } else { sz },
-                    family.clone(),
-                )
-            },
-            color: c,
-            italics: italic || math || on("italic"),
-            ..Default::default()
-        };
-        if strike || on("strike") {
-            f.strikethrough = Stroke::new(1., c);
+                links.push(TitleLink {
+                    chars: chars..end,
+                    url,
+                });
+            }
         }
-        if on("highlight") {
-            f.background = Color32::from_rgb(255, 231, 134);
-        }
-        if link || on("underline") {
-            f.underline = Stroke::new(1., c);
-        }
-        if mono {
-            f.background = Color32::from_black_alpha(16);
-        }
-        job.append(&s, 0., f);
+        job.append(&span.text, 0., format);
+        chars = end;
     }
     if job.text.is_empty() {
         job.append(
-            text,
+            fallback,
             0.,
-            egui::TextFormat::simple(FontId::new(sz, family.clone()), c),
+            egui::TextFormat::simple(FontId::new(sz, style.family.clone()), style.color),
         );
     }
-    p.layout_job(job)
+    (p.layout_job(job), links)
 }
+#[cfg(test)]
+#[test]
+fn inline_title_links_hit_wrapped_unicode_text_and_keep_formatting() {
+    let ctx = egui::Context::default();
+    let doc = Document::new();
+    ctx.set_fonts(crate::map_font::base_definitions());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let (gal, links) = title_galley(
+            ui.painter(),
+            "[**α long linked word ω**](#first) T\n[*β*](#second) S",
+            16.,
+            Color32::BLACK,
+            82.,
+            &doc,
+            &doc.topics[0],
+            &egui::FontFamily::Proportional,
+            None,
+        );
+        let point = |ch| {
+            gal.rows
+                .iter()
+                .find_map(|row| {
+                    row.glyphs
+                        .iter()
+                        .find(|g| g.chr == ch)
+                        .map(|glyph| glyph.logical_rect().center() + row.pos.to_vec2())
+                })
+                .unwrap()
+        };
+        assert_ne!(point('α').y, point('ω').y);
+        assert_eq!(title_link_at(&gal, &links, point('α')), Some("#first"));
+        assert_eq!(title_link_at(&gal, &links, point('ω')), Some("#first"));
+        assert_eq!(title_link_at(&gal, &links, point('β')), Some("#second"));
+        assert_eq!(title_link_at(&gal, &links, point('T')), None);
+        assert_eq!(title_link_at(&gal, &links, point('S')), None);
+        assert_eq!(title_link_at(&gal, &links, pos2(-200., 4.)), None);
+        let format = |ch| {
+            &gal.job
+                .sections
+                .iter()
+                .find(|section| {
+                    gal.job.text[section.byte_range.start.0..section.byte_range.end.0].contains(ch)
+                })
+                .unwrap()
+                .format
+        };
+        assert_eq!(
+            format('α').font_id.family,
+            crate::map_font::bold_family(false)
+        );
+        assert_eq!(format('T').font_id.family, egui::FontFamily::Proportional);
+        assert!(format('β').italics);
+        assert_ne!(format('β').underline, Stroke::NONE);
+        assert_eq!(format('T').underline, Stroke::NONE);
+    });
+    output.textures_delta.clear();
+}
+
 #[cfg(target_os = "android")]
 mod android;
 mod arrangement;
@@ -270,6 +433,7 @@ mod desktop;
 mod filetypes;
 mod fonts;
 mod images;
+mod markdown;
 mod placement;
 use placement::{DropZone, Placement};
 #[cfg(target_os = "linux")]
@@ -466,6 +630,7 @@ impl BigThoughts {
         if let Some(n) = app.work.notice.take().filter(|s| !s.is_empty()) {
             app.notice = Some(n);
         }
+        cc.egui_ctx.set_fonts(crate::map_font::base_definitions());
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.restore_view(&cc.egui_ctx);
         if unlock.is_some() {
@@ -985,7 +1150,7 @@ impl BigThoughts {
         }
         let Some(command) = command else {
             if self.draft.is_none()
-                && !ctx.egui_wants_keyboard_input()
+                && !ctx.text_edit_focused()
                 && let Some(text) = ctx.input_mut(|i| take_initial_text(&mut i.events))
             {
                 self.edit();
@@ -1065,6 +1230,21 @@ impl BigThoughts {
             "Export" => return self.popup(Panel::Export),
             "Quick capture" => return self.popup(Panel::Capture),
             "Inspector" => return self.dock(Dock::Style),
+            "Bold" | "Italic" => {
+                self.commit();
+                let key = if command == "Bold" { "bold" } else { "italic" };
+                let topic = &self.work.doc.topics[self.selected];
+                let on = canvas::style(&self.work.doc, topic, key).is_some_and(|v| v == true);
+                self.snapshot();
+                let value = self.work.doc.topics[self.selected]
+                    .fields
+                    .entry("style")
+                    .or_insert_with(|| json!({}));
+                if let Some(style) = value.as_object_mut() {
+                    style.insert(key.into(), json!(!on));
+                }
+                return;
+            }
             "Tasks and tags" => return self.dock(Dock::Tasks),
             "Edit document" => return self.open_writer(ctx),
             "Undo" => return self.history(ctx, false),
@@ -2696,6 +2876,38 @@ impl BigThoughts {
         }
         let clicked = response.clicked() && !self.pinching;
         let z = self.view.zoom;
+        // On desktop the canvas itself is a type-to-edit destination, even
+        // before there is a TextEdit to advertise an IME cursor.
+        #[cfg(not(target_os = "android"))]
+        if !presenting
+            && self.draft.is_none()
+            && !ctx.text_edit_focused()
+            && self.writer.is_none()
+            && self.pending.is_none()
+            && self.notice.is_none()
+            && self.overlay.is_none()
+            && self.tools.open.is_none()
+            && !self.keys.open
+            && !self.fonts.open
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == self.selected)
+        {
+            let rect = self.view.rect(r, n.rect).intersect(r);
+            if rect.is_positive() {
+                ctx.output_mut(|o| {
+                    if o.ime.is_none() {
+                        o.ime = Some(egui::output::IMEOutput {
+                            purpose: egui::IMEPurpose::Normal,
+                            rect,
+                            cursor_rect: Rect::from_center_size(
+                                rect.center(),
+                                vec2(1., rect.height().min(20.)),
+                            ),
+                            should_interrupt_composition: false,
+                        });
+                    }
+                });
+            }
+        }
         let mut taken = false;
         let mut fold = None;
         let mut open_files = None;
@@ -2703,6 +2915,21 @@ impl BigThoughts {
         let mut edit_rect = None;
         let mut note_hit = None;
         let mut follow = None;
+        let mut follow_inline = None;
+        let mut toggle_inline_task = None;
+        let bold_weight = self
+            .fonts
+            .current
+            .as_ref()
+            .and_then(|face| face.bold_weight);
+        let link_pointer = pointer.filter(|_| {
+            !presenting
+                && !self.pinching
+                && self.drag.is_none()
+                && self.link_from.is_none()
+                && (hover || clicked)
+                && ctx.input(|i| i.modifiers.is_none())
+        });
         let badges = !self
             .work
             .doc
@@ -3007,31 +3234,79 @@ impl BigThoughts {
                     .unwrap_or(if t.depth == 1 { c } else { ink });
                 let font = canvas::text_size(&self.work.doc, &t) * z;
                 let family = topic_font(&self.work.doc, &t, &font_family);
-                if let Some(lines) = &n.formula {
+                let inline_pointer = link_pointer.filter(|_| !taken && hit == Some(n.i));
+                let mut activate_inline = |url: &str| {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if clicked {
+                        follow_inline = Some((n.i, url.to_owned()));
+                        taken = true;
+                    }
+                };
+                if n.rich_title
+                    && let Some(rich) = crate::topic_markdown::parse(&t.title)
+                {
+                    let style = markdown::TopicStyle {
+                        doc: &self.work.doc,
+                        topic: &t,
+                        family: &family,
+                        bold_weight,
+                        color,
+                    };
+                    match style.paint(&p, rich, body, font, inline_pointer) {
+                        Some(markdown::Hit::Link(url)) => activate_inline(&url),
+                        Some(markdown::Hit::Task(byte)) => {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if clicked {
+                                toggle_inline_task = Some((n.i, byte));
+                                taken = true;
+                            }
+                        }
+                        None => {}
+                    }
+                } else if let Some(lines) = &n.formula {
                     for run in &lines.runs {
                         let center = body.center() + run.offset * z;
-                        if let Some(inline) = run.math
+                        let run_rect = if let Some(inline) = run.math
                             && let Some((tex, _)) =
                                 writer::texture(&self.math, &ctx, &run.raw, inline)
                         {
-                            p.image(
-                                tex.id(),
-                                Rect::from_center_size(center, run.size * z),
-                                UV,
-                                color,
-                            );
+                            let rect = Rect::from_center_size(center, run.size * z);
+                            p.image(tex.id(), rect, UV, color);
+                            if run.link.is_some() {
+                                p.line_segment(
+                                    [rect.left_bottom(), rect.right_bottom()],
+                                    Stroke::new(1., color),
+                                );
+                            }
+                            rect
                         } else {
-                            p.text(
-                                center,
-                                egui::Align2::CENTER_CENTER,
-                                &run.raw,
-                                FontId::new(font, family.clone()),
+                            let format = title_format(
+                                &self.work.doc,
+                                &t,
+                                &family,
+                                font,
                                 color,
+                                run.style,
+                                run.link.is_some(),
+                                false,
+                                bold_weight,
                             );
+                            let gal = p.layout_job(egui::text::LayoutJob::single_section(
+                                run.raw.clone(),
+                                format,
+                            ));
+                            let rect = Rect::from_center_size(center, gal.size());
+                            p.galley(rect.min, gal, color);
+                            rect
+                        };
+                        if let Some(url) = run.link.as_deref()
+                            && inline_pointer.is_some_and(|pos| run_rect.contains(pos))
+                        {
+                            activate_inline(url);
                         }
                     }
                 } else {
-                    let gal = title_galley(
+                    let (gal, links) = title_galley(
                         &p,
                         n.preview.as_deref().unwrap_or(&t.title),
                         font,
@@ -3040,6 +3315,7 @@ impl BigThoughts {
                         &self.work.doc,
                         &t,
                         &family,
+                        bold_weight,
                     );
                     let x = match canvas::style(&self.work.doc, &t, "align").and_then(Value::as_str)
                     {
@@ -3048,6 +3324,13 @@ impl BigThoughts {
                         _ => body.center().x,
                     };
                     let origin = pos2(x, body.center().y - gal.size().y / 2.);
+                    // Hit the same shaped glyphs that are painted, including wrapped rows.
+                    if !links.is_empty()
+                        && let Some(pos) = inline_pointer
+                        && let Some(url) = title_link_at(&gal, &links, pos - origin.to_vec2())
+                    {
+                        activate_inline(url);
+                    }
                     p.galley(origin, gal, color);
                 }
             }
@@ -3079,6 +3362,20 @@ impl BigThoughts {
         if let Some(i) = edit_connector {
             self.select(i);
             self.connector_editor();
+        }
+        if let Some((topic, byte)) = toggle_inline_task {
+            self.select(topic);
+            let mut title = self.work.doc.topics[topic].title.clone();
+            if crate::topic_markdown::toggle_task(&mut title, byte) {
+                self.snapshot();
+                self.work.doc.topics[topic].title = title;
+            }
+            return;
+        }
+        if let Some((from, url)) = follow_inline {
+            self.select(from);
+            self.go_link(&url);
+            return;
         }
         if let Some(url) = follow {
             self.go_link(&url);
@@ -3232,6 +3529,11 @@ impl BigThoughts {
                 egui::text_edit::TextEditState::default().store(&ctx, id);
             }
             let family = topic_font(&self.work.doc, &self.work.doc.topics[d.index], &font_family);
+            let formatted = markdown::prepare_edit(&ctx, id, &mut d.text);
+            let base = egui::TextFormat::simple(FontId::new(font, family), ink);
+            let mut style = |ui: &Ui, text: &dyn egui::TextBuffer, width| {
+                writer::styled_input(ui, text, width, base.clone())
+            };
             let edit = ui.put(
                 box_rect,
                 egui::TextEdit::multiline(&mut d.text)
@@ -3243,10 +3545,10 @@ impl BigThoughts {
                     .margin(0)
                     .align(egui::Align2::CENTER_CENTER)
                     .text_color(ink)
-                    .font(FontId::new(font, family))
+                    .layouter(&mut style)
                     .desired_width(width),
             );
-            if edit.changed() {
+            if formatted || edit.changed() {
                 self.layout_cache = None;
                 ctx.request_repaint();
             }
@@ -3268,9 +3570,10 @@ impl BigThoughts {
     }
 }
 impl eframe::App for BigThoughts {
-    #[cfg(not(target_os = "android"))]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.clipboard_shortcuts(ctx, raw);
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        prefer_unicode_input(&mut raw.events);
+        #[cfg(not(target_os = "android"))]
+        self.clipboard_shortcuts(_ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
