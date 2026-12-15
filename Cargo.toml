@@ -20,7 +20,7 @@ pikchr = "0.1.5"
 csscolorparser = "0.8"
 age = { version = "0.11", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
-vello = "0.12"
+kurbo = "0.13"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 roxmltree = "0.21"

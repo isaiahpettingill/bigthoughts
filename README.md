@@ -1,6 +1,6 @@
 # BigThoughts
 
-A clean-room mind-map editor in Rust, using egui and Vello over wgpu.
+A clean-room mind-map editor in Rust, using egui over wgpu.
 
 ![Desktop editor showing the Estuary map](docs/screens/desktop.png)
 

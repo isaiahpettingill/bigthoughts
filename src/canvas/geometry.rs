@@ -1,5 +1,5 @@
 use super::*;
-use vello::kurbo::{Ellipse, Shape};
+use kurbo::{Ellipse, Shape};
 
 pub fn shape<'a>(doc: &'a Document, t: &'a Topic) -> &'a str {
     style(doc, t, "shape")
@@ -85,7 +85,9 @@ pub fn outline(k: &str, r: Rect, root: bool) -> (BezPath, bool) {
                 (r.width() as f64 / 2., r.height() as f64 / 2.),
                 0.,
             )
-            .to_path(0.1)
+            .to_path(0.1);
+            // Kurbo's full ellipse is an arc without an explicit ClosePath.
+            path.close_path();
         }
         _ => {
             let radius = match k {
@@ -352,7 +354,7 @@ pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector>
 #[cfg(test)]
 #[test]
 fn outer_connector_clears_the_previous_siblings_underline() {
-    use vello::kurbo::{Line, PathEl};
+    use kurbo::{Line, PathEl};
     let mut doc = Document::new();
     for (depth, title) in [(1, "Parent"), (2, "Previous branch"), (2, "New branch")] {
         doc.insert(doc.topics.len(), depth, title);

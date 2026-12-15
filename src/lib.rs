@@ -54,7 +54,19 @@ pub fn run_desktop() -> eframe::Result {
     result
 }
 fn options() -> eframe::NativeOptions {
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        // Request smaller allocation blocks even for a one-topic map. Preserve
+        // eframe's adapter-specific limits and backend selection.
+        let descriptor = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut device = descriptor(adapter);
+            device.memory_hints = eframe::wgpu::MemoryHints::MemoryUsage;
+            device
+        });
+    }
     eframe::NativeOptions {
+        wgpu_options,
         clipboard_shortcuts: cfg!(target_os = "android"),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(

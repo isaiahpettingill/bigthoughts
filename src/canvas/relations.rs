@@ -1,5 +1,5 @@
 use super::*;
-use vello::kurbo::Shape;
+use kurbo::Shape;
 pub struct Relation {
     pub index: usize,
     pub path: BezPath,
