@@ -1,5 +1,5 @@
 use crate::{
-    canvas::{self, Layout, View},
+    canvas::{self, GpuCanvas, Layout, View},
     document::{self, Document, Note},
     media::{self, Icons},
     workspace::Workspace,
@@ -489,7 +489,7 @@ pub struct BigThoughts {
     preferences: preferences::Preferences,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Receiver>,
-    scene_cache: Option<(SceneKey, Vec<egui::Shape>)>,
+    scene_cache: Option<(SceneKey, egui::TextureId)>,
     keys: keys::Keys,
     writer: Option<writer::Writer>,
     math: writer::MathCache,
@@ -536,6 +536,8 @@ pub struct BigThoughts {
     dock: Option<Dock>,
     outline_active: bool,
     dark: bool,
+    gpu: Option<GpuCanvas>,
+    gpu_failed: bool,
     icons: Icons,
     graphics: images::Cache,
     fonts: fonts::Fonts,
@@ -610,6 +612,8 @@ impl BigThoughts {
             dock: None,
             outline_active: false,
             dark: false,
+            gpu: None,
+            gpu_failed: false,
             icons: Icons::new(),
             graphics: Default::default(),
             fonts: Default::default(),
@@ -3134,39 +3138,14 @@ impl BigThoughts {
                 .and_then(|d| {
                     DropZone::find(&self.work.doc, &layout, self.view, r, d.index, d.current)
                 });
-        if response.drag_stopped()
-            && let Some(d) = self.drag.take()
-            && !self.pinching
-            && (d.current - d.start).length() > 4.
-            && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
-            && let Some(parent) = n.parent
-        {
-            let pos = n.rect.center() - layout.nodes[parent].rect.center()
-                + (d.current - d.start) / self.view.zoom;
-            self.commit();
-            if let Some(zone) = &drop_zone {
-                if let Some(slot) = zone.slot {
-                    let manual = self
-                        .work
-                        .doc
-                        .style
-                        .get("layout")
-                        .is_some_and(|v| v["balanced"] == false);
-                    self.move_topic(d.index, slot, zone.sides(&layout, d.current, manual));
-                }
-            } else {
-                self.snapshot();
-                if !self.move_group(&layout, d.index, (d.current - d.start) / self.view.zoom) {
-                    self.place_dragged(&layout, d.index, pos);
-                }
-            }
-            ctx.request_repaint();
-            return;
-        }
         let dark = self.dark_appearance();
         let bg = canvas::background(&self.work.doc, dark);
         p.rect_filled(r, 0., bg);
         let ppp = ctx.pixels_per_point();
+        let size = [
+            (r.width() * ppp).ceil() as u32,
+            (r.height() * ppp).ceil() as u32,
+        ];
         let key = SceneKey {
             rect: r,
             pan: self.view.pan,
@@ -3174,15 +3153,24 @@ impl BigThoughts {
             ppp,
             dark,
         };
-        if self
-            .scene_cache
-            .as_ref()
-            .is_none_or(|(previous, _)| previous != &key)
+        if let Some((previous, id)) = &self.scene_cache
+            && previous == &key
         {
+            p.image(*id, r, UV, Color32::WHITE);
+        } else if let Some(gpu) = &mut self.gpu {
             let scene = canvas::scene(&self.work.doc, &layout, self.view, r, ppp, dark);
-            self.scene_cache = Some((key, scene));
+            match gpu.render(&scene, size, bg) {
+                Ok(id) => {
+                    self.scene_cache = Some((key, id));
+                    p.image(id, r, UV, Color32::WHITE);
+                }
+                Err(e) => {
+                    self.notice = Some(e);
+                    self.gpu = None;
+                    self.gpu_failed = true;
+                }
+            }
         }
-        p.extend(self.scene_cache.as_ref().unwrap().1.iter().cloned());
         let clicked = response.clicked() && !self.pinching;
         let z = self.view.zoom;
         // On desktop the canvas itself is a type-to-edit destination, even
@@ -3721,6 +3709,39 @@ impl BigThoughts {
             }
         }
         self.playing.retain(|id, _| live.contains(id));
+        // Finish painting the old layout before a drop can reorder its topic
+        // indices. If egui has no passes left, it still presents a complete map.
+        if response.drag_stopped()
+            && let Some(d) = self.drag.take()
+            && !self.pinching
+            && (d.current - d.start).length() > 4.
+            && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
+            && let Some(parent) = n.parent
+        {
+            let delta = (d.current - d.start) / self.view.zoom;
+            let pos = n.rect.center() - layout.nodes[parent].rect.center() + delta;
+            self.commit();
+            self.view.fit = false;
+            if let Some(zone) = &drop_zone {
+                if let Some(slot) = zone.slot {
+                    let manual = self
+                        .work
+                        .doc
+                        .style
+                        .get("layout")
+                        .is_some_and(|v| v["balanced"] == false);
+                    self.move_topic(d.index, slot, zone.sides(&layout, d.current, manual));
+                }
+            } else {
+                self.snapshot();
+                if !self.move_group(&layout, d.index, delta) {
+                    self.place_dragged(&layout, d.index, pos);
+                }
+            }
+            ctx.request_discard("show updated node positions");
+            ctx.request_repaint();
+            return;
+        }
         if let Some(i) = edit_connector {
             self.select(i);
             self.connector_editor();
@@ -3973,7 +3994,7 @@ impl eframe::App for BigThoughts {
         self.clipboard_shortcuts(_ctx, raw);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.drawings.poll(&ctx) {
             self.layout_cache = None;
@@ -3993,10 +4014,23 @@ impl eframe::App for BigThoughts {
             return;
         }
         self.poll_tabs(&ctx);
+        // Vello keeps its render target and a pool of GPU buffers until dropped.
         if !self.tabs.editing() {
+            self.gpu = None;
             self.scene_cache = None;
             self.math.borrow_mut().clear();
             self.drawings.release_textures();
+        } else if self.gpu.is_none()
+            && !self.gpu_failed
+            && let Some(state) = frame.wgpu_render_state()
+        {
+            match GpuCanvas::new(state.clone()) {
+                Ok(gpu) => self.gpu = Some(gpu),
+                Err(error) => {
+                    self.gpu_failed = true;
+                    self.notice = Some(error);
+                }
+            }
         }
         #[cfg(not(target_os = "android"))]
         {

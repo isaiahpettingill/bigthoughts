@@ -1,8 +1,16 @@
 use crate::document::{Document, Topic};
-use eframe::egui::{self, Color32, Pos2, Rect, Vec2, pos2, vec2};
-use kurbo::{BezPath, Circle, RoundedRect};
+use eframe::{
+    egui::{self, Color32, Pos2, Rect, Vec2, pos2, vec2},
+    egui_wgpu::RenderState,
+    wgpu,
+};
 use std::collections::HashMap;
-mod paint;
+use vello::{
+    Scene,
+    kurbo::{Affine, BezPath, Circle, RoundedRect, Shape as _, Stroke},
+    peniko::Color,
+    peniko::Fill,
+};
 
 mod geometry;
 mod layouts;
@@ -32,6 +40,10 @@ pub fn color(value: &serde_json::Value, default: Color32) -> Color32 {
 }
 pub fn hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+fn vc(c: Color32) -> Color {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Color::from_rgba8(r, g, b, a)
 }
 pub fn style<'a>(doc: &'a Document, t: &'a Topic, key: &str) -> Option<&'a serde_json::Value> {
     doc.style
@@ -767,58 +779,56 @@ pub fn background(doc: &Document, dark: bool) -> Color32 {
 fn pt(p: Pos2) -> (f64, f64) {
     (p.x as f64, p.y as f64)
 }
-pub fn scene(
-    doc: &Document,
-    layout: &Layout,
-    view: View,
-    r: Rect,
-    ppp: f32,
-    dark: bool,
-) -> Vec<egui::Shape> {
-    let mut scene = paint::Paths::new(view, r, ppp);
+pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dark: bool) -> Scene {
+    let mut scene = Scene::new();
+    let tr = Affine::scale(ppp as f64)
+        * Affine::translate(pt(r.center() + view.pan - r.min.to_vec2()))
+        * Affine::scale(view.zoom as f64);
     let pattern = doc.style.get("canvas").and_then(|v| v["pattern"].as_str());
     if matches!(pattern, Some("grid" | "linen" | "ruled")) {
         let linen = pattern == Some("linen");
         let step = if linen { 4. } else { 22. };
-        let shade = if dark { 235 } else { 49 };
-        let c = Color32::from_rgba_unmultiplied(shade, shade, shade, if linen { 12 } else { 25 });
+        let mut path = BezPath::new();
         for i in 0..=(r.height() / step) as i32 {
-            let y = r.top() + view.pan.y.rem_euclid(step) + i as f32 * step;
-            scene.shapes.push(egui::Shape::line_segment(
-                [pos2(r.left(), y), pos2(r.right(), y)],
-                (0.8, c),
-            ));
+            let y = (view.pan.y.rem_euclid(step) + i as f32 * step) as f64;
+            path.move_to((0., y));
+            path.line_to((r.width() as f64, y));
         }
         if pattern != Some("ruled") {
             for i in 0..=(r.width() / step) as i32 {
-                let x = r.left() + view.pan.x.rem_euclid(step) + i as f32 * step;
-                scene.shapes.push(egui::Shape::line_segment(
-                    [pos2(x, r.top()), pos2(x, r.bottom())],
-                    (0.8, c),
-                ));
+                let x = (view.pan.x.rem_euclid(step) + i as f32 * step) as f64;
+                path.move_to((x, 0.));
+                path.line_to((x, r.height() as f64));
             }
         }
+        let shade = if dark { 235 } else { 49 };
+        let c = Color::from_rgba8(shade, shade, shade, if linen { 12 } else { 25 });
+        scene.stroke(&Stroke::new(0.8), Affine::scale(ppp as f64), c, None, &path);
     }
     if pattern == Some("dots") {
         let bg = background(doc, dark);
         let luminance =
             0.2126 * f32::from(bg.r()) + 0.7152 * f32::from(bg.g()) + 0.0722 * f32::from(bg.b());
         let shade = if luminance > 128. { 0 } else { 255 };
-        let dot = Color32::from_rgba_unmultiplied(shade, shade, shade, 89);
+        let dot = Color::from_rgba8(shade, shade, shade, 89);
         let step = 16.;
         let x0 = view.pan.x.rem_euclid(step);
         let y0 = view.pan.y.rem_euclid(step);
+        let mut dots = BezPath::new();
         for x in 0..=(r.width() / step).ceil() as i32 {
             for y in 0..=(r.height() / step).ceil() as i32 {
-                let center = r.min + vec2(x0 + x as f32 * step, y0 + y as f32 * step);
-                scene
-                    .shapes
-                    .push(egui::Shape::circle_filled(center, 1.25, dot));
+                let center = ((x0 + x as f32 * step) as f64, (y0 + y as f32 * step) as f64);
+                dots.extend(Circle::new(center, 1.25).path_elements(0.1));
             }
         }
+        scene.fill(Fill::NonZero, Affine::scale(ppp as f64), dot, None, &dots);
     }
     for a in &layout.decorations {
-        scene.stroke(&a.path, a.color, 1.8, a.dashed.then_some(6.));
+        let mut stroke = Stroke::new(1.8);
+        if a.dashed {
+            stroke = stroke.with_dashes(0., [6., 4.]);
+        }
+        scene.stroke(&stroke, tr, vc(a.color), None, &a.path);
     }
     for n in &layout.nodes {
         let Some(parent) = n.parent else { continue };
@@ -837,22 +847,28 @@ pub fn scene(
             paint = color(&cfg["color"], paint)
                 .gamma_multiply(cfg["opacity"].as_f64().unwrap_or(1.).clamp(0., 1.) as f32);
         }
-        if edge.tail {
-            scene.fill(&edge.path, node_fill(doc, n, dark));
-        } else if edge.filled {
-            scene.taper(&edge.path, paint);
+        if edge.filled {
+            let paint = if edge.tail {
+                node_fill(doc, n, dark)
+            } else {
+                paint
+            };
+            scene.fill(Fill::NonZero, tr, vc(paint), None, &edge.path);
         } else {
-            scene.stroke(&edge.path, paint, edge.width, edge.dashed.then_some(5.));
+            let mut stroke = Stroke::new(edge.width);
+            if edge.dashed {
+                stroke = stroke.with_dashes(0., [5., 4.]);
+            }
+            scene.stroke(&stroke, tr, vc(paint), None, &edge.path);
         }
     }
     for link in &layout.relations {
-        scene.stroke(
-            &link.path,
-            link.color,
-            link.width,
-            link.dashed.then_some(5.),
-        );
-        scene.fill(&link.markers, link.color);
+        let mut stroke = Stroke::new(link.width);
+        if link.dashed {
+            stroke = stroke.with_dashes(0., [5., 4.]);
+        }
+        scene.stroke(&stroke, tr, vc(link.color), None, &link.path);
+        scene.fill(Fill::NonZero, tr, vc(link.color), None, &link.markers);
     }
     for n in &layout.nodes {
         let t = &doc.topics[n.i];
@@ -873,18 +889,22 @@ pub fn scene(
                 .is_some_and(|v| v["wireframe"] == true)
                 && t.string("kind") != Some("callout")
         {
-            scene.stroke(&body, n.color, 1.2, None);
+            scene.stroke(&Stroke::new(1.2), tr, vc(n.color), None, &body);
             continue;
         }
         let fill = node_fill(doc, n, dark);
-        let stroke = if root {
-            egui::Stroke::new(1.2, mix(n.color, fill, 0.5))
-        } else {
-            egui::Stroke::NONE
-        };
-        scene.path(&body, fill, stroke, None);
+        scene.fill(Fill::NonZero, tr, vc(fill), None, &body);
+        if root {
+            scene.stroke(
+                &Stroke::new(1.2),
+                tr,
+                vc(mix(n.color, fill, 0.5)),
+                None,
+                &body,
+            );
+        }
     }
-    scene.shapes
+    scene
 }
 pub fn node_fill(doc: &Document, n: &Node, dark: bool) -> Color32 {
     topic_fill(doc, &doc.topics[n.i], n.color, n.parent.is_none(), dark)
@@ -910,6 +930,88 @@ pub(crate) fn topic_fill(
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 * t + y as f32 * (1. - t)) as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+pub struct GpuCanvas {
+    state: RenderState,
+    renderer: vello::Renderer,
+    target: Option<([u32; 2], wgpu::TextureView, egui::TextureId)>,
+}
+impl GpuCanvas {
+    pub fn new(state: RenderState) -> Result<Self, String> {
+        let renderer = vello::Renderer::new(
+            &state.device,
+            vello::RendererOptions {
+                antialiasing_support: vello::AaSupport::area_only(),
+                num_init_threads: std::num::NonZeroUsize::new(2),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self {
+            state,
+            renderer,
+            target: None,
+        })
+    }
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        bg: Color32,
+    ) -> Result<egui::TextureId, String> {
+        let [width, height] = size;
+        let state = &self.state;
+        if self.target.as_ref().is_none_or(|(s, _, _)| s != &size) {
+            if let Some((_, _, id)) = self.target.take() {
+                state.renderer.write().free_texture(&id);
+            }
+            let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("BigThoughts canvas"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let v = texture.create_view(&Default::default());
+            let id = state.renderer.write().register_native_texture(
+                &state.device,
+                &v,
+                wgpu::FilterMode::Linear,
+            );
+            self.target = Some((size, v, id));
+        }
+        let (_, v, id) = self.target.as_ref().unwrap();
+        self.renderer
+            .render_to_texture(
+                &state.device,
+                &state.queue,
+                scene,
+                v,
+                &vello::RenderParams {
+                    base_color: vc(bg),
+                    width,
+                    height,
+                    antialiasing_method: vello::AaConfig::Area,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(*id)
+    }
+}
+impl Drop for GpuCanvas {
+    fn drop(&mut self) {
+        if let Some((_, _, id)) = self.target.take() {
+            self.state.renderer.write().free_texture(&id);
+        }
+    }
 }
 
 #[cfg(test)]
