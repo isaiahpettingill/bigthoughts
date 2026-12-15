@@ -2,7 +2,7 @@
 
 ## Start the listener
 
-The desktop API is off by default. Open **Settings…**, check **Enable local API**,
+The desktop API is off by default. Open **Help → Settings**, check **Enable local API**,
 and click **Apply**. The default port is `43781`; enter `0` to assign a free port.
 Copy the endpoint and bearer token from Settings, or use **Open API documentation**.
 Uncheck **Enable local API** and click **Apply** to stop the listener.

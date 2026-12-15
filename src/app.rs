@@ -1572,7 +1572,6 @@ impl BigThoughts {
                             #[cfg(not(target_os = "android"))]
                             ui.menu_button("Git", |ui| self.git_menu(ui));
                         });
-                        self.preferences_entry(ui);
                         ui.menu_button("Help", |ui| self.help_menu(ui));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !self.tabs.editing() {
@@ -1608,7 +1607,6 @@ impl BigThoughts {
                             }
                             ui.separator();
                             self.view_menu(ui);
-                            self.preferences_entry(ui);
                             ui.menu_button("Help", |ui| self.help_menu(ui));
                         });
                     }
@@ -1753,6 +1751,7 @@ impl BigThoughts {
             .show(|ui| self.layout_controls(ui, true));
     }
     fn help_menu(&mut self, ui: &mut Ui) {
+        self.preferences_entry(ui);
         if ui.button("Markup Reference…").clicked() {
             ui.close();
             self.markup_help = true;

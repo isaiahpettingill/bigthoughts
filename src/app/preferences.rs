@@ -254,7 +254,7 @@ impl ApiForm {
 
 impl BigThoughts {
     pub(super) fn preferences_entry(&mut self, ui: &mut Ui) {
-        if ui.button("Settings…").clicked() {
+        if ui.button("Settings").clicked() {
             ui.close();
             self.preferences.open = true;
             #[cfg(not(target_os = "android"))]
