@@ -517,6 +517,7 @@ pub struct BigThoughts {
     files: Vec<(PathBuf, String)>,
     vectors: HashMap<PathBuf, egui::TextureHandle>,
     vector_collection: images::Collection,
+    clipart_category: crate::clipart::Category,
     drag: Option<Drag>,
     pinching: bool,
     last_touch: f64,
@@ -618,6 +619,7 @@ impl BigThoughts {
             files: media::vectors(),
             vectors: HashMap::new(),
             vector_collection: Default::default(),
+            clipart_category: Default::default(),
             drag: None,
             pinching: false,
             last_touch: -5.,
@@ -2419,14 +2421,20 @@ impl BigThoughts {
                 Collection::Clipart,
                 "OpenClipArt",
             );
-            ui.selectable_value(&mut self.vector_collection, Collection::Classic, "Classic");
             ui.selectable_value(
                 &mut self.vector_collection,
                 Collection::Imported,
                 "Imported",
             );
         });
-        ui.add(
+        if self.vector_collection == Collection::Clipart {
+            ui.horizontal_wrapped(|ui| {
+                for (category, label) in crate::clipart::Category::OPTIONS {
+                    ui.selectable_value(&mut self.clipart_category, category, label);
+                }
+            });
+        }
+        let search = ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search clipart")
                 .desired_width(f32::INFINITY),
@@ -2434,7 +2442,7 @@ impl BigThoughts {
         ui.add_space(6.);
         let query = self.query.trim().to_lowercase();
         if self.vector_collection != Collection::Imported {
-            self.clipart_ui(ui, &query, self.vector_collection == Collection::Classic);
+            self.clipart_ui(ui, &query, search.changed());
             return;
         }
         #[cfg(target_os = "android")]
@@ -2492,49 +2500,81 @@ impl BigThoughts {
             self.notice = Some(e);
         }
     }
-    fn clipart_ui(&mut self, ui: &mut Ui, query: &str, classic: bool) {
+    fn clipart_ui(&mut self, ui: &mut Ui, query: &str, reset_scroll: bool) {
         let ctx = ui.ctx().clone();
         let items = crate::clipart::ITEMS;
-        let matches: Vec<_> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, art)| art.is_classic() == classic && art.matches(query))
-            .map(|(i, _)| i)
-            .collect();
-        let tile_size = 55.;
+        let matches = crate::clipart::matching(self.clipart_category, query);
+        let height = 82.;
         let spacing = ui.spacing().item_spacing.x;
-        let cols = ((ui.available_width() + spacing) / (tile_size + spacing))
-            .floor()
-            .max(1.) as usize;
+        let width = ui.available_width().max(1.);
+        let cols = ((width + spacing) / (85. + spacing)).floor().max(1.) as usize;
+        let tile_width = ((width + spacing) / cols as f32 - spacing).min(112.);
+        let dark = self.dark_appearance();
         let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .id_salt(("openclipart grid", classic))
-            .show_rows(ui, tile_size, matches.len().div_ceil(cols), |ui, range| {
-                for row in range {
-                    ui.horizontal(|ui| {
-                        for &index in matches.iter().skip(row * cols).take(cols) {
-                            let art = &items[index];
-                            let button =
-                                if let Some(Ok(graphic)) = self.graphics.clipart(&ctx, index) {
-                                    let texture = &graphic.frames[0].tex;
-                                    egui::Button::image(
-                                        egui::Image::new((texture.id(), texture.resolution_vec2()))
-                                            .max_size(vec2(42., 42.)),
-                                    )
-                                } else {
-                                    egui::Button::new(art.label).truncate()
-                                };
-                            let response = ui
-                                .add_sized([tile_size; 2], button.sense(Sense::click_and_drag()))
-                                .on_hover_text(art.label);
-                            if response.clicked() {
-                                chosen = Some(index);
-                            }
-                            images::tile(ui, response, Asset::Clipart(index));
+        let mut scroll =
+            egui::ScrollArea::vertical().id_salt(("openclipart grid", self.clipart_category));
+        if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show_rows(ui, height, matches.len().div_ceil(cols), |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    for &index in matches.iter().skip(row * cols).take(cols) {
+                        let art = &items[index];
+                        let (rect, response) = ui
+                            .allocate_exact_size(vec2(tile_width, height), Sense::click_and_drag());
+                        let response = response.on_hover_text(art.label);
+                        let visuals = *ui.style().interact(&response);
+                        let p = ui.painter();
+                        p.rect(
+                            rect,
+                            visuals.corner_radius,
+                            visuals.weak_bg_fill,
+                            visuals.bg_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        let icon = Rect::from_center_size(
+                            pos2(rect.center().x, rect.top() + 27.),
+                            Vec2::splat(50.),
+                        );
+                        if dark {
+                            p.rect_filled(icon, 5., Color32::from_gray(219));
                         }
-                    });
-                }
-            });
+                        if let Some(Ok(graphic)) = self.graphics.clipart(&ctx, index) {
+                            let texture = &graphic.frames[0].tex;
+                            let pixels = texture.resolution_vec2();
+                            let size = pixels * ((46. / pixels.x).min(46. / pixels.y));
+                            p.image(
+                                texture.id(),
+                                Rect::from_center_size(icon.center(), size),
+                                UV,
+                                Color32::WHITE,
+                            );
+                        }
+                        let mut job = egui::text::LayoutJob::single_section(
+                            art.label.into(),
+                            egui::TextFormat::simple(
+                                FontId::proportional(12.),
+                                ui.visuals().text_color(),
+                            ),
+                        );
+                        job.halign = egui::Align::Center;
+                        job.wrap.max_width = (rect.width() - 6.).max(1.);
+                        job.wrap.max_rows = 2;
+                        let galley = p.layout_job(job);
+                        p.galley(
+                            pos2(rect.center().x, rect.top() + 54.),
+                            galley,
+                            ui.visuals().text_color(),
+                        );
+                        if response.clicked() {
+                            chosen = Some(index);
+                        }
+                        images::tile(ui, response, Asset::Clipart(index));
+                    }
+                });
+            }
+        });
         if let Some(index) = chosen {
             let art = &items[index];
             match media::copy_into(&self.work.path, art.file, art.bytes) {
@@ -2635,7 +2675,6 @@ impl BigThoughts {
         let p = ui.painter_at(r);
         let ctx = ui.ctx().clone();
         let font_family = self.map_font_id(&ctx);
-        self.graphics.begin();
         if self
             .layout_cache
             .as_ref()
@@ -3592,6 +3631,7 @@ impl eframe::App for BigThoughts {
             return;
         }
         self.poll_font(&ctx);
+        self.graphics.begin();
         if ctx.input(|i| i.viewport().close_requested()) {
             self.finish_writer();
         }

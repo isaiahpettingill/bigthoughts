@@ -111,7 +111,6 @@ pub(super) enum Asset {
 pub(super) enum Collection {
     #[default]
     Clipart,
-    Classic,
     Imported,
 }
 pub(super) fn tile(ui: &mut Ui, response: egui::Response, asset: Asset) {

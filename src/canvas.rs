@@ -291,6 +291,21 @@ pub struct Layout {
     pub relations: Vec<relations::Relation>,
     pub bounds: Rect,
 }
+// A single even-length cycle interleaved between left and right gives each
+// side only half the colors. Interleave two full, offset cycles instead.
+fn branch_palette_slot(ordinal: usize, colors: usize, two_sides: bool) -> usize {
+    if two_sides && colors > 1 {
+        let offset = if colors > 2 && ordinal % 2 == 1 {
+            colors / 2
+        } else {
+            0
+        };
+        (ordinal / 2 + offset) % colors
+    } else {
+        ordinal % colors
+    }
+}
+
 impl Layout {
     #[cfg(test)]
     pub fn build(doc: &Document, focus: usize) -> Self {
@@ -338,6 +353,17 @@ impl Layout {
         let mut stack: Vec<usize> = vec![];
         let mut hidden = None;
         let mut which = 0;
+        let mut branch_ordinal = 0;
+        let arrangement = doc
+            .style
+            .get("layout")
+            .and_then(|v| v["direction"].as_str())
+            .unwrap_or("balanced");
+        let mode = doc.topics[root]
+            .string("layoutMode")
+            .or_else(|| doc.style.get("layout").and_then(|v| v["mode"].as_str()))
+            .unwrap_or("horizontal");
+        let color_tracks = arrangement == "balanced" && mode == "horizontal";
         let mut children: Vec<Vec<usize>> = vec![];
         let mut span = vec![];
         let palette = doc.style.get("palette").and_then(|v| v.as_array());
@@ -349,6 +375,9 @@ impl Layout {
         for i in root..end {
             let t = &doc.topics[i];
             let d = t.depth - doc.topics[root].depth;
+            let ordinal = branch_ordinal;
+            // Filtered branches still occupy their color slot.
+            branch_ordinal += usize::from(d == 1);
             if filter.as_ref().is_some_and(|v| !v[i]) || hidden.is_some_and(|depth| d > depth) {
                 continue;
             }
@@ -367,7 +396,10 @@ impl Layout {
             let parent = stack.last().copied();
             let idx = nodes.len();
             let (side, c) = match parent {
-                None => (1., Color32::from_rgb(83, 123, 104)),
+                None => (
+                    1.,
+                    themed_color(doc, "accent").unwrap_or(Color32::from_rgb(83, 123, 104)),
+                ),
                 Some(0) => {
                     let side = match t.string("side") {
                         Some("left") => -1.,
@@ -379,9 +411,16 @@ impl Layout {
                     };
                     let c = palette
                         .filter(|p| !p.is_empty())
-                        .and_then(|p| p[which % p.len()].as_str())
+                        .and_then(|p| {
+                            p[branch_palette_slot(ordinal, p.len(), color_tracks)].as_str()
+                        })
                         .and_then(parse_color)
-                        .unwrap_or_else(|| parse_color(PALETTE[which % 6]).unwrap());
+                        .unwrap_or_else(|| {
+                            parse_color(
+                                PALETTE[branch_palette_slot(ordinal, PALETTE.len(), color_tracks)],
+                            )
+                            .unwrap()
+                        });
                     which += 1;
                     (side, c)
                 }
@@ -467,11 +506,6 @@ impl Layout {
                 );
             }
         }
-        let arrangement = doc
-            .style
-            .get("layout")
-            .and_then(|v| v["direction"].as_str())
-            .unwrap_or("balanced");
         let mut loads = [0f32; 2];
         let mut free = vec![];
         // Measure visible subtrees first. Place locked branches before allocating free ones.
@@ -1229,6 +1263,44 @@ mod tests {
             d.topics[5].fields.remove("pos");
         }
     }
+    #[test]
+    fn both_sides_get_the_full_palette_without_recoloring_filtered_neighbors() {
+        let mut d = Document::new();
+        d.style
+            .insert("layout".into(), serde_json::json!({"balanced":false}));
+        for i in 1..=12 {
+            d.insert(i, 1, if i % 3 == 0 { "Hide" } else { "Keep" });
+            d.topics[i].fields.insert(
+                "side".into(),
+                if i % 2 == 0 {
+                    "left".into()
+                } else {
+                    "right".into()
+                },
+            );
+        }
+        let all = Layout::build(&d, 0);
+        for side in [-1., 1.] {
+            let colors: std::collections::HashSet<_> = all
+                .nodes
+                .iter()
+                .filter(|n| n.parent == Some(0) && n.side == side)
+                .map(|n| n.color)
+                .collect();
+            assert_eq!(colors.len(), PALETTE.len());
+        }
+        d.style
+            .insert("filter".into(), serde_json::json!({"query":"Keep"}));
+        let subset = Layout::build(&d, 0);
+        assert_eq!(subset.nodes.len(), 9);
+        for n in &subset.nodes {
+            assert_eq!(
+                n.color,
+                all.nodes.iter().find(|a| a.i == n.i).unwrap().color
+            );
+        }
+    }
+
     #[test]
     fn balance_uses_visible_subtrees_not_branch_count() {
         let mut d = Document::new();

@@ -22,8 +22,52 @@ const fn palette(
 }
 // Variant pairs: Solarized, Catppuccin Latte/Mocha, Tokyo Night Day/Night,
 // Monokai Pro Light Sun/Pro, Nord Snow Storm/Polar Night, Gruvbox, and
-// Material Theme Lighter/Default. Colors are mapped to map and chrome roles.
-const THEMES: [(&str, [&str; 2], [Palette; 2]); 7] = [
+// Material Theme Lighter/Default, plus the colorblind and grayscale palettes.
+const THEMES: [(&str, [&str; 2], [Palette; 2]); 9] = [
+    (
+        "Colorblind",
+        ["colorblind-light", "colorblind-dark"],
+        [
+            palette(
+                "#FAFAFA",
+                "#EEEEEE",
+                "#202124",
+                [
+                    "#0072B2", "#A74700", "#00795A", "#9D4F84", "#806000", "#465268",
+                ],
+            ),
+            palette(
+                "#181A1C",
+                "#25282B",
+                "#F3F5F6",
+                [
+                    "#56B4E9", "#E69F00", "#35C69C", "#E18CBC", "#F0E442", "#A7AEC2",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Grayscale",
+        ["grayscale-light", "grayscale-dark"],
+        [
+            palette(
+                "#FAFAFA",
+                "#EEEEEE",
+                "#202020",
+                [
+                    "#252525", "#686868", "#454545", "#818181", "#545454", "#727272",
+                ],
+            ),
+            palette(
+                "#161616",
+                "#262626",
+                "#F2F2F2",
+                [
+                    "#E9E9E9", "#969696", "#C5C5C5", "#747474", "#AFAFAF", "#838383",
+                ],
+            ),
+        ],
+    ),
     (
         "Solarized",
         ["solarized-light", "solarized-dark"],
@@ -322,6 +366,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accessibility_presets_have_contrast_and_grayscale_has_no_color_cast() {
+        let mut doc = Document::new();
+        for i in 1..=12 {
+            doc.insert(i, 1, "Branch");
+        }
+        let luminance = |c: Color32| {
+            let lin = |x: u8| {
+                let v = f32::from(x) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let contrast = |a, b| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let gray = |c: Color32| c.r() == c.g() && c.r() == c.b();
+        for name in ["Colorblind", "Grayscale"] {
+            let family = THEMES.iter().position(|(n, ..)| *n == name).unwrap();
+            for mode in 0..=1 {
+                install_theme(&mut doc, family, mode);
+                let bg = canvas::background(&doc, mode == 1);
+                let ink = canvas::themed_color(&doc, "ink").unwrap();
+                let surface = canvas::themed_color(&doc, "surface").unwrap();
+                assert!(contrast(ink, bg) >= 4.5 && contrast(ink, surface) >= 4.5);
+                for n in Layout::build(&doc, 0).nodes {
+                    assert!(
+                        contrast(n.color, bg) >= 3.,
+                        "{name} mode {mode}, {:?}",
+                        n.color
+                    );
+                    if name == "Grayscale" {
+                        assert!(gray(bg) && gray(ink) && gray(surface));
+                        assert!(gray(n.color) && gray(canvas::node_fill(&doc, &n, mode == 1)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn theme_variants_set_real_colors_without_overwriting_map_settings() {
         let mut d = Document::new();
         d.style
@@ -346,7 +435,7 @@ mod tests {
                 assert_eq!(d.style["levels"]["2"]["shape"], "pill");
             }
         }
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 18);
     }
 }
 

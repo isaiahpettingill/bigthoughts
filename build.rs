@@ -42,6 +42,7 @@ fn generate_clipart_catalog() {
             _download,
             _sha256,
             keywords,
+            categories,
         ] = fields.as_slice()
         else {
             panic!("Invalid OpenClipArt catalog row: {row}");
@@ -56,7 +57,16 @@ fn generate_clipart_catalog() {
         let file = format!("{id}.svg");
         let path = root.join("assets/openclipart").join(&file);
         let search = format!("{title} {upstream_title} {keywords}").to_lowercase();
-        writeln!(rust, "    Clipart {{ label: {title:?}, keywords: {search:?}, file: {file:?}, bytes: include_bytes!({path:?}) }},").unwrap();
+        let mut category_bits = 0;
+        for category in categories.split_whitespace() {
+            category_bits |= match category {
+                "tech" => 1,
+                "business" => 2,
+                "general" => 0,
+                _ => panic!("Unknown clipart category: {category}"),
+            };
+        }
+        writeln!(rust, "    Clipart {{ label: {title:?}, keywords: {search:?}, categories: {category_bits}, file: {file:?}, bytes: include_bytes!({path:?}) }},").unwrap();
     }
     rust.push_str("];\n");
     std::fs::write(
