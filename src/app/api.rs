@@ -380,7 +380,7 @@ impl BigThoughts {
             request,
             deadline,
             reply,
-        }) = self.api.as_ref().and_then(|r| r.try_recv().ok())
+        }) = self.api.take()
         else {
             return;
         };
@@ -463,6 +463,7 @@ impl BigThoughts {
             || self.resize.is_some()
             || self.page_rename.is_some()
             || self.page_delete.is_some()
+            || self.preferences.open
             || self.keys.open
             || self.fonts.open
             || self.closing

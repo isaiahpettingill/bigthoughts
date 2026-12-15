@@ -2,10 +2,19 @@
 
 ## Start the listener
 
-The desktop API is off by default. Launch BigThoughts with `BIGTHOUGHTS_API_TOKEN`
-set to a private random token (32–256 printable ASCII characters, no spaces).
-`BIGTHOUGHTS_API_PORT` is optional and defaults to `43781`. Set it to `0` to let
-the OS choose a port; the app logs the URL to stderr. For example, on Linux:
+The desktop API is off by default. Open **Settings…**, check **Enable local API**,
+and click **Apply**. The default port is `43781`; enter `0` to assign a free port.
+Copy the endpoint and bearer token from Settings, or use **Open API documentation**.
+Uncheck **Enable local API** and click **Apply** to stop the listener.
+
+The main window remembers its Settings configuration. **Regenerate token**
+invalidates the previous token. Additional windows do not start a listener
+from the saved preferences; they can enable their own for the current session.
+
+For scripted launches, `BIGTHOUGHTS_API_TOKEN` (32–256 printable ASCII characters
+without spaces) opts in for the current process and overrides the saved
+preferences without changing them. `BIGTHOUGHTS_API_PORT` is optional. The app
+logs the URL to stderr. For example, on Linux:
 
 ```sh
 export BIGTHOUGHTS_API_TOKEN="$(openssl rand -hex 32)"
@@ -27,8 +36,8 @@ are readable without a token. Use a native HTTP client; browser requests with
 an `Origin` header and cross-origin access are not supported. Treat the token
 as access to read and edit any document currently active in this window,
 including any password-protected document you have unlocked. Other BigThoughts
-windows opened by this instance do not inherit the listener. Launch a separate
-instance with its own port and token if desired.
+windows opened by this instance do not inherit the listener. Enable them
+separately with distinct ports and tokens if needed.
 
 ## Read and navigate
 

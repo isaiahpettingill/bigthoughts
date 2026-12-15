@@ -450,6 +450,7 @@ mod images;
 mod markdown;
 mod math_edit;
 mod placement;
+mod preferences;
 #[cfg(not(target_os = "android"))]
 mod print;
 use placement::{DropZone, Placement};
@@ -482,7 +483,8 @@ mod writer;
 use images::Asset;
 pub struct BigThoughts {
     #[cfg(not(target_os = "android"))]
-    api: Option<std::sync::mpsc::Receiver<api_http::Call>>,
+    api: preferences::LocalApi,
+    preferences: preferences::Preferences,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Receiver>,
     scene_cache: Option<(SceneKey, egui::TextureId)>,
@@ -579,16 +581,17 @@ impl BigThoughts {
         let recent = recent::Recent::load();
         let work = Workspace::fresh(Document::new()).expect("working folder");
         #[cfg(not(target_os = "android"))]
-        let api = match api_http::start(&cc.egui_ctx) {
-            Ok(api) => api,
-            Err(error) => {
+        let api = {
+            let (api, error) = preferences::LocalApi::load(&cc.egui_ctx, !new_window);
+            if let Some(error) = error {
                 notice = Some(format!("Local API: {error}"));
-                None
             }
+            api
         };
         let mut app = Self {
             #[cfg(not(target_os = "android"))]
             api,
+            preferences: Default::default(),
             tabs: tabs::Tabs::new(work.clone(), !new_window),
             work,
             page_history: Default::default(),
@@ -1157,6 +1160,7 @@ impl BigThoughts {
             || self.notice.is_some()
             || self.page_rename.is_some()
             || self.page_delete.is_some()
+            || self.preferences.open
         {
             return;
         }
@@ -1561,6 +1565,7 @@ impl BigThoughts {
                             #[cfg(not(target_os = "android"))]
                             ui.menu_button("Git", |ui| self.git_menu(ui));
                         });
+                        self.preferences_entry(ui);
                         ui.menu_button("Help", |ui| self.help_menu(ui));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !self.tabs.editing() {
@@ -1596,6 +1601,7 @@ impl BigThoughts {
                             }
                             ui.separator();
                             self.view_menu(ui);
+                            self.preferences_entry(ui);
                             ui.menu_button("Help", |ui| self.help_menu(ui));
                         });
                     }
@@ -4041,6 +4047,7 @@ impl eframe::App for BigThoughts {
             });
         #[cfg(not(target_os = "android"))]
         if !self.fonts.open
+            && !self.preferences.open
             && self.writer.is_none()
             && self.pending.is_none()
             && self.overlay.is_none()
@@ -4060,7 +4067,9 @@ impl eframe::App for BigThoughts {
             self.overlay = None;
             self.cancel_font_dialog();
         }
-        if self.page_delete.is_some() && self.pending.is_none() {
+        if self.preferences.open && self.pending.is_none() && self.notice.is_none() {
+            self.preferences_dialog(&ctx);
+        } else if self.page_delete.is_some() && self.pending.is_none() {
             self.page_delete_dialog(&ctx);
         } else if self.page_rename.is_some() && self.pending.is_none() {
             self.page_rename_dialog(&ctx);

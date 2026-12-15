@@ -4,7 +4,11 @@ use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, Thread},
     time::{Duration, Instant},
 };
 
@@ -29,37 +33,78 @@ pub(super) struct Call {
     pub reply: SyncSender<Result<Value>>,
 }
 
-pub(super) fn start(ctx: &egui::Context) -> std::result::Result<Option<Receiver<Call>>, String> {
-    let Some(token) = std::env::var_os("BIGTHOUGHTS_API_TOKEN") else {
-        return Ok(None);
-    };
-    let token = token
-        .to_str()
-        .filter(|s| (32..=256).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_graphic()))
-        .ok_or(
-            "BIGTHOUGHTS_API_TOKEN must contain 32–256 printable ASCII characters without spaces",
-        )?
-        .to_owned();
-    let port = match std::env::var("BIGTHOUGHTS_API_PORT") {
-        Ok(port) => port
-            .parse::<u16>()
-            .map_err(|_| "Invalid BIGTHOUGHTS_API_PORT")?,
-        Err(std::env::VarError::NotPresent) => 43781,
-        Err(_) => return Err("Invalid BIGTHOUGHTS_API_PORT".into()),
-    };
+pub(super) const DEFAULT_PORT: u16 = 43781;
+pub(super) fn valid_token(token: &str) -> bool {
+    (32..=256).contains(&token.len()) && token.bytes().all(|c| c.is_ascii_graphic())
+}
+
+pub(super) struct Server {
+    listener: Arc<Mutex<Option<TcpListener>>>,
+    token: Arc<Mutex<String>>,
+    worker: Thread,
+    pub incoming: Receiver<Call>,
+    pub url: String,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        // Stop accepting connections and release the port immediately. Any in-flight
+        // request is bounded and can no longer reach the UI after this handle drops.
+        self.listener.lock().unwrap().take();
+        self.worker.unpark();
+    }
+}
+impl Server {
+    pub fn set_token(&self, token: &str) {
+        *self.token.lock().unwrap() = token.to_owned();
+    }
+}
+
+pub(super) fn start(
+    ctx: &egui::Context,
+    port: u16,
+    token: &str,
+) -> std::result::Result<Server, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("Cannot listen on localhost: {e}"))?;
-    let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    eprintln!("BigThoughts API: http://{addr}/docs");
-    let host = addr.to_string();
-    let (tx, rx) = mpsc::sync_channel::<Call>(1);
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let host = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let url = format!("http://{host}");
+    let listener = Arc::new(Mutex::new(Some(listener)));
+    let token = Arc::new(Mutex::new(token.to_owned()));
+    let worker_listener = listener.clone();
+    let worker_token = token.clone();
+    let (tx, incoming) = mpsc::sync_channel::<Call>(1);
     let ctx = ctx.clone();
-    std::thread::Builder::new()
+    let handle = thread::Builder::new()
         .name("bigthoughts-api".into())
         .spawn(move || {
-            for incoming in listener.incoming() {
-                let Ok(mut stream) = incoming else { break };
-                let reply = match read_request(&mut stream, &host, &token) {
+            loop {
+                let accepted = match worker_listener.lock().unwrap().as_ref() {
+                    Some(listener) => listener.accept(),
+                    None => break,
+                };
+                let mut stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::park_timeout(Duration::from_millis(35));
+                        continue;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let request = read_request(&mut stream, &host, |value| {
+                    authorized(value, &worker_token.lock().unwrap())
+                });
+                if worker_listener.lock().unwrap().is_none() {
+                    break;
+                }
+                let reply = match request {
                     Ok(None) => respond(
                         &mut stream,
                         200,
@@ -93,7 +138,14 @@ pub(super) fn start(ctx: &egui::Context) -> std::result::Result<Option<Receiver<
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(Some(rx))
+    eprintln!("BigThoughts API: {url}/docs");
+    Ok(Server {
+        listener,
+        token,
+        worker: handle.thread().clone(),
+        incoming,
+        url,
+    })
 }
 
 fn read_more(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<usize> {
@@ -135,7 +187,11 @@ fn decode(value: &str) -> Result<String> {
         .map(|s| s.into_owned())
         .map_err(|_| Error(400, "Invalid UTF-8 in query"))
 }
-fn read_request(stream: &mut TcpStream, host: &str, token: &str) -> Result<Option<Request>> {
+fn read_request(
+    stream: &mut TcpStream,
+    host: &str,
+    authorize: impl FnOnce(&[u8]) -> bool,
+) -> Result<Option<Request>> {
     let deadline = Instant::now() + IO_TIME;
     let mut bytes = [0u8; HEADER_LIMIT];
     let mut len = 0;
@@ -187,7 +243,7 @@ fn read_request(stream: &mut TcpStream, host: &str, token: &str) -> Result<Optio
     if !post && matches!(path, "/" | "/docs") {
         return Ok(None);
     }
-    if !header("Authorization")?.is_some_and(|h| authorized(h, token)) {
+    if !header("Authorization")?.is_some_and(authorize) {
         return Err(Error(401, "Bearer token required"));
     }
     if header("Transfer-Encoding")?.is_some() || header("Expect")?.is_some() {
@@ -297,9 +353,43 @@ mod tests {
         write!(client, "{first_line} HTTP/1.1\r\n{headers}\r\n{body}").unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
         let (mut server, _) = listener.accept().unwrap();
-        read_request(&mut server, "127.0.0.1:43781", "private-token")
+        read_request(&mut server, "127.0.0.1:43781", |value| {
+            authorized(value, "private-token")
+        })
     }
     const HOST: &str = "Host: 127.0.0.1:43781\r\n";
+    #[test]
+    fn disabling_releases_the_listener_and_token_can_rotate_in_place() {
+        let server = start(&egui::Context::default(), 0, "old-token").unwrap();
+        let address = server.url.strip_prefix("http://").unwrap().to_owned();
+        server.set_token("new-token");
+        let request = |token: &str| {
+            let mut stream = TcpStream::connect(&address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /v1/state HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .unwrap();
+            stream
+        };
+        let mut denied = String::new();
+        request("old-token").read_to_string(&mut denied).unwrap();
+        assert!(denied.starts_with("HTTP/1.1 401"));
+        let mut active = request("new-token");
+        let call = server
+            .incoming
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        call.reply.send(Ok(json!({"version":1}))).unwrap();
+        let mut result = String::new();
+        active.read_to_string(&mut result).unwrap();
+        assert!(result.starts_with("HTTP/1.1 200"));
+        drop(server);
+        assert!(TcpStream::connect(address).is_err());
+    }
     #[test]
     fn docs_are_public_but_actions_require_authentication_and_numeric_host() {
         assert!(matches!(parse("GET /docs", HOST, ""), Ok(None)));

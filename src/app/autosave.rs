@@ -37,6 +37,10 @@ impl Autosave {
         self.last_edit = Instant::now();
     }
 
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.rearm();
+    }
     pub(super) fn rearm(&mut self) {
         self.blocked = false;
         self.edited();
@@ -166,8 +170,8 @@ impl BigThoughts {
                 .and_then(|_| document::save(&path, if enabled { "true" } else { "false" }))
             {
                 Ok(()) => {
-                    self.autosave.enabled = enabled;
-                    self.autosave.rearm();
+                    self.autosave.set_enabled(enabled);
+                    self.set_parked_autosave(enabled);
                 }
                 Err(e) => self.notice = Some(e.to_string()),
             }

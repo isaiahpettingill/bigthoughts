@@ -130,6 +130,14 @@ fn path_label(path: &Path) -> String {
 }
 
 impl BigThoughts {
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn set_parked_autosave(&mut self, enabled: bool) {
+        for tab in &mut self.tabs.tabs {
+            if let State::Ready(parked) = &mut tab.state {
+                parked.autosave.set_enabled(enabled);
+            }
+        }
+    }
     pub(super) fn persist_tabs(&self) {
         self.tabs.persist(&self.work);
     }

@@ -85,6 +85,8 @@ fn expand_tex(tex: &str, normalize_environments: bool) -> String {
         }
         if command == "d" {
             expanded.push_str(r"\mathrm{d}");
+        } else if command == "bighat" {
+            expanded.push_str(r"\widehat");
         } else if let Some(letter) = inline::greek_alias(command) {
             expanded.push(letter);
         } else {
@@ -428,6 +430,14 @@ mod tests {
                 .style
                 .bold
         );
+    }
+    #[test]
+    fn bighat_uses_the_stretching_widehat_accent() {
+        let wide = formula(r"\widehat{ABC}", true).unwrap();
+        let big = formula(r"\bighat{ABC}", true).unwrap();
+        assert_eq!(big.svg, wide.svg);
+        assert_eq!(expand_symbols(r"\bighat{ABC}"), r"\widehat{ABC}");
+        assert!(typeset(r"Estimate $\bighat{ABC}$", 16., 200., None).is_some());
     }
     #[test]
     fn chi_squared_renders_with_and_without_math_delimiters() {

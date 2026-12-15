@@ -63,7 +63,7 @@ Shortcuts follow [Mindroot’s keyboard workflow](https://github.com/falhad/mind
 
 ## Local API
 
-Desktop integrations can use the opt-in [localhost API](docs/local-api.md) to read and navigate a map, search topics and notes, and apply edits. The listener also serves its documentation at `/docs`.
+Enable the [localhost API](docs/local-api.md) in **Settings… → Local API**. It can read and navigate a map, search topics and notes, and apply edits. The listener also serves its documentation at `/docs`.
 
 ## Updates
 
