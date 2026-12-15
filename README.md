@@ -61,6 +61,10 @@ In Outline, double-click or type to edit, Enter creates a sibling, Tab/Shift+Tab
 
 Shortcuts follow [Mindroot’s keyboard workflow](https://github.com/falhad/mindroot#keyboard) with BigThoughts’ own Enter behavior. Quick capture is in-app, not a system-wide hotkey. Rich branch clipboard data stays within the current map; other applications receive indented text. This is not full feature parity: there is no shared library, real-time collaboration, plugin host, AI integration, or complete iThoughts format conversion.
 
+## Local API
+
+Desktop integrations can use the opt-in [localhost API](docs/local-api.md) to read and navigate a map, search topics and notes, and apply edits. The listener also serves its documentation at `/docs`.
+
 ## Updates
 
 Desktop release builds check the public GitHub Releases endpoint at startup. Help → Check for Updates runs a manual check. Updates require confirmation. Each push or manual run on `main` publishes a GitHub Release after all three signed packages pass verification. CI adds the workflow run number to the Cargo patch version (e.g. 0.1.0 + run 42 → v0.1.42) and embeds it in every package. A manually pushed version tag must match Cargo.toml. Rerunning a published build leaves its release intact. No credentials or map data are sent by the updater.

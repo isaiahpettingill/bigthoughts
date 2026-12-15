@@ -421,6 +421,10 @@ fn inline_title_links_hit_wrapped_unicode_text_and_keep_formatting() {
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(not(target_os = "android"))]
+mod api;
+#[cfg(not(target_os = "android"))]
+mod api_http;
 mod arrangement;
 #[cfg(not(target_os = "android"))]
 mod autosave;
@@ -470,6 +474,8 @@ pub(crate) use update::restart_appimage;
 mod writer;
 use images::Asset;
 pub struct BigThoughts {
+    #[cfg(not(target_os = "android"))]
+    api: Option<std::sync::mpsc::Receiver<api_http::Call>>,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Receiver>,
     scene_cache: Option<(SceneKey, egui::TextureId)>,
@@ -563,7 +569,17 @@ impl BigThoughts {
         #[cfg(not(target_os = "android"))]
         let recent = recent::Recent::load();
         let work = Workspace::fresh(Document::new()).expect("working folder");
+        #[cfg(not(target_os = "android"))]
+        let api = match api_http::start(&cc.egui_ctx) {
+            Ok(api) => api,
+            Err(error) => {
+                notice = Some(format!("Local API: {error}"));
+                None
+            }
+        };
         let mut app = Self {
+            #[cfg(not(target_os = "android"))]
+            api,
             tabs: tabs::Tabs::new(work.clone(), !new_window),
             work,
             page_history: Default::default(),
@@ -3841,7 +3857,10 @@ impl eframe::App for BigThoughts {
         }
         self.poll_tabs(&ctx);
         #[cfg(not(target_os = "android"))]
-        self.poll_print();
+        {
+            self.poll_api(&ctx);
+            self.poll_print();
+        }
         self.poll_font(&ctx);
         self.graphics.begin();
         if ctx.input(|i| i.viewport().close_requested()) {

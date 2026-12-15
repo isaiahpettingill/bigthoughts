@@ -1,4 +1,4 @@
-//! Explicit desktop Git sync. Only a dedicated map.records repository is managed.
+//! Explicit desktop Git operations: scoped commits and dedicated map sync.
 use crate::{
     document::{self, Result},
     records::{
@@ -14,6 +14,7 @@ const MAP: &str = crate::project::RECORDS;
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let o = crate::background_command("git")
         .current_dir(dir)
+        .arg("--literal-pathspecs")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -28,6 +29,203 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     }
     String::from_utf8(o.stdout).map_err(|e| e.to_string())
 }
+pub fn in_worktree(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|p| p.ancestors().any(|d| d.join(".git").exists()))
+}
+
+/// Change only this document, leaving any unrelated index entries alone.
+pub fn commit_document(path: &Path, include_sidecars: bool, push: bool) -> Result<State> {
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    let dir = path
+        .parent()
+        .ok_or("Document has no containing directory")?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("The document filename must be UTF-8")?;
+    let root = git(dir, &["rev-parse", "--show-toplevel"])?;
+    let root = PathBuf::from(root.trim_end_matches(['\r', '\n']));
+    let scope = dir
+        .strip_prefix(root.canonicalize().map_err(|e| e.to_string())?)
+        .map_err(|_| "Document is outside the worktree")?;
+    let prefix = scope
+        .iter()
+        .map(|p| p.to_str().ok_or("The document folder must be UTF-8"))
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .join("/");
+    let repo_path = |p: &str| {
+        if prefix.is_empty() {
+            p.to_owned()
+        } else {
+            format!("{prefix}/{p}")
+        }
+    };
+    let file_path = repo_path(name);
+    let media = document::media_name(&path);
+    let media_path = repo_path(&media);
+    let has_media = include_sidecars
+        && (dir.join(&media).is_dir() || !git(dir, &["ls-files", "-z", "--", &media])?.is_empty());
+    let allows = |p: &str| {
+        p == file_path
+            || (has_media
+                && p.strip_prefix(&media_path)
+                    .is_some_and(|suffix| suffix.starts_with('/')))
+    };
+    let gitdir = git(dir, &["rev-parse", "--absolute-git-dir"])?;
+    let gitdir = Path::new(gitdir.trim_end_matches(['\r', '\n']));
+    if [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ]
+    .iter()
+    .any(|f| gitdir.join(f).exists())
+    {
+        return Err("Finish the current Git operation first".into());
+    }
+    let old_head = head(dir, "HEAD").ok();
+    let check_push_scope = |local: Option<&str>, remote: Option<&str>| -> Result<()> {
+        let Some(local) = local else {
+            return if remote.is_none() {
+                Ok(())
+            } else {
+                Err("The remote branch already exists; update the local branch first".into())
+            };
+        };
+        if remote == Some(local) {
+            return Ok(());
+        }
+        let range = if let Some(remote) = remote {
+            git(dir, &["merge-base", "--is-ancestor", remote, local]).map_err(
+                |_| "The remote branch is ahead or diverged; update the local branch first",
+            )?;
+            format!("{remote}..{local}")
+        } else {
+            local.to_owned()
+        };
+        let commits = git(dir, &["rev-list", "--max-count=102", &range])?;
+        if commits.lines().count() > 100 {
+            return Err(
+                "Too many unpublished commits; push this branch outside BigThoughts first".into(),
+            );
+        }
+        for commit in commits.lines() {
+            let changed = git(
+                dir,
+                &[
+                    "diff-tree",
+                    "--root",
+                    "-m",
+                    "-r",
+                    "--no-relative",
+                    "--no-renames",
+                    "--name-only",
+                    "--no-commit-id",
+                    "-z",
+                    commit,
+                ],
+            )?;
+            if changed.split_terminator('\0').any(|p| !allows(p)) {
+                return Err("Push would include unpublished changes to other files; push those separately first".into());
+            }
+        }
+        Ok(())
+    };
+    let remote = if push {
+        let branch = git(dir, &["symbolic-ref", "--short", "HEAD"])?;
+        let branch = branch.trim_end_matches(['\r', '\n']);
+        let config = |key| {
+            git(dir, &["config", "--get", &format!("branch.{branch}.{key}")])
+                .ok()
+                .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+        };
+        let remote = config("remote").unwrap_or_else(|| "origin".to_owned());
+        let reference = config("merge").unwrap_or_else(|| format!("refs/heads/{branch}"));
+        if remote == "." || !reference.starts_with("refs/heads/") {
+            return Err("Configure a branch on a push remote first".into());
+        }
+        // Inspect the push URL, which may differ from the remote's fetch URL.
+        let urls = git(
+            dir,
+            &["remote", "get-url", "--push", "--all", "--", &remote],
+        )?;
+        let url = urls.trim_end_matches(['\r', '\n']);
+        if url.is_empty() || url.contains(['\r', '\n']) {
+            return Err("Configure exactly one Git push URL".into());
+        }
+        let advertised = git(dir, &["ls-remote", "--heads", "--", url, &reference])?;
+        let expected = advertised
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == reference)
+            .map(|(hash, _)| hash.to_owned());
+        check_push_scope(old_head.as_deref(), expected.as_deref())?;
+        Some((remote, reference, expected))
+    } else {
+        None
+    };
+    let mut paths = vec![name];
+    if has_media {
+        paths.push(&media);
+    }
+    // --only takes current worktree changes for these paths, without including
+    // unrelated staged paths. Intent-to-add makes untracked map assets eligible.
+    let add = ["add", "-N", "--"];
+    let args = [add.as_slice(), paths.as_slice()].concat();
+    git(dir, &args)?;
+    let diff = [
+        "diff",
+        "--name-only",
+        "-z",
+        old_head.as_deref().unwrap_or("--cached"),
+        "--",
+    ];
+    let changed =
+        old_head.is_none() || !git(dir, &[diff.as_slice(), paths.as_slice()].concat())?.is_empty();
+    if changed {
+        let commit = ["commit", "--only", "-m", "Update mind map", "--"];
+        git(dir, &[commit.as_slice(), paths.as_slice()].concat())?;
+    }
+    if let Some((remote, reference, expected)) = remote {
+        let local = head(dir, "HEAD")?;
+        check_push_scope(Some(&local), expected.as_deref())?;
+        // Never overwrite a branch that moved since the fast-forward check.
+        let lease = format!(
+            "--force-with-lease={reference}:{}",
+            expected.as_deref().unwrap_or("")
+        );
+        let refspec = format!("{local}:{reference}");
+        git(
+            dir,
+            &[
+                "-c",
+                &format!("remote.{remote}.mirror=false"),
+                "push",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                &lease,
+                "--",
+                &remote,
+                &refspec,
+            ],
+        )?;
+        Ok(State::Done("Pushed".into()))
+    } else {
+        Ok(State::Done(
+            if changed {
+                "Committed"
+            } else {
+                "No document changes"
+            }
+            .into(),
+        ))
+    }
+}
+
 pub fn init(dir: &Path) -> Result<()> {
     if dir.read_dir().map_err(|e| e.to_string())?.next().is_some() {
         return Err("Choose an empty folder for the Git map".into());
@@ -261,6 +459,71 @@ mod tests {
     fn write(p: &Path, d: &Document) {
         std::fs::write(p.join(MAP), records::encode(d).unwrap()).unwrap();
         commit(p).unwrap();
+    }
+    #[test]
+    fn scoped_push_in_a_shared_repo_preserves_the_rest_of_the_index() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        git(root, &["init", "--bare", "-b", "main", "remote"]).unwrap();
+        let repo = root.join("shared");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]).unwrap();
+        identity(&repo);
+        connect(&repo, root.join("remote").to_str().unwrap()).unwrap();
+        let folder = repo.join("Maps");
+        std::fs::create_dir(&folder).unwrap();
+        let map = folder.join("Q[1].bts");
+        let other = repo.join("README.md");
+        std::fs::write(&map, "original").unwrap();
+        std::fs::write(&other, "initial").unwrap();
+        git(&repo, &["add", "."]).unwrap();
+        git(&repo, &["commit", "-m", "Initial"]).unwrap();
+        git(&repo, &["push", "-u", "origin", "main"]).unwrap();
+        std::fs::write(&other, "staged separately").unwrap();
+        git(&repo, &["add", "README.md"]).unwrap();
+        std::fs::write(&map, "revised").unwrap();
+        assert!(
+            matches!(commit_document(&map, false, true).unwrap(), State::Done(s) if s == "Pushed")
+        );
+        assert_eq!(
+            git(&repo, &["show", "origin/main:Maps/Q[1].bts"]).unwrap(),
+            "revised"
+        );
+        assert_eq!(
+            git(&repo, &["show", "origin/main:README.md"]).unwrap(),
+            "initial"
+        );
+        assert_eq!(
+            git(&repo, &["show", ":README.md"]).unwrap(),
+            "staged separately"
+        );
+        git(&repo, &["commit", "-m", "Unpublished other work"]).unwrap();
+        std::fs::write(&map, "another change").unwrap();
+        assert!(matches!(commit_document(&map, false, true), Err(e) if e.contains("other files")));
+        assert_ne!(
+            head(&repo, "origin/main").unwrap(),
+            head(&repo, "HEAD").unwrap()
+        );
+    }
+    #[test]
+    fn new_scoped_document_leaves_staged_sibling_uncommitted_on_an_unborn_branch() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        init(p).unwrap();
+        identity(p);
+        let map = p.join("x.bts");
+        std::fs::write(&map, "doc").unwrap();
+        std::fs::write(p.join("other"), "staged").unwrap();
+        git(p, &["add", "other"]).unwrap();
+        assert!(commit_document(&map, false, false).is_ok());
+        assert_eq!(
+            git(p, &["ls-tree", "--name-only", "HEAD"]).unwrap(),
+            "x.bts\n"
+        );
+        assert_eq!(
+            git(p, &["diff", "--cached", "--name-only"]).unwrap(),
+            "other\n"
+        );
     }
     #[test]
     fn two_clones() {

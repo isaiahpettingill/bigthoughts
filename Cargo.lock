@@ -318,6 +318,7 @@ dependencies = [
  "egui_commonmark",
  "embed-resource",
  "getrandom 0.4.4",
+ "httparse",
  "image",
  "jni",
  "latex-rust",

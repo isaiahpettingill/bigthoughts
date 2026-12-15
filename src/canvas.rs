@@ -7,7 +7,7 @@ use eframe::{
 use std::collections::HashMap;
 use vello::{
     Scene,
-    kurbo::{Affine, BezPath, Circle, RoundedRect, Stroke},
+    kurbo::{Affine, BezPath, Circle, RoundedRect, Shape as _, Stroke},
     peniko::Color,
     peniko::Fill,
 };
@@ -306,6 +306,20 @@ fn branch_palette_slot(ordinal: usize, colors: usize, two_sides: bool) -> usize 
     }
 }
 
+pub(crate) fn branch_color(
+    palette: Option<&Vec<serde_json::Value>>,
+    ordinal: usize,
+    two_sides: bool,
+) -> Color32 {
+    palette
+        .filter(|p| !p.is_empty())
+        .and_then(|p| p[branch_palette_slot(ordinal, p.len(), two_sides)].as_str())
+        .and_then(parse_color)
+        .unwrap_or_else(|| {
+            parse_color(PALETTE[branch_palette_slot(ordinal, PALETTE.len(), two_sides)]).unwrap()
+        })
+}
+
 impl Layout {
     #[cfg(test)]
     pub fn build(doc: &Document, focus: usize) -> Self {
@@ -409,18 +423,7 @@ impl Layout {
                             if !balanced || which % 2 == 0 { 1. } else { -1. }
                         }
                     };
-                    let c = palette
-                        .filter(|p| !p.is_empty())
-                        .and_then(|p| {
-                            p[branch_palette_slot(ordinal, p.len(), color_tracks)].as_str()
-                        })
-                        .and_then(parse_color)
-                        .unwrap_or_else(|| {
-                            parse_color(
-                                PALETTE[branch_palette_slot(ordinal, PALETTE.len(), color_tracks)],
-                            )
-                            .unwrap()
-                        });
+                    let c = branch_color(palette, ordinal, color_tracks);
                     which += 1;
                     (side, c)
                 }
@@ -766,29 +769,22 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         scene.stroke(&Stroke::new(0.8), Affine::scale(ppp as f64), c, None, &path);
     }
     if pattern == Some("dots") {
-        let t = Affine::scale(ppp as f64);
-        let dot = if dark {
-            Color::from_rgb8(48, 60, 56)
-        } else {
-            Color::from_rgb8(218, 218, 204)
-        };
+        let bg = background(doc, dark);
+        let luminance =
+            0.2126 * f32::from(bg.r()) + 0.7152 * f32::from(bg.g()) + 0.0722 * f32::from(bg.b());
+        let shade = if luminance > 128. { 0 } else { 255 };
+        let dot = Color::from_rgba8(shade, shade, shade, 89);
         let step = 16.;
         let x0 = view.pan.x.rem_euclid(step);
         let y0 = view.pan.y.rem_euclid(step);
-        for x in 0..(r.width() / step).ceil() as i32 {
-            for y in 0..(r.height() / step).ceil() as i32 {
-                scene.fill(
-                    Fill::NonZero,
-                    t,
-                    dot,
-                    None,
-                    &Circle::new(
-                        ((x0 + x as f32 * step) as f64, (y0 + y as f32 * step) as f64),
-                        0.6,
-                    ),
-                );
+        let mut dots = BezPath::new();
+        for x in 0..=(r.width() / step).ceil() as i32 {
+            for y in 0..=(r.height() / step).ceil() as i32 {
+                let center = ((x0 + x as f32 * step) as f64, (y0 + y as f32 * step) as f64);
+                dots.extend(Circle::new(center, 1.25).path_elements(0.1));
             }
         }
+        scene.fill(Fill::NonZero, Affine::scale(ppp as f64), dot, None, &dots);
     }
     for a in &layout.decorations {
         let mut stroke = Stroke::new(1.8);
@@ -874,20 +870,25 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
     scene
 }
 pub fn node_fill(doc: &Document, n: &Node, dark: bool) -> Color32 {
+    topic_fill(doc, &doc.topics[n.i], n.color, n.parent.is_none(), dark)
+}
+pub(crate) fn topic_fill(
+    doc: &Document,
+    topic: &Topic,
+    branch: Color32,
+    root: bool,
+    dark: bool,
+) -> Color32 {
     let default = if let Some(surface) = themed_color(doc, "surface") {
-        mix(
-            n.color,
-            surface,
-            if n.parent.is_none() { 0.22 } else { 0.12 },
-        )
+        mix(branch, surface, if root { 0.22 } else { 0.12 })
     } else if dark {
-        mix(n.color, Color32::from_rgb(22, 29, 28), 0.25)
-    } else if n.parent.is_none() {
+        mix(branch, Color32::from_rgb(22, 29, 28), 0.25)
+    } else if root {
         Color32::from_rgb(229, 238, 226)
     } else {
-        mix(n.color, Color32::from_rgb(255, 254, 250), 0.21)
+        mix(branch, Color32::from_rgb(255, 254, 250), 0.21)
     };
-    style(doc, &doc.topics[n.i], "fill").map_or(default, |v| color(v, default))
+    style(doc, topic, "fill").map_or(default, |v| color(v, default))
 }
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 * t + y as f32 * (1. - t)) as u8;

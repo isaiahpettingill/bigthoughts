@@ -3,7 +3,7 @@ use crate::{export, git, picker};
 use std::sync::mpsc;
 #[derive(Default)]
 pub(super) struct SyncUi {
-    job: Option<mpsc::Receiver<Result<git::State, String>>>,
+    job: Option<(mpsc::Receiver<Result<git::State, String>>, bool)>,
     review: Option<git::Review>,
     pub status: String,
     remote: Option<String>,
@@ -17,10 +17,11 @@ impl SyncUi {
     fn run(
         &mut self,
         ctx: egui::Context,
+        reload: bool,
         job: impl FnOnce() -> Result<git::State, String> + Send + 'static,
     ) {
         let (tx, rx) = mpsc::channel();
-        self.job = Some(rx);
+        self.job = Some((rx, reload));
         self.status.clear();
         std::thread::spawn(move || {
             let _ = tx.send(job());
@@ -92,6 +93,37 @@ impl BigThoughts {
                 self.action(Action::Open(dir.join(crate::project::RECORDS)), ui.ctx());
             }
         }
+        let in_repo = !self.work.unsaved && git::in_worktree(self.work.destination());
+        ui.separator();
+        for (label, push) in [
+            ("Commit document", false),
+            ("Commit and push document", true),
+        ] {
+            if ui
+                .add_enabled(
+                    in_repo && !self.sync.busy() && !self.autosave_busy(),
+                    egui::Button::new(label),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.finish_writer();
+                self.commit();
+                if self.work.dirty {
+                    self.store_view();
+                    if let Err(error) = self.work.save() {
+                        self.notice = Some(error);
+                        return;
+                    }
+                    self.autosave.rearm();
+                }
+                let path = self.work.destination().to_path_buf();
+                let include_sidecars = self.work.path == path;
+                self.sync.run(ui.ctx().clone(), false, move || {
+                    git::commit_document(&path, include_sidecars, push)
+                });
+            }
+        }
         let enabled = self.work.destination().ends_with(crate::project::RECORDS)
             && !self.work.unsaved
             && self
@@ -116,29 +148,26 @@ impl BigThoughts {
                     Err(e) => self.notice = Some(e),
                 }
             }
-            for (label, sync) in [("Commit", false), ("Commit and sync", true)] {
-                if ui
-                    .add_enabled(!self.autosave_busy(), egui::Button::new(label))
-                    .clicked()
-                {
-                    ui.close();
-                    self.commit();
-                    self.store_view();
-                    if let Err(e) = self.work.save() {
-                        self.notice = Some(e);
-                        return;
-                    }
-                    self.autosave.rearm();
-                    let dir = self.work.path.parent().unwrap().to_path_buf();
-                    self.sync.run(ui.ctx().clone(), move || {
-                        git::commit(&dir)?;
-                        if sync {
-                            git::sync(&dir)
-                        } else {
-                            Ok(git::State::Done("Committed".into()))
-                        }
-                    });
+            if ui
+                .add_enabled(
+                    !self.autosave_busy() && !self.sync.busy(),
+                    egui::Button::new("Commit and sync Git map"),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.commit();
+                self.store_view();
+                if let Err(e) = self.work.save() {
+                    self.notice = Some(e);
+                    return;
                 }
+                self.autosave.rearm();
+                let dir = self.work.path.parent().unwrap().to_path_buf();
+                self.sync.run(ui.ctx().clone(), true, move || {
+                    git::commit(&dir)?;
+                    git::sync(&dir)
+                });
             }
         });
     }
@@ -261,7 +290,8 @@ impl BigThoughts {
             }
             return true;
         }
-        if let Some(rx) = &self.sync.job {
+        if let Some((rx, reload)) = &self.sync.job {
+            let reload = *reload;
             match rx.try_recv() {
                 Ok(result) => {
                     self.sync.job = None;
@@ -269,12 +299,14 @@ impl BigThoughts {
                         Ok(git::State::Review(r)) => self.sync.review = Some(r),
                         Ok(git::State::Done(s)) => {
                             self.sync.status = s;
-                            if self.sync.status != "Committed" {
+                            if reload {
                                 self.reload_git(ctx);
                             }
                         }
                         Err(e) => {
-                            self.reload_git(ctx);
+                            if reload {
+                                self.reload_git(ctx);
+                            }
                             self.notice = Some(e);
                         }
                     }
@@ -337,7 +369,8 @@ impl BigThoughts {
             }
             if apply {
                 let review = self.sync.review.take().unwrap();
-                self.sync.run(ctx.clone(), move || git::finish(review));
+                self.sync
+                    .run(ctx.clone(), true, move || git::finish(review));
             }
             return true;
         }

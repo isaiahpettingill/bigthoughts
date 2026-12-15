@@ -25,7 +25,10 @@ const VERSION: &str = match option_env!("BIGTHOUGHTS_VERSION") {
 
 #[cfg(not(target_os = "android"))]
 fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    let command = std::process::Command::new(program);
+    let mut command = std::process::Command::new(program);
+    command
+        .env_remove("BIGTHOUGHTS_API_TOKEN")
+        .env_remove("BIGTHOUGHTS_API_PORT");
     #[cfg(target_os = "windows")]
     let command = {
         use std::os::windows::process::CommandExt;

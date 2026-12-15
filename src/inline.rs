@@ -69,6 +69,150 @@ impl Inline {
     }
 }
 
+// Common uppercase Greek aliases that plain TeX spells as literal letters.
+pub(crate) fn greek_alias(name: &str) -> Option<char> {
+    Some(match name {
+        "Alpha" => 'Α',
+        "Beta" => 'Β',
+        "Epsilon" => 'Ε',
+        "Zeta" => 'Ζ',
+        "Eta" => 'Η',
+        "Iota" => 'Ι',
+        "Kappa" => 'Κ',
+        "Mu" => 'Μ',
+        "Nu" => 'Ν',
+        "Omicron" => 'Ο',
+        "Rho" => 'Ρ',
+        "Tau" => 'Τ',
+        "Chi" => 'Χ',
+        _ => return None,
+    })
+}
+
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_MATH);
+fn plain_math(line: &str) -> Option<String> {
+    if !line.contains('\\') || line.len() > 16_384 {
+        return None;
+    }
+    let protected: Vec<_> = Parser::new_ext(line, OPTIONS)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            matches!(
+                event,
+                Event::Code(_)
+                    | Event::InlineMath(_)
+                    | Event::DisplayMath(_)
+                    | Event::InlineHtml(_)
+                    | Event::Html(_)
+                    | Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. })
+            )
+            .then_some(range)
+        })
+        .collect();
+    let escaped = |at: usize| line[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+    let mut out = String::new();
+    let mut from = 0;
+    for (at, _) in line.match_indices('\\') {
+        if at < from || escaped(at) || protected.iter().any(|r| r.contains(&at)) {
+            continue;
+        }
+        let tail = &line[at + 1..];
+        let matched = if let Some(body) = tail.strip_prefix('(') {
+            body.match_indices(r"\)")
+                .find(|(n, _)| !escaped(at + 2 + n))
+                .map(|(n, _)| (at + 2 + n + 2, &body[..n]))
+        } else {
+            // Keep ordinary backslashes and paths literal. Recognize only a Greek
+            // control word with an explicit superscript/subscript in bare text.
+            let n = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
+            let name = &tail[..n];
+            let greek = greek_alias(name).is_some()
+                || matches!(
+                    name,
+                    "alpha"
+                        | "beta"
+                        | "gamma"
+                        | "delta"
+                        | "epsilon"
+                        | "zeta"
+                        | "eta"
+                        | "theta"
+                        | "iota"
+                        | "kappa"
+                        | "lambda"
+                        | "mu"
+                        | "nu"
+                        | "xi"
+                        | "pi"
+                        | "rho"
+                        | "sigma"
+                        | "tau"
+                        | "upsilon"
+                        | "phi"
+                        | "chi"
+                        | "psi"
+                        | "omega"
+                        | "Gamma"
+                        | "Delta"
+                        | "Theta"
+                        | "Lambda"
+                        | "Xi"
+                        | "Pi"
+                        | "Sigma"
+                        | "Upsilon"
+                        | "Phi"
+                        | "Psi"
+                        | "Omega"
+                );
+            if !greek
+                || line[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '/' || c == ':' || c == '\\')
+            {
+                continue;
+            }
+            let mut end = n;
+            while let Some(script) = tail[end..].strip_prefix(['^', '_']) {
+                let size = if let Some(group) = script.strip_prefix('{') {
+                    group.find('}').map_or(0, |n| n + 2)
+                } else {
+                    script
+                        .as_bytes()
+                        .first()
+                        .filter(|b| b.is_ascii_alphanumeric())
+                        .map_or(0, |_| 1)
+                };
+                if size == 0 {
+                    break;
+                }
+                end += 1 + size;
+            }
+            (end > n).then(|| (at + 1 + end, &line[at..at + 1 + end]))
+        };
+        let Some((end, math)) = matched else {
+            continue;
+        };
+        let math = math.trim();
+        if math.is_empty()
+            || math.contains('$')
+            || protected.iter().any(|r| r.start < end && r.end > at)
+        {
+            continue;
+        }
+        out.push_str(&line[from..at]);
+        out.push('$');
+        out.push_str(math);
+        out.push('$');
+        from = end;
+    }
+    if from == 0 {
+        return None;
+    }
+    out.push_str(&line[from..]);
+    Some(out)
+}
+
 pub fn spans(source: &str) -> impl Iterator<Item = Span<'_>> {
     let mut inline = Inline::default();
     // Preserve explicit blank lines in plain topic titles.
@@ -76,13 +220,21 @@ pub fn spans(source: &str) -> impl Iterator<Item = Span<'_>> {
         .split('\n')
         .enumerate()
         .flat_map(|(i, line)| {
+            let events: Box<dyn Iterator<Item = Event<'_>>> =
+                if let Some(normalized) = plain_math(line) {
+                    Box::new(
+                        Parser::new_ext(&normalized, OPTIONS)
+                            .map(Event::into_static)
+                            .collect::<Vec<_>>()
+                            .into_iter(),
+                    )
+                } else {
+                    Box::new(Parser::new_ext(line, OPTIONS))
+                };
             (i != 0)
                 .then_some(Event::HardBreak)
                 .into_iter()
-                .chain(Parser::new_ext(
-                    line,
-                    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH,
-                ))
+                .chain(events)
         })
         .filter_map(move |event| inline.span(event))
 }

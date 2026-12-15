@@ -440,6 +440,8 @@ impl BigThoughts {
             #[cfg(not(target_os = "linux"))]
             let executable = std::env::current_exe()?;
             let mut cmd = std::process::Command::new(executable);
+            cmd.env_remove("BIGTHOUGHTS_API_TOKEN")
+                .env_remove("BIGTHOUGHTS_API_PORT");
             #[cfg(target_os = "linux")]
             if update::running_appimage().is_some() {
                 for key in [

@@ -6,14 +6,26 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 pub fn expand(tex: &str) -> String {
     let mut expanded = String::new();
     let mut rest = tex;
-    while let Some((prefix, tail)) = rest.split_once(r"\d") {
+    while let Some((prefix, tail)) = rest.split_once('\\') {
         expanded.push_str(prefix);
-        expanded.push_str(if tail.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            r"\d"
+        let len = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if len == 0 {
+            expanded.push('\\');
+            let n = tail.chars().next().map_or(0, char::len_utf8);
+            expanded.push_str(&tail[..n]);
+            rest = &tail[n..];
+            continue;
+        }
+        let (command, suffix) = tail.split_at(len);
+        if command == "d" {
+            expanded.push_str(r"\mathrm{d}");
+        } else if let Some(letter) = inline::greek_alias(command) {
+            expanded.push(letter);
         } else {
-            r"\mathrm{d}"
-        });
-        rest = tail;
+            expanded.push('\\');
+            expanded.push_str(command);
+        }
+        rest = suffix;
     }
     expanded.push_str(rest);
     expanded
@@ -82,9 +94,18 @@ pub fn typeset(
     width: f32,
     face: Option<&crate::map_font::Metrics<'_>>,
 ) -> Option<LineBox> {
-    if !source.contains('$') {
+    if !source.contains(['$', '\\']) {
         return None;
     }
+    typeset_spans(inline::spans(source), font, width, face)
+}
+
+pub(crate) fn typeset_spans<'a>(
+    spans: impl IntoIterator<Item = inline::Span<'a>>,
+    font: f32,
+    width: f32,
+    face: Option<&crate::map_font::Metrics<'_>>,
+) -> Option<LineBox> {
     let mut runs = vec![];
     let mut rows = vec![];
     let mut start = 0;
@@ -92,7 +113,7 @@ pub fn typeset(
     let line_height = font * face.map_or(1.25, |m| m.line_height());
     let mut h = line_height;
     let mut found = false;
-    for span in inline::spans(source) {
+    for span in spans {
         if span.text.as_ref() == "\n" {
             rows.push((start, runs.len(), x, h));
             start = runs.len();
@@ -191,6 +212,25 @@ mod tests {
                 .style
                 .bold
         );
+    }
+    #[test]
+    fn chi_squared_renders_with_and_without_math_delimiters() {
+        for title in [
+            r"$\chi^2$ tests",
+            r"$\Chi^2$ tests",
+            r"\Chi^2 tests",
+            r"\(\chi^2\) tests",
+        ] {
+            let box_ =
+                typeset(title, 16., 200., None).unwrap_or_else(|| panic!("no math for {title}"));
+            assert_eq!(
+                box_.runs.iter().filter(|r| r.math.is_some()).count(),
+                1,
+                "{title}"
+            );
+            assert!(box_.runs.iter().any(|r| r.raw == "tests"));
+        }
+        assert!(typeset(r"`\Chi^2` is literal", 16., 200., None).is_none());
     }
     #[test]
     fn inline_and_code() {
