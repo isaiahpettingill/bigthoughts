@@ -109,6 +109,48 @@ fn outline(d: &Document, ext: &str) -> Result<String> {
     }
     Ok(s)
 }
+fn diagram_image(
+    out: &mut String,
+    kind: crate::drawing::Kind,
+    source: &str,
+    bounds: eframe::egui::Rect,
+) -> bool {
+    let Ok(drawing) = crate::drawing::render(kind, source) else {
+        return false;
+    };
+    let [w, h] = drawing.size;
+    let scale = (bounds.width() / w).min(bounds.height() / h);
+    let (w, h) = (w * scale, h * scale);
+    let (x, y) = (bounds.center().x - w / 2., bounds.center().y - h / 2.);
+    let image = base64::engine::general_purpose::STANDARD.encode(drawing.svg.as_bytes());
+    let _ = write!(
+        out,
+        r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="white"/><image x="{x}" y="{y}" width="{w}" height="{h}" xlink:href="data:image/svg+xml;base64,{image}"/>"#
+    );
+    true
+}
+fn html_note(source: &str) -> String {
+    let mut out = String::new();
+    let mut cursor = 0;
+    for (range, kind, code) in crate::drawing::fenced(source).into_iter().take(32) {
+        if let Ok(drawing) = crate::drawing::render(kind, &code) {
+            if range.start > cursor {
+                let _ = write!(out, "<pre>{}</pre>", esc(&source[cursor..range.start]));
+            }
+            let b64 = base64::engine::general_purpose::STANDARD.encode(drawing.svg.as_bytes());
+            let width = drawing.size[0].min(640.);
+            let _ = write!(
+                out,
+                r#"<img alt="Drawing" width="{width}" style="max-width:100%;height:auto;background:white" src="data:image/svg+xml;base64,{b64}">"#
+            );
+            cursor = range.end;
+        }
+    }
+    if cursor < source.len() {
+        let _ = write!(out, "<pre>{}</pre>", esc(&source[cursor..]));
+    }
+    out
+}
 fn svg(
     w: &Workspace,
     embedded: Option<&crate::map_font::Embedded>,
@@ -322,6 +364,79 @@ fn svg(
         } else {
             topic_family.as_str()
         };
+        if n.rich_title
+            && let Some(rich) = crate::topic_markdown::parse(&t.title)
+            && (rich.has_drawing() || crate::markup::has(&t.title))
+        {
+            use crate::topic_markdown::{Block, Rich};
+            let mut top = (body.center().y
+                - rich.height(body.width(), font, metrics.as_ref()) / 2.)
+                .max(body.top());
+            for part in rich.0 {
+                match part {
+                    Block::Drawing(kind, source) => {
+                        let h = Rich::drawing_height(body.width());
+                        let rect = eframe::egui::Rect::from_min_size(
+                            eframe::egui::pos2(body.left(), top),
+                            eframe::egui::vec2(body.width(), h),
+                        );
+                        if !diagram_image(&mut s, kind, &source, rect) {
+                            let _ = write!(
+                                s,
+                                r#"<text x="{}" y="{}" font-size="{font}" fill="{text_color}">{}</text>"#,
+                                body.left(),
+                                top + font,
+                                esc(source.lines().next().unwrap_or(""))
+                            );
+                        }
+                        top += h + font * 0.25;
+                    }
+                    Block::Line(line) => {
+                        let size = font * line.scale();
+                        let x = body.left() + line.inset(font);
+                        let _ = write!(
+                            s,
+                            r#"<text xml:space="preserve" x="{x}" y="{}" font-family="{family}" font-size="{size}" fill="{text_color}">"#,
+                            top + size
+                        );
+                        let mut height = size;
+                        for span in line.spans {
+                            let color = span
+                                .style
+                                .color
+                                .map(canvas::hex)
+                                .unwrap_or_else(|| text_color.clone());
+                            let size = span.style.size.map(f32::from).unwrap_or(size);
+                            height = height.max(size);
+                            let (size, shift) = match span.style.script {
+                                -1 => (size * 0.72, "sub"),
+                                1 => (size * 0.72, "super"),
+                                _ => (size, "baseline"),
+                            };
+                            let weight = if span.style.bold || line.heading != 0 {
+                                "bold"
+                            } else {
+                                "normal"
+                            };
+                            let font_style = if span.style.italic {
+                                "italic"
+                            } else {
+                                "normal"
+                            };
+                            let _ = write!(
+                                s,
+                                r#"<tspan fill="{color}" font-size="{size}" baseline-shift="{shift}" font-weight="{weight}" font-style="{font_style}">{}</tspan>"#,
+                                esc(&span.text)
+                            );
+                        }
+                        s.push_str("</text>");
+                        top += height * 1.35 + font * 0.25;
+                    }
+                    Block::Table(_) => (),
+                }
+            }
+            continue;
+        }
         if let Some(lines) = &n.formula {
             for run in &lines.runs {
                 let pos = body.center() + run.offset;
@@ -434,9 +549,9 @@ fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
             .iter()
             .map(|n| {
                 format!(
-                    "<details><summary>{}</summary><pre>{}</pre></details>",
+                    "<details><summary>{}</summary>{}</details>",
                     esc(&n.title),
-                    esc(&n.body)
+                    html_note(&n.body)
                 )
             })
             .collect::<String>();
@@ -519,6 +634,39 @@ pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drawing_and_markup_exports_preserve_visual_content() {
+        let mut work = Workspace::fresh(Document::new()).unwrap();
+        let root = work.doc.topics[0].id().to_owned();
+        work.doc.insert(
+            1,
+            1,
+            "```pikchr\nbox \"Map drawing\"; arrow; box \"Done\"\n```",
+        );
+        work.doc.insert(
+            2,
+            1,
+            r#"<color "red"><size 48>H<sub>2</sub>O</size></color>"#,
+        );
+        work.doc.notes.push(document::Note {
+            id: root,
+            title: String::new(),
+            body: "Before\n\n```mermaid\nflowchart LR\n A --> B\n```\n\nAfter".into(),
+        });
+        let svg = String::from_utf8(bytes(&work, "svg").unwrap()).unwrap();
+        assert!(svg.contains("data:image/svg+xml;base64,"));
+        assert!(
+            svg.contains("fill=\"#FF0000\"")
+                && svg.contains("font-size=\"48\"")
+                && svg.contains("baseline-shift=\"sub\"")
+        );
+        let html = String::from_utf8(bytes(&work, "html").unwrap()).unwrap();
+        assert!(
+            html.contains("<img alt=\"Drawing\"")
+                && html.contains("Before")
+                && html.contains("After")
+        );
+    }
     #[test]
     fn math_exports_cover_both_languages_and_render_display_equations() {
         let mut w = Workspace::fresh(Document::new()).unwrap();

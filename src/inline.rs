@@ -8,6 +8,9 @@ pub struct Style {
     pub strike: bool,
     pub underline: bool,
     pub code: bool,
+    pub color: Option<eframe::egui::Color32>,
+    pub size: Option<u16>,
+    pub script: i8,
 }
 
 #[derive(Clone)]
@@ -25,9 +28,25 @@ pub struct Inline {
     strike: usize,
     underline: usize,
     link: Option<Arc<str>>,
+    markup: Vec<crate::markup::Tag>,
 }
 impl Inline {
-    pub fn span<'a>(&mut self, event: Event<'a>) -> Option<Span<'a>> {
+    pub fn span<'a>(
+        &mut self,
+        event: Event<'a>,
+        tag: Option<crate::markup::Tag>,
+    ) -> Option<Span<'a>> {
+        use crate::markup::Tag as Mark;
+        if let Some(tag) = tag {
+            if let Mark::Close(name) = tag {
+                if let Some(i) = self.markup.iter().rposition(|t| t.name() == name) {
+                    self.markup.remove(i);
+                }
+            } else if self.markup.len() < 48 {
+                self.markup.push(tag);
+            }
+            return None;
+        }
         match event {
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::End(TagEnd::Strong) => self.bold = self.bold.saturating_sub(1),
@@ -46,7 +65,7 @@ impl Inline {
             event => {
                 let (text, code, math) = match event {
                     Event::HardBreak | Event::SoftBreak => ("\n".into(), false, None),
-                    Event::Text(s) | Event::InlineHtml(s) => (s, false, None),
+                    Event::Text(s) | Event::InlineHtml(s) | Event::Html(s) => (s, false, None),
                     Event::Code(s) => (s, true, None),
                     Event::InlineMath(s) => (s, false, Some(true)),
                     Event::DisplayMath(s) => (s, false, Some(false)),
@@ -62,6 +81,30 @@ impl Inline {
                         strike: self.strike > 0,
                         underline: self.underline > 0,
                         code,
+                        color: self.markup.iter().rev().find_map(|t| {
+                            if let Mark::Color(c) = t {
+                                Some(*c)
+                            } else {
+                                None
+                            }
+                        }),
+                        size: self.markup.iter().rev().find_map(|t| {
+                            if let Mark::Size(n) = t {
+                                Some(*n)
+                            } else {
+                                None
+                            }
+                        }),
+                        script: self
+                            .markup
+                            .iter()
+                            .rev()
+                            .find_map(|t| match t {
+                                Mark::Sub => Some(-1),
+                                Mark::Super => Some(1),
+                                _ => None,
+                            })
+                            .unwrap_or(0),
                     },
                 });
             }
@@ -288,23 +331,30 @@ fn plain_spans(source: &str) -> impl Iterator<Item = Span<'_>> {
         .split('\n')
         .enumerate()
         .flat_map(|(i, line)| {
-            let events: Box<dyn Iterator<Item = Event<'_>>> =
-                if let Some(normalized) = inline_markdown(line) {
-                    Box::new(
-                        Parser::new_ext(&normalized, OPTIONS)
-                            .map(Event::into_static)
-                            .collect::<Vec<_>>()
-                            .into_iter(),
-                    )
-                } else {
-                    Box::new(Parser::new_ext(line, OPTIONS))
-                };
+            fn events(text: &str) -> Vec<(Event<'_>, Option<crate::markup::Tag>)> {
+                crate::markup::events(text, OPTIONS)
+                    .into_iter()
+                    .map(|(event, range)| {
+                        let tag = matches!(&event, Event::InlineHtml(_) | Event::Html(_))
+                            .then(|| crate::markup::tag(&text[range]))
+                            .flatten();
+                        (event, tag)
+                    })
+                    .collect()
+            }
+            let events: Vec<_> = match inline_markdown(line) {
+                Some(normalized) => events(&normalized)
+                    .into_iter()
+                    .map(|(e, t)| (e.into_static(), t))
+                    .collect(),
+                None => events(line),
+            };
             (i != 0)
-                .then_some(Event::HardBreak)
+                .then_some((Event::HardBreak, None))
                 .into_iter()
                 .chain(events)
         })
-        .filter_map(move |event| inline.span(event))
+        .filter_map(move |(event, tag)| inline.span(event, tag))
 }
 
 #[cfg(test)]

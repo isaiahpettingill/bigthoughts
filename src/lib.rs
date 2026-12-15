@@ -2,6 +2,7 @@ mod app;
 mod canvas;
 mod clipart;
 mod document;
+mod drawing;
 mod export;
 mod formula;
 #[cfg(not(target_os = "android"))]
@@ -10,6 +11,7 @@ mod import;
 mod inline;
 mod itmz;
 mod map_font;
+mod markup;
 mod math_source;
 mod media;
 mod pages;

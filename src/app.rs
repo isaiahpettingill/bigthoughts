@@ -267,6 +267,7 @@ fn title_format(
     } else if on("highlight") {
         format.background = Color32::from_rgb(255, 231, 134);
     }
+    crate::markup::apply(style, &mut format, sz / canvas::text_size(doc, t));
     format
 }
 
@@ -443,6 +444,7 @@ mod commands;
 use commands::Panel;
 #[cfg(not(target_os = "android"))]
 mod desktop;
+mod drawings;
 #[cfg(target_os = "linux")]
 mod filetypes;
 mod fonts;
@@ -491,6 +493,8 @@ pub struct BigThoughts {
     keys: keys::Keys,
     writer: Option<writer::Writer>,
     math: writer::MathCache,
+    drawings: drawings::Cache,
+    markup_help: bool,
     #[cfg(not(target_os = "android"))]
     updater: update::Updater,
     #[cfg(not(target_os = "android"))]
@@ -627,6 +631,8 @@ impl BigThoughts {
             keys: keys::Keys::load(),
             writer: None,
             math: Default::default(),
+            drawings: Default::default(),
+            markup_help: false,
             #[cfg(not(target_os = "android"))]
             updater: Default::default(),
             #[cfg(not(target_os = "android"))]
@@ -1161,6 +1167,7 @@ impl BigThoughts {
             || self.page_rename.is_some()
             || self.page_delete.is_some()
             || self.preferences.open
+            || self.markup_help
         {
             return;
         }
@@ -1746,12 +1753,54 @@ impl BigThoughts {
             .show(|ui| self.layout_controls(ui, true));
     }
     fn help_menu(&mut self, ui: &mut Ui) {
+        if ui.button("Markup Reference…").clicked() {
+            ui.close();
+            self.markup_help = true;
+        }
         if ui.button("Check for Updates").clicked() {
             ui.close();
             #[cfg(not(target_os = "android"))]
             self.updater.check(ui.ctx(), false);
             #[cfg(target_os = "android")]
             self.request_document(6);
+        }
+    }
+    fn markup_reference(&mut self, ctx: &egui::Context) {
+        let dialog = egui::Modal::new(egui::Id::unique("markup reference")).show(ctx,|ui| {
+            ui.set_width((ctx.content_rect().width()-44.).clamp(240.,560.));
+            ui.heading("Markup Reference");
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-146.).clamp(120.,510.)).show(ui,|ui| {
+                ui.strong("Markdown and markup");
+                for line in [
+                    "# Heading",
+                    "**bold**  *italic*  ~~strike~~  <u>underline</u>",
+                    "`inline code`  [link](https://example.com)",
+                    "- List item\n- [ ] Task\n> Quote",
+                    "| Left | Right |\n| --- | --- |\n| A | B |",
+                    r#"<color "red">Red text</color>"#,
+                    "<color #2474a6>Hex color</color>",
+                    "H<sub>2</sub>O   x<super>2</super>",
+                    "<size 48>Large text</size>",
+                ] { ui.monospace(line); }
+                ui.separator();
+                ui.strong("Math");
+                for line in [r"$\frac{1}{2}$  inline LaTeX", r"$$x^2$$  display LaTeX", r"\begin{align*} x &= y \\ z &= w \end{align*}", "%% frac(1, 2) %%  Typst (multiline becomes a block)"] {ui.monospace(line);}
+                ui.separator();
+                ui.strong("Drawings");
+                for example in [
+                    "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```",
+                    "```pikchr\nbox \"Start\"; arrow; box \"Done\"\n```",
+                    "```cetz\nchart.piechart((3, 2, 1))\n```",
+                    "```typst\n#import \"@preview/cetz:0.3.2\": canvas, draw\n#canvas({ draw.line((0, 0), (2, 1)) })\n```",
+                ] {
+                    ui.monospace(example); ui.add_space(5.);
+                }
+                ui.hyperlink_to("CeTZ gallery", "https://cetz-package.github.io/");
+            });
+            ui.button("Close").clicked()
+        });
+        if dialog.inner || dialog.should_close() {
+            self.markup_help = false;
         }
     }
     fn file_menu(&mut self, ui: &mut Ui) {
@@ -3571,7 +3620,15 @@ impl BigThoughts {
                         bold_weight,
                         color,
                     };
-                    match style.paint(&p, rich, body, font, inline_pointer, &self.math) {
+                    match style.paint(
+                        &p,
+                        rich,
+                        body,
+                        font,
+                        inline_pointer,
+                        &self.math,
+                        &self.drawings,
+                    ) {
                         Some(markdown::Hit::Link(url)) => activate_inline(&url),
                         Some(markdown::Hit::Task(byte)) => {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4067,7 +4124,9 @@ impl eframe::App for BigThoughts {
             self.overlay = None;
             self.cancel_font_dialog();
         }
-        if self.preferences.open && self.pending.is_none() && self.notice.is_none() {
+        if self.markup_help && self.pending.is_none() && self.notice.is_none() {
+            self.markup_reference(&ctx);
+        } else if self.preferences.open && self.pending.is_none() && self.notice.is_none() {
             self.preferences_dialog(&ctx);
         } else if self.page_delete.is_some() && self.pending.is_none() {
             self.page_delete_dialog(&ctx);

@@ -1,0 +1,377 @@
+//! Local, bounded diagram rendering. Typst can see only its source and embedded packages.
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
+use typst::{
+    Library, LibraryExt, World,
+    diag::{FileError, FileResult},
+    foundations::{Binding, Bytes, Datetime, Module, Scope},
+    layout::{Abs, PagedDocument},
+    syntax::{FileId, Source, VirtualPath},
+    text::{Font, FontBook},
+    utils::LazyHash,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Kind {
+    Mermaid,
+    Pikchr,
+    CeTz,
+    Typst,
+}
+impl Kind {
+    pub fn from_info(info: &str) -> Option<Self> {
+        match info.split_whitespace().next()? {
+            "mermaid" => Some(Self::Mermaid),
+            "pikchr" => Some(Self::Pikchr),
+            "cetz" => Some(Self::CeTz),
+            "typst" => Some(Self::Typst),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn fenced(source: &str) -> Vec<(std::ops::Range<usize>, Kind, String)> {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+    if !source.contains("```") && !source.contains("~~~") {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut block = None;
+    for (event, range) in Parser::new_ext(source, Options::ENABLE_MATH).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                block = Kind::from_info(&info).map(|kind| (range, kind, String::new()));
+            }
+            Event::Text(text) => {
+                if let Some((_, _, body)) = &mut block {
+                    body.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((mut span, kind, source)) = block.take() {
+                    span.end = span.end.max(range.end);
+                    result.push((span, kind, source));
+                }
+            }
+            _ => (),
+        }
+    }
+    result
+}
+
+const PACKAGES: &[(&str, &str, &[u8])] = &[
+    (
+        "cetz",
+        "0.3.2",
+        include_bytes!("../assets/typst/cetz-0.3.2.tar.gz"),
+    ),
+    (
+        "cetz-plot",
+        "0.1.1",
+        include_bytes!("../assets/typst/cetz-plot-0.1.1.tar.gz"),
+    ),
+    (
+        "oxifmt",
+        "0.2.1",
+        include_bytes!("../assets/typst/oxifmt-0.2.1.tar.gz"),
+    ),
+];
+type Files = HashMap<PathBuf, Bytes>;
+static FILES: LazyLock<Vec<Files>> = LazyLock::new(|| {
+    PACKAGES
+        .iter()
+        .map(|(_, _, blob)| {
+            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(*blob));
+            archive
+                .entries()
+                .expect("embedded archive")
+                .map(|entry| entry.expect("embedded file"))
+                .filter(|entry| entry.header().entry_type().is_file())
+                .map(|mut entry| {
+                    let path = entry.path().expect("embedded path");
+                    let path: PathBuf = path.components().collect();
+                    let path = path.strip_prefix(".").unwrap_or(&path).to_owned();
+                    let mut data = Vec::new();
+                    entry
+                        .read_to_end(&mut data)
+                        .expect("embedded package bytes");
+                    (path, Bytes::new(data))
+                })
+                .collect()
+        })
+        .collect()
+});
+static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| {
+    let mut library = Library::default();
+    let mut safe = Scope::new();
+    for (name, binding) in library.global.scope().iter() {
+        if !matches!(name.as_str(), "plugin" | "eval") {
+            safe.bind(name.clone(), binding.clone());
+        }
+    }
+    library.global = Module::new("std", safe);
+    library.std = Binding::detached(library.global.clone());
+    LazyHash::new(library)
+});
+static FONT_BYTES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+    let mut data: Vec<_> = eframe::egui::FontDefinitions::default()
+        .font_data
+        .values()
+        .map(|font| font.bytes().to_vec())
+        .collect();
+    data.push(latex_rust::STIX_TWO_MATH_OTF.to_vec());
+    data
+});
+static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
+    FONT_BYTES
+        .iter()
+        .flat_map(|f| Font::iter(Bytes::new(f.as_slice())))
+        .collect()
+});
+static BOOK: LazyLock<LazyHash<FontBook>> =
+    LazyLock::new(|| LazyHash::new(FontBook::from_fonts(&*FONTS)));
+struct DrawWorld {
+    main: Source,
+}
+impl World for DrawWorld {
+    fn library(&self) -> &LazyHash<Library> {
+        &LIBRARY
+    }
+    fn book(&self) -> &LazyHash<FontBook> {
+        &BOOK
+    }
+    fn main(&self) -> FileId {
+        self.main.id()
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.main.id() {
+            return Ok(self.main.clone());
+        }
+        let bytes = self.file(id)?;
+        let text = std::str::from_utf8(bytes.as_slice()).map_err(|_| FileError::InvalidUtf8)?;
+        Ok(Source::new(id, text.into()))
+    }
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        let path = id.vpath().as_rootless_path();
+        if id == self.main.id() {
+            return Ok(Bytes::new(self.main.text().as_bytes().to_vec()));
+        }
+        let pkg = id
+            .package()
+            .ok_or_else(|| FileError::NotFound(path.into()))?;
+        let files = (pkg.namespace == "preview")
+            .then(|| {
+                PACKAGES.iter().position(|(name, version, _)| {
+                    pkg.name == *name && pkg.version.to_string() == *version
+                })
+            })
+            .flatten()
+            .and_then(|i| FILES.get(i))
+            .ok_or_else(|| FileError::NotFound(path.into()))?;
+        files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| FileError::NotFound(path.into()))
+    }
+    fn font(&self, index: usize) -> Option<Font> {
+        FONTS.get(index).cloned()
+    }
+    fn today(&self, _: Option<i64>) -> Option<Datetime> {
+        None
+    }
+}
+fn typst(kind: Kind, source: &str) -> Result<String, String> {
+    let mut input = String::from(
+        "#set page(width: auto, height: auto, margin: 8pt, fill: white)\n#set text(font: \"Ubuntu\", size: 12pt)\n",
+    );
+    if kind == Kind::CeTz {
+        input.push_str("#import \"@preview/cetz:0.3.2\": canvas, draw\n#import \"@preview/cetz-plot:0.1.1\": plot, chart\n#canvas({\nimport draw: *\n");
+    }
+    input.push_str(source);
+    if kind == Kind::CeTz {
+        input.push_str("\n})");
+    }
+    let world = DrawWorld {
+        main: Source::new(FileId::new(None, VirtualPath::new("main.typ")), input),
+    };
+    let result = typst::compile::<PagedDocument>(&world)
+        .output
+        .map_err(|errors| {
+            errors
+                .first()
+                .map(|e| e.message.to_string())
+                .unwrap_or_else(|| "Typst could not render the drawing".into())
+        })?;
+    if result.pages.is_empty()
+        || result.pages.len() > 8
+        || result
+            .pages
+            .iter()
+            .any(|p| p.frame.width().to_pt() > 8192. || p.frame.height().to_pt() > 8192.)
+    {
+        return Err("Drawing page limit exceeded".into());
+    }
+    Ok(typst_svg::svg_merged(&result, Abs::pt(6.)))
+}
+
+#[derive(Clone)]
+pub(crate) struct Drawing {
+    pub svg: Arc<str>,
+    pub size: [f32; 2],
+}
+fn escape(out: &mut String, label: &str) {
+    for c in label.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+}
+// Some Mermaid variants use HTML labels. Keep their plain text and use SVG
+// text instead, since our SVG renderer intentionally has no browser.
+fn svg_labels(source: &str) -> Result<String, String> {
+    use std::fmt::Write as _;
+    if !source.contains("foreignObject") {
+        return Ok(source.to_owned());
+    }
+    let xml = roxmltree::Document::parse(source).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    let mut start = 0;
+    for node in xml
+        .descendants()
+        .filter(|n| n.is_element() && n.has_tag_name("foreignObject"))
+    {
+        let range = node.range();
+        if range.start < start {
+            continue;
+        }
+        out.push_str(&source[start..range.start]);
+        let dimension = |name| {
+            node.attribute(name)
+                .and_then(|s| s.trim_end_matches("px").parse::<f32>().ok())
+                .filter(|f| f.is_finite())
+                .unwrap_or(0.)
+        };
+        let (x, y) = (
+            dimension("x") + dimension("width") / 2.,
+            dimension("y") + dimension("height") / 2.,
+        );
+        let _ = write!(
+            out,
+            r##"<text x="{x}" y="{y}" text-anchor="middle" dominant-baseline="central" fill="#263238">"##
+        );
+        for text in node
+            .descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+        {
+            escape(&mut out, text);
+        }
+        out.push_str("</text>");
+        start = range.end;
+    }
+    out.push_str(&source[start..]);
+    Ok(out)
+}
+static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut db = resvg::usvg::fontdb::Database::new();
+    for data in &*FONT_BYTES {
+        db.load_font_data(data.clone());
+    }
+    db.set_sans_serif_family("Ubuntu");
+    db.set_serif_family("STIX Two Math");
+    db.set_monospace_family("Hack");
+    Arc::new(db)
+});
+pub(crate) fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
+    if source.trim().is_empty() || source.len() > 12 * 1024 || source.lines().count() > 512 {
+        return Err("Drawing source limit exceeded".into());
+    }
+    let rendered = match kind {
+        Kind::Mermaid => oxmaid::render_with(
+            source,
+            &oxmaid::RenderOptions {
+                font_family: "Ubuntu, sans-serif".into(),
+                max_text_size: 12288,
+                max_edges: 200,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|s| svg_labels(&s))?,
+        Kind::Pikchr => pikchr::Pikchr::render(
+            source,
+            None,
+            *pikchr::PikchrFlags::default().generate_plain_errors(),
+        )?
+        .rendered()
+        .to_owned(),
+        Kind::Typst | Kind::CeTz => typst(kind, source)?,
+    };
+    if rendered.len() > 4 * 1024 * 1024 {
+        return Err("Drawing is too large".into());
+    }
+    use resvg::usvg;
+    let opts = usvg::Options {
+        fontdb: SVG_FONTS.clone(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    // Re-serialize static paths only. No script, HTML, external files or links
+    // survive into image previews or standalone exports.
+    let tree = usvg::Tree::from_str(&rendered, &opts).map_err(|e| e.to_string())?;
+    let svg = tree.to_string(&usvg::WriteOptions::default());
+    crate::media::svg_check(svg.as_bytes())?;
+    let size = [tree.size().width(), tree.size().height()];
+    if size.into_iter().any(|n| n > 12_000.) || tree.root().children().is_empty() {
+        return Err("Drawing is empty or too large".into());
+    }
+    Ok(Drawing {
+        svg: Arc::from(svg),
+        size,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn four_drawing_kinds_produce_safe_local_svg() {
+        for (kind, src) in [
+            (Kind::Mermaid, "flowchart LR\n A[Start] --> B[Done]"),
+            (Kind::Pikchr, "box \"Start\"; arrow; box \"Done\""),
+            (
+                Kind::CeTz,
+                "line((0,0), (1,1), stroke: red)\ncontent((0,0), [Start])",
+            ),
+            (
+                Kind::Typst,
+                "#import \"@preview/cetz:0.3.2\": canvas, draw\n#canvas({draw.line((0,0),(1,1))})",
+            ),
+        ] {
+            let image = render(kind, src).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert!(image.svg.contains("<path"));
+            assert!(image.size[0] > 20.);
+        }
+    }
+    #[test]
+    fn cetz_chart_package_works_offline() {
+        let chart = render(Kind::CeTz, "chart.piechart((3, 2, 1))").unwrap();
+        assert!(chart.svg.matches("<path").count() >= 3);
+    }
+    #[test]
+    fn typst_world_cannot_open_local_files_or_fetch_other_packages() {
+        assert!(render(Kind::Typst, "#read(\"/etc/passwd\")").is_err());
+        assert!(render(Kind::Typst, "#import \"@preview/unknown:1.0.0\": *").is_err());
+        assert!(render(Kind::Typst, "#std.eval(\"1+1\")").is_err());
+    }
+}

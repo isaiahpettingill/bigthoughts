@@ -206,7 +206,7 @@ fn size(
         .map(|v| v.clamp(48., 1200.) as f32);
     let tw = custom.unwrap_or_else(|| {
         if let Some(rich) = rich {
-            return if rich.has_table() {
+            return if rich.has_table() || rich.has_drawing() {
                 max_width.max(360.)
             } else {
                 max_width
@@ -465,7 +465,10 @@ impl Layout {
                     .map_or(t.title.as_str(), |(_, s)| s),
             );
             let has_math_regions = || !crate::math_source::regions(title).0.is_empty();
-            let formula = if (rich.is_some() && !has_math_regions())
+            let formula = if (rich.is_some()
+                && (!has_math_regions()
+                    || rich.as_ref().is_some_and(|rich| rich.has_drawing())
+                    || crate::markup::has(title)))
                 || draft.is_some_and(|(idx, _)| i == idx)
             {
                 None

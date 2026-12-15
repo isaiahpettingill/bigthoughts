@@ -398,8 +398,49 @@ impl Writer {
         self.session += 1;
         self.caret(ctx, next, 0);
     }
-    fn render(&mut self, ui: &mut Ui, i: usize) -> Option<String> {
+    fn render(&mut self, ui: &mut Ui, i: usize, drawings: &drawings::Cache) -> Option<String> {
         let source = &self.parts[i];
+        if crate::markup::has(source)
+            && let Some(rich) = crate::topic_markdown::parse(source)
+        {
+            let mut doc = Document::new();
+            doc.topics[0]
+                .fields
+                .insert("style".into(), json!({"fontSize":16}));
+            let font = 16.;
+            let width = ui.available_width().max(20.);
+            let height = rich.height(width, font, None).max(font * 1.2);
+            let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+            let style = markdown::TopicStyle {
+                doc: &doc,
+                topic: &doc.topics[0],
+                family: &egui::FontFamily::Proportional,
+                bold_weight: None,
+                color: ui.visuals().text_color(),
+            };
+            let hit = style.paint(
+                ui.painter(),
+                rich,
+                rect,
+                font,
+                response.hover_pos(),
+                &self.math,
+                drawings,
+            );
+            if response.clicked() {
+                match hit {
+                    Some(markdown::Hit::Link(url)) => return Some(url.to_string()),
+                    Some(markdown::Hit::Task(byte)) => {
+                        crate::topic_markdown::toggle_task(&mut self.parts[i], byte);
+                    }
+                    None => {
+                        let end = end_of_text(&self.parts[i]);
+                        self.caret(ui.ctx(), i, end);
+                    }
+                }
+            }
+            return None;
+        }
         let (regions, _) = crate::math_source::regions(source);
         if let Some(region) = regions
             .first()
@@ -454,7 +495,21 @@ impl Writer {
                 let render = move |ui: &mut Ui, tex: &str, inline| {
                     math(&cache, ui, tex, inline);
                 };
-                let viewer = CommonMarkViewer::new().render_math_fn(Some(&render));
+                use crate::drawing::Kind;
+                let handler = |kind| {
+                    let drawings = drawings.clone();
+                    move |ui: &mut Ui, source: String| drawings.block(ui, kind, &source)
+                };
+                let mermaid = handler(Kind::Mermaid);
+                let pikchr = handler(Kind::Pikchr);
+                let cetz = handler(Kind::CeTz);
+                let typst = handler(Kind::Typst);
+                let viewer = CommonMarkViewer::new()
+                    .render_math_fn(Some(&render))
+                    .render_codeblock_fn("mermaid", Some(&mermaid))
+                    .render_codeblock_fn("pikchr", Some(&pikchr))
+                    .render_codeblock_fn("cetz", Some(&cetz))
+                    .render_codeblock_fn("typst", Some(&typst));
                 if regions.is_empty() {
                     viewer
                         .show_mut(ui, &mut self.cache, &mut self.parts[i])
@@ -530,7 +585,12 @@ impl Writer {
         }
         link
     }
-    fn show(&mut self, ctx: &egui::Context, icons: &mut Icons) -> (bool, bool, Option<String>) {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        icons: &mut Icons,
+        drawings: &drawings::Cache,
+    ) -> (bool, bool, Option<String>) {
         self.images.begin();
         let mut done = ctx.input(|i| i.key_pressed(Key::Escape));
         let save = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
@@ -716,7 +776,7 @@ impl Writer {
                             {
                                 self.active = None;
                             }
-                        } else if let Some(url) = self.render(ui, i) {
+                        } else if let Some(url) = self.render(ui, i, drawings) {
                             link = Some(url);
                         }
                         ui.add_space(5.);
@@ -827,7 +887,7 @@ impl BigThoughts {
             _ => {}
         }
         if let Some(w) = &mut self.writer {
-            let (done, save, link) = w.show(ctx, &mut self.icons);
+            let (done, save, link) = w.show(ctx, &mut self.icons, &self.drawings);
             if done || link.is_some() {
                 self.finish_writer();
                 ctx.request_repaint();

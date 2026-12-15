@@ -9,6 +9,8 @@ version_name=${BIGTHOUGHTS_VERSION:-$(python3 -c 'import tomllib; print(tomllib.
 version_code=${1:?Pass an Android version code}
 
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/aarch64-linux-android28-clang"
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export AR_aarch64_linux_android="$ndk/llvm-ar"
 cargo build --locked --release --lib --target aarch64-linux-android
 
 work=$(mktemp -d)
@@ -16,6 +18,8 @@ trap 'rm -rf "$work"' EXIT
 source_dir=android/src/main
 mkdir -p "$work/classes" "$work/dex/lib/arm64-v8a" "$work/assets" dist
 cp LICENSE assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$work/assets/"
+mkdir -p "$work/assets/typst"
+cp assets/typst/README.md assets/typst/*.tar.gz "$work/assets/typst/"
 cp assets/openclipart/CC0.txt "$work/assets/OPENCLIPART-CC0.txt"
 cp assets/openclipart/catalog.tsv "$work/assets/OPENCLIPART-SOURCES.tsv"
 

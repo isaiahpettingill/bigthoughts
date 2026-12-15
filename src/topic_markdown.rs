@@ -1,5 +1,5 @@
 use crate::inline::{Inline, Span};
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marker {
@@ -45,6 +45,7 @@ pub struct Table<'a> {
 pub enum Block<'a> {
     Line(Line<'a>),
     Table(Table<'a>),
+    Drawing(crate::drawing::Kind, String),
 }
 
 #[derive(Default)]
@@ -64,7 +65,8 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
             || s.contains('|')
             || s.starts_with(|c: char| c.is_ascii_digit())
     });
-    if !candidate {
+    let markup = crate::markup::has(source);
+    if !candidate && !markup && !source.contains("```") && !source.contains("~~~") {
         return None;
     }
     let mut blocks = Rich::default();
@@ -72,20 +74,40 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
     let mut list = Vec::<Option<u64>>::new();
     let mut table = None::<Table<'_>>;
     let mut inline = Inline::default();
-    let mut rich = false;
-    for (ev, range) in Parser::new_ext(
+    let mut rich = markup;
+    let mut drawing: Option<(crate::drawing::Kind, String)> = None;
+    for (ev, range) in crate::markup::events(
         source,
         Options::ENABLE_TABLES
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_MATH,
-    )
-    .into_offset_iter()
-    {
+    ) {
         if blocks.0.len() >= 256 {
             break;
         }
+        if let Some((_, body)) = &mut drawing {
+            match ev {
+                Event::Text(text) => body.push_str(&text),
+                Event::End(TagEnd::CodeBlock) => {
+                    let (kind, source) = drawing.take().unwrap();
+                    blocks.0.push(Block::Drawing(kind, source));
+                }
+                _ => (),
+            }
+            continue;
+        }
         match ev {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if crate::drawing::Kind::from_info(&info).is_some() =>
+            {
+                blocks.line(&mut line);
+                drawing = Some((
+                    crate::drawing::Kind::from_info(&info).unwrap(),
+                    String::new(),
+                ));
+                rich = true;
+            }
             Event::Start(Tag::Heading { level, .. }) => {
                 rich = true;
                 blocks.line(&mut line);
@@ -149,7 +171,10 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
                 }
             }
             event => {
-                if let Some(span) = inline.span(event) {
+                let tag = matches!(&event, Event::InlineHtml(_) | Event::Html(_))
+                    .then(|| crate::markup::tag(&source[range]))
+                    .flatten();
+                if let Some(span) = inline.span(event, tag) {
                     if let Some(cell) = table.as_mut().and_then(|t| t.rows.last_mut()?.last_mut()) {
                         cell.push(span);
                     } else {
@@ -183,6 +208,12 @@ impl Rich<'_> {
     pub fn has_table(&self) -> bool {
         self.0.iter().any(|b| matches!(b, Block::Table(_)))
     }
+    pub fn has_drawing(&self) -> bool {
+        self.0.iter().any(|b| matches!(b, Block::Drawing(..)))
+    }
+    pub fn drawing_height(width: f32) -> f32 {
+        width * 0.64
+    }
     pub fn height(
         &self,
         width: f32,
@@ -198,7 +229,15 @@ impl Rich<'_> {
             }
             let mut x = 0.;
             let mut lines = 1.;
+            let mut tallest = font;
             for span in spans {
+                let font = span.style.size.map(f32::from).unwrap_or(font);
+                tallest = tallest.max(font);
+                let font = if span.style.script != 0 {
+                    font * 0.72
+                } else {
+                    font
+                };
                 for word in span.text.split_inclusive(char::is_whitespace) {
                     if word != "\n" {
                         let word = word.trim_end_matches('\n');
@@ -225,7 +264,7 @@ impl Rich<'_> {
                     }
                 }
             }
-            lines * font * metrics.map_or(1.28, |f| f.line_height().max(1.22))
+            lines * tallest * metrics.map_or(1.28, |f| f.line_height().max(1.22))
         };
         self.0
             .iter()
@@ -237,6 +276,7 @@ impl Rich<'_> {
                         font * line.scale(),
                     ) + 0.25 * font
                 }
+                Block::Drawing(..) => Self::drawing_height(width) + 0.25 * font,
                 Block::Table(table) => {
                     let cell_width =
                         (width / table.align.len().max(1) as f32 - 0.65 * font).max(16.);

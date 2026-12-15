@@ -10,6 +10,13 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 tylax = { version = "0.3.8", default-features = false }
+typst = "=0.14.2"
+typst-svg = "=0.14.2"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+oxmaid = "0.6.1"
+pikchr = "0.1.5"
+csscolorparser = "0.8"
 age = { version = "0.11", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 vello = "0.12"

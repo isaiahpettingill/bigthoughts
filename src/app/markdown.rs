@@ -13,6 +13,7 @@ enum Paint {
     Fill(Rect),
     Check(Rect, bool, usize),
     Formula(Rect, egui::TextureHandle, Option<Arc<str>>),
+    Drawing(Rect, drawings::Preview),
 }
 
 pub(super) struct TopicStyle<'a> {
@@ -112,6 +113,7 @@ impl TopicStyle<'_> {
         font: f32,
         pointer: Option<Pos2>,
         math: &writer::MathCache,
+        drawings: &drawings::Cache,
     ) -> Option<Hit> {
         let width = body.width().max(10.);
         let gap = font * 0.25;
@@ -163,6 +165,15 @@ impl TopicStyle<'_> {
                         )
                         .max(size * 1.1);
                     y += h + gap;
+                }
+                Block::Drawing(kind, source) => {
+                    let height = Rich::drawing_height(width);
+                    let preview = drawings.get(p.ctx(), kind, &source);
+                    items.push(Paint::Drawing(
+                        Rect::from_min_size(pos2(0., y), vec2(width, height)),
+                        preview,
+                    ));
+                    y += height + gap;
                 }
                 Block::Table(table) => {
                     use pulldown_cmark::Alignment;
@@ -228,6 +239,36 @@ impl TopicStyle<'_> {
                         hit = Some(Hit::Link(Arc::from(url)));
                     }
                     p.galley(at, gal, self.color);
+                }
+                Paint::Drawing(rect, result) => {
+                    let rect = rect.translate(origin);
+                    match result {
+                        drawings::Preview::Ready(texture, size) => {
+                            let area = Rect::from_center_size(
+                                rect.center(),
+                                drawings::fit(size, rect.size()),
+                            );
+                            p.image(texture.id(), area, UV, Color32::WHITE);
+                        }
+                        drawings::Preview::Pending => {
+                            p.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "…",
+                                FontId::proportional(font),
+                                self.color,
+                            );
+                        }
+                        drawings::Preview::Error(error) => {
+                            let gal = p.layout(
+                                error,
+                                FontId::proportional(font),
+                                p.ctx().style_of(p.ctx().theme()).visuals.error_fg_color,
+                                rect.width(),
+                            );
+                            p.with_clip_rect(rect).galley(rect.min, gal, self.color);
+                        }
+                    }
                 }
                 Paint::Formula(rect, tex, link) => {
                     let rect = rect.translate(origin);
