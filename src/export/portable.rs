@@ -81,6 +81,8 @@ pub(super) fn branch(w: &Workspace, i: usize, ext: &str) -> Result<Workspace> {
         }
     }
     let mut out = Workspace::fresh(d)?;
+    let (latex, typst) = crate::preamble::sources(w);
+    crate::preamble::store(&mut out, latex, typst);
     out.password = w.password.clone();
     let mut assets = HashSet::new();
     for t in &out.doc.topics {

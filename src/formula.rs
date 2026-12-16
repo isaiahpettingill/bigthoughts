@@ -14,8 +14,12 @@ pub fn expand_symbols(tex: &str) -> String {
     expand_tex(tex, false)
 }
 fn expand_tex(tex: &str, normalize_environments: bool) -> String {
+    let settings = crate::preamble::current();
+    let Some(input) = settings.expand(tex) else {
+        return String::new();
+    };
     let mut expanded = String::new();
-    let mut rest = tex;
+    let mut rest = input.as_ref();
     // The renderer knows the unstarred AMS environments. Mark their rows
     // unnumbered without changing the original source or the column layout.
     let mut envs: Vec<(&str, bool, bool, bool)> = vec![];
@@ -111,24 +115,37 @@ pub struct Drawing {
     pub size: Vec2,
     pub ascent: f32,
 }
-type Cache = HashMap<(String, bool), Option<Drawing>>;
+type Cache = HashMap<(String, bool, u64), Option<Drawing>>;
 static MATH_FONT: OnceLock<Option<MathFont>> = OnceLock::new();
 thread_local! {static CACHE:RefCell<Cache>=RefCell::new(HashMap::new());}
 pub fn formula(tex: &str, inline: bool) -> Option<Drawing> {
-    if !allowed(tex) {
+    let typst = tex.strip_prefix("%%").and_then(|s| s.strip_suffix("%%"));
+    if typst.map_or_else(
+        || !allowed(tex),
+        |s| !crate::math_source::valid_typst_math(s.trim()),
+    ) {
         return None;
     }
-    let key = (tex.to_owned(), inline);
+    let key = (tex.to_owned(), inline, crate::preamble::key());
     if let Some(d) = CACHE.with_borrow(|c| c.get(&key).cloned()) {
         return d;
     }
     let drawing = (|| {
+        if let Some(source) = typst {
+            return std::panic::catch_unwind(|| crate::drawing::typst_math(source.trim(), inline))
+                .ok()
+                .flatten();
+        }
         let options = SvgOptions {
             display: !inline,
             font_size_pt: latex_rust::Dim::from_i64(if inline { 13 } else { 17 }),
             color: latex_rust::Color::rgb(255, 255, 255),
         };
-        let ast = latex_rust::parse(&expand(tex)).ok()?;
+        let expanded = expand(tex);
+        if expanded.is_empty() || !allowed(&expanded) {
+            return None;
+        }
+        let ast = latex_rust::parse(&expanded).ok()?;
         let font = MATH_FONT
             .get_or_init(|| MathFont::stix_two_math().ok())
             .as_ref()?;
@@ -481,6 +498,20 @@ mod tests {
         ] {
             assert!(formula(tex, false).is_some(), "{tex}");
         }
+    }
+    #[test]
+    fn typst_vectors_are_columns_and_latex_vectors_keep_the_accent() {
+        let source = "%% vec(1, 2, 3) dot vec(2, 3, 4) = 2 + 6 + 12 = 20 %%";
+        let line = typeset(source, 16., 360., None).unwrap();
+        assert_eq!(line.runs.len(), 1);
+        let drawing = formula(&line.runs[0].raw, true).unwrap();
+        assert!(drawing.svg.contains("typst-doc"));
+        assert!(drawing.size.y > 2. * formula(r"\vec{x}", true).unwrap().size.y);
+        assert!(drawing.ascent > 0. && drawing.ascent < drawing.size.y);
+        let tex = crate::math_source::regions(source).0[0]
+            .latex(source)
+            .unwrap();
+        assert_eq!(tex.matches(r"\begin{pmatrix}").count(), 2);
     }
     #[test]
     fn mixed_inline_math_and_text_share_a_baseline_and_typst_multiline_is_display() {

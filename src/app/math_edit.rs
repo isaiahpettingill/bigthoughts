@@ -62,7 +62,7 @@ pub(super) fn layout(
         if range.is_empty() || active(&range, cursor) {
             continue;
         }
-        let Some(tex) = region.latex(text) else {
+        let Some(tex) = region.render_source(text) else {
             continue;
         };
         let Some(drawing) = crate::formula::formula(&tex, region.inline) else {
@@ -177,7 +177,7 @@ pub(super) fn paint(
     let Some(region) = active_source(text, cursor) else {
         return;
     };
-    let Some(tex) = region.latex(text) else {
+    let Some(tex) = region.render_source(text) else {
         return;
     };
     let Some((image, native)) = writer::texture(cache, ctx, &tex, region.inline) else {
@@ -229,21 +229,24 @@ mod tests {
         let at = |i| Cursor::one(egui::text::CCursor::new(i));
         assert!(active_source(s, at(2)).is_none());
         assert_eq!(
-            active_source(s, at(4)).unwrap().latex(s).as_deref(),
+            active_source(s, at(4)).unwrap().render_source(s).as_deref(),
             Some("x^2")
         );
         assert!(active_source(s, at(7)).is_none());
         assert_eq!(
-            active_source(s, at(11)).unwrap().latex(s).as_deref(),
-            Some(r"\beta")
+            active_source(s, at(11))
+                .unwrap()
+                .render_source(s)
+                .as_deref(),
+            Some("%%beta%%")
         );
         let partial = "test %% alpha";
         assert_eq!(
             active_source(partial, at(partial.len()))
                 .unwrap()
-                .latex(partial)
+                .render_source(partial)
                 .as_deref(),
-            Some(r"\alpha")
+            Some("%%alpha%%")
         );
     }
 }

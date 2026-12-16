@@ -140,6 +140,12 @@ impl BigThoughts {
         self.tools.a = String::new();
         self.tools.b = String::new();
         self.tools.data = match kind {
+            "Document settings" => {
+                let (latex, typst) = crate::preamble::sources(&self.work);
+                self.tools.a = latex.to_owned();
+                self.tools.b = typst.to_owned();
+                json!({})
+            }
             "Hyperlink" => {
                 self.tools.a = t.string("link").unwrap_or_default().into();
                 json!({})
@@ -343,6 +349,25 @@ impl BigThoughts {
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 160.).max(90.))
                 .show(ui, |ui| match kind {
+                    "Document settings" => {
+                        ui.label("LaTeX preamble");
+                        modal_field(
+                            ui,
+                            egui::TextEdit::multiline(a)
+                                .code_editor()
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY)
+                                .char_limit(crate::preamble::LIMIT),
+                        );
+                        ui.label("Typst preamble");
+                        ui.add(
+                            egui::TextEdit::multiline(b)
+                                .code_editor()
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY)
+                                .char_limit(crate::preamble::LIMIT),
+                        );
+                    }
                     "Hyperlink" => {
                         let field = modal_field(
                             ui,
@@ -460,6 +485,15 @@ impl BigThoughts {
         });
         if pick_link {
             self.start_jump_link(true);
+            close = true;
+        } else if apply && kind == "Document settings" {
+            if crate::preamble::sources(&self.work) != (a.as_str(), b.as_str()) {
+                crate::preamble::store(&mut self.work, a, b);
+                crate::preamble::activate(&self.work);
+                self.layout_cache = None;
+                self.scene_cache = None;
+                self.mark_dirty();
+            }
             close = true;
         } else if apply && kind == "Hyperlink" {
             let address = std::mem::take(a);

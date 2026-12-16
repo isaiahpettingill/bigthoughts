@@ -1890,6 +1890,10 @@ impl BigThoughts {
         #[cfg(not(target_os = "android"))]
         self.autosave_menu(ui);
         ui.separator();
+        if self.tabs.editing() && ui.button("Document settings…").clicked() {
+            ui.close();
+            self.tool_open("Document settings", 0);
+        }
         if (self.work.unsaved || crate::workspace::native(self.work.destination()))
             && ui.button("Set password…").clicked()
         {
@@ -4062,6 +4066,7 @@ impl eframe::App for BigThoughts {
             return;
         }
         self.poll_tabs(&ctx);
+        crate::preamble::activate(&self.work);
         // Vello keeps its render target and a pool of GPU buffers until dropped.
         if !self.tabs.editing() {
             self.gpu = None;
@@ -4154,6 +4159,7 @@ impl eframe::App for BigThoughts {
             self.pages_bar(ui);
         }
         self.tabs_drawer(ui);
+        crate::preamble::activate(&self.work);
         if self.tabs.editing()
             && let Some(which) = self.dock
         {

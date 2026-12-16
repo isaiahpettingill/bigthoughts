@@ -277,9 +277,9 @@ pub fn spans(source: &str) -> impl Iterator<Item = Span<'_>> {
     parts.into_iter().flat_map(
         move |(range, region)| -> Box<dyn Iterator<Item = Span<'_>>> {
             if let Some(region) = region {
-                let latex = region.latex(source);
-                let math = latex.as_ref().map(|_| region.inline);
-                let text = match latex {
+                let input = region.render_source(source);
+                let math = input.as_ref().map(|_| region.inline);
+                let text = match input {
                     Some(std::borrow::Cow::Owned(s)) => s.into(),
                     Some(std::borrow::Cow::Borrowed(s)) => s.into(),
                     None => (&source[range]).into(),
@@ -306,7 +306,7 @@ fn inline_markdown(line: &str) -> Option<String> {
         .filter(|r| r.inline)
     {
         let Some(tex) = region
-            .latex(line)
+            .render_source(line)
             .filter(|s| !s.is_empty() && !s.contains('$'))
         else {
             continue;

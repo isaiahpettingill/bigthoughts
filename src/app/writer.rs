@@ -77,7 +77,7 @@ pub(super) fn texture(
     tex: &str,
     inline: bool,
 ) -> Option<(egui::TextureHandle, Vec2)> {
-    let id = egui::Id::unique(("tex", tex, inline));
+    let id = egui::Id::unique(("math", tex, inline, crate::preamble::key()));
     let cached = cache.borrow().get(&id).cloned();
     cached.or_else(|| {
         let drawing = formula(tex, inline)?;
@@ -453,8 +453,8 @@ impl Writer {
             .first()
             .filter(|r| !r.inline && source.trim() == &source[r.source.clone()])
         {
-            let response = if let Some(latex) = region.latex(source) {
-                math(&self.math, ui, &latex, false)
+            let response = if let Some(input) = region.render_source(source) {
+                math(&self.math, ui, &input, false)
             } else {
                 ui.label(egui::RichText::new(source).monospace())
             };
@@ -527,8 +527,9 @@ impl Writer {
                     let mut copied = Vec::new();
                     let mut end = 0;
                     for region in regions {
-                        if let Some(latex) =
-                            region.latex(&self.parts[i]).filter(|s| !s.contains('$'))
+                        if let Some(input) = region
+                            .render_source(&self.parts[i])
+                            .filter(|s| !s.contains('$'))
                         {
                             let range = end..region.source.start;
                             copied.push((preview.len(), range.clone()));
@@ -536,7 +537,7 @@ impl Writer {
                             end = region.source.end;
                             let delim = if region.inline { "$" } else { "$$" };
                             preview.push_str(delim);
-                            preview.push_str(&latex);
+                            preview.push_str(&input);
                             preview.push_str(delim);
                         }
                     }

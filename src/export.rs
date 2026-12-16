@@ -530,6 +530,7 @@ fn svg(
     Ok(s)
 }
 fn bytes(w: &Workspace, ext: &str) -> Result<Vec<u8>> {
+    let _scope = crate::preamble::enter(crate::preamble::settings(w));
     if ext == "typ" {
         return Ok(typst::document(&w.doc).into_bytes());
     }

@@ -122,7 +122,25 @@ pub(crate) fn events(
     options: pulldown_cmark::Options,
 ) -> Vec<(pulldown_cmark::Event<'_>, Range<usize>)> {
     use pulldown_cmark::{Event, Parser};
-    let parsed: Vec<_> = match normalized(source) {
+    let mut input = normalized(source);
+    // Rich topics can mix headings, tables, fenced drawings and Typst math.
+    // Give CommonMark a same-length math placeholder so its byte offsets (in
+    // particular checkbox positions) still refer to the original document.
+    if options.contains(pulldown_cmark::Options::ENABLE_MATH) && source.contains("%%") {
+        for region in crate::math_source::regions(source)
+            .0
+            .into_iter()
+            .filter(|r| r.typst)
+        {
+            let fence = if region.inline { "$" } else { "$$" };
+            let placeholder = format!(
+                "{fence}{}{fence}",
+                "x".repeat(region.source.len() - 2 * fence.len())
+            );
+            input.to_mut().replace_range(region.source, &placeholder);
+        }
+    }
+    let parsed: Vec<_> = match input {
         Cow::Borrowed(source) => Parser::new_ext(source, options)
             .into_offset_iter()
             .collect(),
@@ -138,6 +156,12 @@ pub(crate) fn events(
                     )),
                     Event::Text(text) if text.as_ref() == &adapted[r.clone()] => {
                         Event::Text(source[r.clone()].into())
+                    }
+                    Event::InlineMath(_) if source[r.clone()].starts_with("%%") => {
+                        Event::InlineMath(source[r.clone()].into())
+                    }
+                    Event::DisplayMath(_) if source[r.clone()].starts_with("%%") => {
+                        Event::DisplayMath(source[r.clone()].into())
                     }
                     Event::InlineMath(text) => Event::InlineMath(recover_literal(
                         text,

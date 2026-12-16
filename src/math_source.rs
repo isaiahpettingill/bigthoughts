@@ -38,6 +38,18 @@ pub(crate) struct Display {
 }
 
 impl Display {
+    // Preserve the language through Markdown's math events, including a
+    // partially typed expression in the live preview. Never convert for display.
+    pub fn render_source<'a>(&self, source: &'a str) -> Option<Cow<'a, str>> {
+        let text = source[self.tex.clone()].trim();
+        if self.typst {
+            valid_typst_math(text).then(|| Cow::Owned(format!("%%{text}%%")))
+        } else {
+            Some(Cow::Borrowed(text))
+        }
+    }
+
+    // Conversion is only for editable LaTeX export.
     pub fn latex<'a>(&self, source: &'a str) -> Option<Cow<'a, str>> {
         let text = source[self.tex.clone()].trim();
         if self.typst {
@@ -50,8 +62,11 @@ impl Display {
 
 type ConversionCache = HashMap<(String, bool), Option<String>>;
 thread_local! { static CONVERSIONS: RefCell<ConversionCache> = RefCell::new(HashMap::new()); }
-pub(crate) fn typst_to_latex(text: &str, inline: bool) -> Option<String> {
-    if text.is_empty() || text.len() > MAX_TEX_BYTES || text.contains(['#', '$']) {
+pub(crate) fn valid_typst_math(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_TEX_BYTES && !text.contains(['#', '$'])
+}
+fn typst_to_latex(text: &str, inline: bool) -> Option<String> {
+    if !valid_typst_math(text) {
         return None;
     }
     let key = (text.to_owned(), inline);
@@ -63,7 +78,30 @@ pub(crate) fn typst_to_latex(text: &str, inline: bool) -> Option<String> {
     } else {
         tylax::T2LOptions::block_math()
     };
-    let raw = tylax::typst_to_latex_with_options(text, &options);
+    // Tylax reserves bare `vec` for LaTeX's arrow accent. Qualify only real
+    // Typst calls when producing a .tex file (never rewrite quoted text).
+    let mut converted = text.to_owned();
+    if text.contains("vec(") {
+        use typst::syntax::{LinkedNode, SyntaxKind, parse_math};
+        let tree = parse_math(text);
+        let mut stack = vec![LinkedNode::new(&tree)];
+        let mut offsets = Vec::new();
+        while let Some(node) = stack.pop() {
+            if node.kind() == SyntaxKind::FuncCall
+                && let Some(name) = node.children().next()
+                && name.kind() == SyntaxKind::MathIdent
+                && name.text() == "vec"
+            {
+                offsets.push(name.offset());
+            }
+            stack.extend(node.children());
+        }
+        offsets.sort_unstable();
+        for at in offsets.into_iter().rev() {
+            converted.insert_str(at, "math.");
+        }
+    }
+    let raw = tylax::typst_to_latex_with_options(&converted, &options);
     let raw = raw.trim();
     let result = (!raw.is_empty() && crate::formula::allowed(raw)).then(|| raw.to_owned());
     CONVERSIONS.with_borrow_mut(|c| {

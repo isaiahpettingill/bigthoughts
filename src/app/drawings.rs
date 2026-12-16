@@ -2,9 +2,10 @@ use super::*;
 use crate::drawing::{self, Kind};
 use std::{cell::RefCell, sync::mpsc};
 
-type Key = (Kind, String);
+use crate::drawing::Key;
 struct Job {
     key: Key,
+    settings: std::sync::Arc<crate::preamble::Settings>,
     source: String,
     ctx: egui::Context,
 }
@@ -32,6 +33,7 @@ impl Worker {
         std::thread::spawn(move || {
             while let Ok(job) = queue.recv() {
                 let result = std::panic::catch_unwind(|| {
+                    let _scope = crate::preamble::enter(job.settings);
                     let drawing = drawing::render_cached(job.key.0, &job.source)?;
                     use resvg::{tiny_skia, usvg};
                     let tree = usvg::Tree::from_str(&drawing.svg, &usvg::Options::default())
@@ -128,7 +130,7 @@ impl Cache {
             .borrow()
             .as_ref()?
             .sizes
-            .get(&(kind, media::digest(source.as_bytes())))
+            .get(&drawing::key(kind, source))
             .copied()
     }
     pub fn measure(&self, ctx: &egui::Context, kind: Kind, source: &str) -> Option<Vec2> {
@@ -145,7 +147,7 @@ impl Cache {
         let mut slot = self.0.borrow_mut();
         let worker = slot.get_or_insert_with(Worker::start);
         worker.clock += 1;
-        let key = (kind, media::digest(source.as_bytes()));
+        let key = drawing::key(kind, source);
         if let Some((result, used)) = worker.cache.get_mut(&key) {
             *used = worker.clock;
             return result.clone();
@@ -167,6 +169,7 @@ impl Cache {
             .tx
             .try_send(Job {
                 key: key.clone(),
+                settings: crate::preamble::current(),
                 source: source.to_owned(),
                 ctx: ctx.clone(),
             })

@@ -188,6 +188,9 @@ fn typst(kind: Kind, source: &str) -> Result<String, String> {
     let mut input = String::from(
         "#set page(width: auto, height: auto, margin: 8pt, fill: white)\n#set text(font: \"Ubuntu\", size: 12pt)\n",
     );
+    input.push_str("#show math.equation: set text(font: \"STIX Two Math\")\n");
+    input.push_str(&crate::preamble::current().typst);
+    input.push('\n');
     if kind == Kind::CeTz {
         input.push_str("#import \"@preview/cetz:0.3.2\": canvas, draw\n#import \"@preview/cetz-plot:0.1.1\": plot, chart\n#canvas({\nimport draw: *\n");
     }
@@ -195,17 +198,23 @@ fn typst(kind: Kind, source: &str) -> Result<String, String> {
     if kind == Kind::CeTz {
         input.push_str("\n})");
     }
+    let result = compile(input)?;
+    Ok(typst_svg::svg_merged(&result, Abs::pt(6.)))
+}
+
+fn compile(input: String) -> Result<PagedDocument, String> {
     let world = DrawWorld {
         main: Source::new(FileId::new(None, VirtualPath::new("main.typ")), input),
     };
-    let result = typst::compile::<PagedDocument>(&world)
-        .output
-        .map_err(|errors| {
-            errors
-                .first()
-                .map(|e| e.message.to_string())
-                .unwrap_or_else(|| "Typst could not render the drawing".into())
-        })?;
+    let result = typst::compile::<PagedDocument>(&world);
+    // Keep rendered output, not the compiler's entire incremental history.
+    comemo::evict(1);
+    let result = result.output.map_err(|errors| {
+        errors
+            .first()
+            .map(|e| e.message.to_string())
+            .unwrap_or_else(|| "Typst could not render the drawing".into())
+    })?;
     if result.pages.is_empty()
         || result.pages.len() > 8
         || result
@@ -215,7 +224,57 @@ fn typst(kind: Kind, source: &str) -> Result<String, String> {
     {
         return Err("Drawing page limit exceeded".into());
     }
-    Ok(typst_svg::svg_merged(&result, Abs::pt(6.)))
+    Ok(result)
+}
+
+// Inline equations carry their baseline on the equation start tag. A page's
+// own baseline would be its bottom edge, including subscripts and vector rows.
+fn equation_baseline(frame: &typst::layout::Frame) -> Option<Abs> {
+    use typst::{introspection::Tag, layout::FrameItem, math::EquationElem};
+    frame.items().find_map(|(pos, item)| match item {
+        FrameItem::Tag(Tag::Start(element, _)) if element.is::<EquationElem>() => Some(pos.y),
+        FrameItem::Group(group) => equation_baseline(&group.frame).map(|y| pos.y + y),
+        _ => None,
+    })
+}
+
+pub(crate) fn typst_math(source: &str, inline: bool) -> Option<crate::formula::Drawing> {
+    if !crate::math_source::valid_typst_math(source) {
+        return None;
+    }
+    let settings = crate::preamble::current();
+    let preamble = &settings.typst;
+    let gap = if inline { "" } else { " " };
+    let pt = if inline { 13 } else { 17 };
+    // Zero leading prevents Typst from letting tall inline glyphs protrude
+    // into interline space that doesn't exist in a standalone SVG.
+    let input = format!(
+        r#"#set page(width: auto, height: auto, margin: 1pt, fill: none)
+#set text(font: "STIX Two Math", size: {pt}pt, fill: white)
+#show math.equation: set text(font: "STIX Two Math")
+{preamble}
+#set par(leading: 0pt)
+${gap}{source}{gap}$"#
+    );
+    let doc = compile(input).ok()?;
+    let [page] = doc.pages.as_slice() else {
+        return None;
+    };
+    let frame = &page.frame;
+    let svg = typst_svg::svg_frame(frame);
+    crate::media::svg_check(svg.as_bytes()).ok()?;
+    let px = |v: Abs| v.to_pt() as f32 * (96. / 72.);
+    let size = eframe::egui::vec2(px(frame.width()), px(frame.height()));
+    let ascent = if inline {
+        px(equation_baseline(frame)?).clamp(0., size.y)
+    } else {
+        size.y / 2.
+    };
+    Some(crate::formula::Drawing {
+        svg: Arc::from(svg),
+        size,
+        ascent,
+    })
 }
 
 #[derive(Clone)]
@@ -292,8 +351,17 @@ static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|
 // Cache source-addressed SVG separately from GPU textures so changing pages or
 // evicting a texture doesn't force the renderer to compile a drawing again.
 // Keep map content in memory only, including drawings from locked documents.
+pub(crate) type Key = (Kind, String, u64);
+pub(crate) fn key(kind: Kind, source: &str) -> Key {
+    let scope = if matches!(kind, Kind::Typst | Kind::CeTz) {
+        crate::preamble::key()
+    } else {
+        0
+    };
+    (kind, crate::media::digest(source.as_bytes()), scope)
+}
 struct RenderedCache {
-    items: VecDeque<((Kind, String), Drawing)>,
+    items: VecDeque<(Key, Drawing)>,
     bytes: usize,
 }
 static RENDERED: LazyLock<Mutex<RenderedCache>> = LazyLock::new(|| {
@@ -306,7 +374,7 @@ fn cached(kind: Kind, source: &str) -> Option<Drawing> {
     if source.len() > 12 * 1024 {
         return None;
     }
-    let key = (kind, crate::media::digest(source.as_bytes()));
+    let key = key(kind, source);
     let mut cache = RENDERED.lock().unwrap();
     let index = cache.items.iter().position(|(k, _)| *k == key)?;
     let item = cache.items.remove(index)?;
@@ -319,7 +387,7 @@ pub(crate) fn render_cached(kind: Kind, source: &str) -> Result<Drawing, String>
         return Ok(drawing);
     }
     let drawing = render(kind, source)?;
-    let key = (kind, crate::media::digest(source.as_bytes()));
+    let key = key(kind, source);
     let mut cache = RENDERED.lock().unwrap();
     if cache.items.iter().any(|(k, _)| *k == key) {
         return Ok(drawing);
@@ -365,12 +433,7 @@ fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
         )?
         .rendered()
         .to_owned(),
-        Kind::Typst | Kind::CeTz => {
-            let result = typst(kind, source);
-            // Keep finished SVGs, not the compiler's entire incremental history.
-            comemo::evict(1);
-            result?
-        }
+        Kind::Typst | Kind::CeTz => typst(kind, source)?,
     };
     if rendered.len() > 4 * 1024 * 1024 {
         return Err("Drawing is too large".into());

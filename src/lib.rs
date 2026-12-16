@@ -16,6 +16,7 @@ mod math_source;
 mod media;
 mod pages;
 mod picker;
+mod preamble;
 mod project;
 mod records;
 mod topic_markdown;
