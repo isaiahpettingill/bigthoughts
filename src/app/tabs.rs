@@ -3,6 +3,32 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const TAB_LIMIT: usize = 64;
 
+fn tab_row(
+    ui: &mut Ui,
+    width: f32,
+    title: &str,
+    active: bool,
+    icon: Option<egui::TextureId>,
+) -> (egui::Response, egui::Response) {
+    let (row, _) = ui.allocate_exact_size(vec2(width, 32.), egui::Sense::hover());
+    let mut close = row;
+    close.min.x = row.right() - 32.;
+    let mut label = row;
+    label.max.x = close.left() - 4.;
+    let button = egui::Button::new((title.replace(['\r', '\n'], " "), egui::Atom::grow()))
+        .selected(active)
+        .truncate();
+    let x = match icon {
+        Some(id) => egui::Button::image(egui::Image::from_texture((id, Vec2::splat(18.)))),
+        None => egui::Button::new("×"),
+    };
+    (
+        ui.place(label, button).on_hover_text(title),
+        ui.place(close, x.frame_when_inactive(false))
+            .on_hover_text("Close tab"),
+    )
+}
+
 struct Parked {
     work: Workspace,
     history: book::History,
@@ -368,23 +394,22 @@ impl BigThoughts {
                     .id_salt("open maps")
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
+                        // Measure once: a long label must not widen subsequent rows.
+                        let width = ui.available_width();
+                        let icon = self
+                            .icons
+                            .texture(ui.ctx(), "x", ui.visuals().text_color())
+                            .map(|t| t.id());
                         for i in 0..self.tabs.tabs.len() {
-                            ui.horizontal(|ui| {
-                                let title = self.tabs.title(i, &self.work);
-                                let button = egui::Button::new(&title)
-                                    .selected(self.tabs.active == Some(i))
-                                    .truncate();
-                                if ui
-                                    .add_sized([(ui.available_width() - 31.).max(20.), 29.], button)
-                                    .on_hover_text(title)
-                                    .clicked()
-                                {
-                                    choose = Some(i);
-                                }
-                                if tool(ui, &mut self.icons, "x", "Close tab", false, 23.) {
-                                    close = Some(i);
-                                }
-                            });
+                            let title = self.tabs.title(i, &self.work);
+                            let (tab, x) =
+                                tab_row(ui, width, &title, self.tabs.active == Some(i), icon);
+                            if tab.clicked() {
+                                choose = Some(i);
+                            }
+                            if x.clicked() {
+                                close = Some(i);
+                            }
                         }
                     });
             });
