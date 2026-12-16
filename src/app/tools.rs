@@ -47,7 +47,7 @@ fn color(ui: &mut Ui, data: &mut Value, key: &str, label: &str) {
 fn string(ui: &mut Ui, v: &mut Value, key: &str, label: &str) {
     ui.label(label);
     let mut text = v[key].as_str().unwrap_or_default().to_string();
-    if ui.text_edit_singleline(&mut text).changed() {
+    if modal_field(ui, egui::TextEdit::singleline(&mut text)).changed() {
         v[key] = json!(text);
     }
 }
@@ -160,34 +160,64 @@ impl BigThoughts {
             _ => json!({}),
         };
     }
-    pub(super) fn history_jump(&mut self, back: bool) {
-        let h = &mut self.tools;
-        let (from, to) = if back {
-            (&mut h.back, &mut h.forward)
+    fn resolve_address(&self, address: &str) -> Option<(usize, usize)> {
+        let path = address.strip_prefix('#')?;
+        let (page, topic) = path.split_once('/').unwrap_or((self.work.pages.id(), path));
+        let index = self.work.pages.find(page)?;
+        let doc = self.work.pages.get(&self.work.doc, index)?;
+        Some((index, doc.topics.iter().position(|t| t.id() == topic)?))
+    }
+    pub(super) fn set_hyperlink(&mut self, address: &str) {
+        let address = address.trim();
+        // Keep local links in the original #topic form for branch remapping.
+        let local = address
+            .strip_prefix('#')
+            .and_then(|a| a.split_once('/'))
+            .filter(|(page, _)| *page == self.work.pages.id())
+            .map(|(_, id)| format!("#{id}"));
+        let address = local.as_deref().unwrap_or(address);
+        if self.work.doc.topics[self.selected]
+            .string("link")
+            .unwrap_or_default()
+            == address
+        {
+            return;
+        }
+        self.snapshot();
+        let fields = &mut self.work.doc.topics[self.selected].fields;
+        if address.is_empty() {
+            fields.remove("link");
         } else {
-            (&mut h.forward, &mut h.back)
-        };
-        while let Some(id) = from.pop() {
-            if let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == id) {
-                to.push(self.work.doc.topics[self.selected].id().to_owned());
-                self.jump_to(i);
+            fields.insert("link".into(), json!(address));
+        }
+    }
+    pub(super) fn history_jump(&mut self, back: bool, ctx: &egui::Context) {
+        while let Some(address) = if back {
+            self.tools.back.pop()
+        } else {
+            self.tools.forward.pop()
+        } {
+            if let Some((page, topic)) = self.resolve_address(&address) {
+                let current = self.topic_address(self.selected);
+                if back {
+                    self.tools.forward.push(current);
+                } else {
+                    self.tools.back.push(current);
+                }
+                self.turn_page(page, ctx);
+                self.jump_to(topic);
                 break;
             }
         }
     }
-    pub(super) fn go_link(&mut self, url: &str) {
-        if let Some(id) = url.strip_prefix('#') {
-            if let Some(i) = self.work.doc.topics.iter().position(|t| t.id() == id) {
-                self.tools
-                    .back
-                    .push(self.work.doc.topics[self.selected].id().to_string());
-                self.tools.forward.clear();
-                self.jump_to(i);
-            } else {
-                self.notice = Some("Topic not found".into());
-            }
+    pub(super) fn go_internal(&mut self, address: &str, ctx: &egui::Context) {
+        if let Some((page, topic)) = self.resolve_address(address) {
+            self.tools.back.push(self.topic_address(self.selected));
+            self.tools.forward.clear();
+            self.turn_page(page, ctx);
+            self.jump_to(topic);
         } else {
-            self.follow_link(url);
+            self.notice = Some("Topic not found".into());
         }
     }
     #[cfg(not(target_os = "android"))]
@@ -234,14 +264,12 @@ impl BigThoughts {
         let mut apply = false;
         egui::Modal::new(egui::Id::unique("map-password")).show(ctx, |ui| {
             ui.heading(if unlock { "Unlock map" } else { "Set password" });
-            let first = ui.add(
+            modal_field(
+                ui,
                 egui::TextEdit::singleline(&mut self.tools.a)
                     .password(true)
                     .hint_text("Password"),
             );
-            if self.tools.a.is_empty() && !ctx.text_edit_focused() {
-                first.request_focus();
-            }
             if !unlock {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.tools.b)
@@ -249,14 +277,7 @@ impl BigThoughts {
                         .hint_text("Confirm password"),
                 );
             }
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                if !unlock && self.work.password.is_some() && ui.button("Remove password").clicked()
-                {
-                    remove = true;
-                }
+            modal_actions(ui, |ui| {
                 let valid = !self.tools.a.is_empty() && (unlock || self.tools.a == self.tools.b);
                 apply = ui
                     .add_enabled(
@@ -265,6 +286,10 @@ impl BigThoughts {
                     )
                     .clicked()
                     || (valid && ctx.input(|i| i.key_pressed(Key::Enter)));
+                remove = !unlock
+                    && self.work.password.is_some()
+                    && ui.button("Remove password").clicked();
+                close |= ui.button("Cancel").clicked();
             });
         });
         if close || apply || remove {
@@ -303,6 +328,7 @@ impl BigThoughts {
         let mut apply = false;
         let mut remove = false;
         let mut play = false;
+        let mut pick_link = false;
         let Tools {
             data: v,
             a,
@@ -318,14 +344,12 @@ impl BigThoughts {
                 .max_height((ctx.content_rect().height() - 160.).max(90.))
                 .show(ui, |ui| match kind {
                     "Hyperlink" => {
-                        ui.text_edit_singleline(a);
-                        egui::ComboBox::from_label("Topic")
-                            .selected_text("Internal link")
-                            .show_ui(ui, |ui| {
-                                for t in &d.topics {
-                                    ui.selectable_value(a, format!("#{}", t.id()), &t.title);
-                                }
-                            });
+                        let field = modal_field(
+                            ui,
+                            egui::TextEdit::singleline(a).desired_width(f32::INFINITY),
+                        );
+                        apply = field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+                        pick_link = ui.button("Internal link").clicked();
                     }
                     "Relationship" => {
                         edge(ui, v);
@@ -345,7 +369,7 @@ impl BigThoughts {
                     }
                     "Find and replace" => {
                         ui.label("Find");
-                        ui.text_edit_singleline(a);
+                        modal_field(ui, egui::TextEdit::singleline(a));
                         ui.label("Replace with");
                         ui.text_edit_singleline(b);
                         flag(ui, v, "notes", "Include notes");
@@ -417,10 +441,7 @@ impl BigThoughts {
                     _ => {}
                 });
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
+            modal_actions(ui, |ui| {
                 if ui
                     .add_enabled(
                         kind != "Find and replace" || !a.is_empty(),
@@ -434,21 +455,21 @@ impl BigThoughts {
                 {
                     apply = true;
                 }
+                close |= ui.button("Cancel").clicked();
             });
         });
-        if apply {
+        if pick_link {
+            self.start_jump_link(true);
+            close = true;
+        } else if apply && kind == "Hyperlink" {
+            let address = std::mem::take(a);
+            self.set_hyperlink(&address);
+            close = true;
+        } else if apply {
             let (value, i, a, b) = (v.take(), *index, std::mem::take(a), std::mem::take(b));
             self.snapshot();
             let d = &mut self.work.doc;
             match kind {
-                "Hyperlink" => {
-                    let t = &mut d.topics[self.selected];
-                    if a.trim().is_empty() {
-                        t.fields.remove("link");
-                    } else {
-                        t.fields.insert("link".into(), json!(a.trim()));
-                    }
-                }
                 "Relationship" => {
                     if remove {
                         d.links.remove(i);
@@ -519,7 +540,7 @@ impl BigThoughts {
             for (name, back) in [("Back", true), ("Forward", false)] {
                 if ui.button(name).clicked() {
                     ui.close();
-                    self.history_jump(back);
+                    self.history_jump(back, ui.ctx());
                 }
             }
         });

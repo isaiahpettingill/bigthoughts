@@ -159,7 +159,7 @@ impl BigThoughts {
                     }
                 });
             ui.separator();
-            ui.horizontal(|ui| {
+            modal_actions(ui, |ui| {
                 import = ui.button("Import font…").clicked();
                 close = ui.button("Cancel").clicked();
             });

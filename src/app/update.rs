@@ -403,10 +403,7 @@ impl Updater {
                     "Release notes",
                     format!("https://github.com/{REPO}/releases/tag/{}", r.tag),
                 );
-                ui.horizontal(|ui| {
-                    if ui.button("Later").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                        self.available = None;
-                    }
+                modal_actions(ui, |ui| {
                     let image = running_appimage();
                     let download = r.asset == IMAGE && image.is_none();
                     if ui
@@ -428,6 +425,9 @@ impl Updater {
                             Ok(None) => {}
                             Err(e) => self.error = Some(e),
                         }
+                    }
+                    if ui.button("Later").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        self.available = None;
                     }
                 });
             } else {

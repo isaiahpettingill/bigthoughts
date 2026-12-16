@@ -12,6 +12,31 @@ use std::{
     time::Duration,
 };
 
+// Declare the primary button first: it sits at the right edge of the form.
+fn modal_actions<R>(ui: &mut Ui, buttons: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        vec2(
+            ui.min_rect().width().max(240.).min(ui.available_width()),
+            ui.spacing().interact_size.y,
+        ),
+        egui::Layout::right_to_left(egui::Align::Center),
+        buttons,
+    )
+    .inner
+}
+
+fn modal_field(ui: &mut Ui, field: egui::TextEdit<'_>) -> egui::Response {
+    let mut out = field.show(ui);
+    if !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) {
+        out.response.request_focus();
+        out.state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::select_all(&out.galley)));
+        out.state.store(ui.ctx(), out.response.id);
+    }
+    out.response.response
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dock {
     Style,
@@ -523,7 +548,7 @@ pub struct BigThoughts {
     page_rename: Option<(usize, String)>,
     page_delete: Option<String>,
     page_tab_focus: Option<(egui::Id, String)>,
-    jump_source: Option<(String, String)>,
+    jump_source: Option<book::LinkSource>,
     summary: Option<(std::time::Instant, book::Stats)>,
     #[cfg(not(target_os = "android"))]
     print_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -1209,6 +1234,12 @@ impl BigThoughts {
             }
             return;
         }
+        if self.jump_source.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.jump_source = None;
+            return;
+        }
         if self.draft.is_none() && !ctx.text_edit_focused() {
             if self.page_tab_delete(ctx) {
                 return;
@@ -1362,7 +1393,7 @@ impl BigThoughts {
                 self.tools.fit = true;
                 return;
             }
-            "Back" | "Forward" => return self.history_jump(command == "Back"),
+            "Back" | "Forward" => return self.history_jump(command == "Back", ctx),
             "Hyperlink" => return self.tool_open("Hyperlink", 0),
             "Find and replace" => return self.tool_open("Find and replace", 0),
             "Find" => return self.popup(Panel::Find),
@@ -1793,7 +1824,7 @@ impl BigThoughts {
                 }
                 ui.hyperlink_to("CeTZ gallery", "https://cetz-package.github.io/");
             });
-            ui.button("Close").clicked()
+            modal_actions(ui, |ui| ui.button("Close").clicked())
         });
         if dialog.inner || dialog.should_close() {
             self.markup_help = false;
@@ -1961,7 +1992,7 @@ impl BigThoughts {
             ui.close();
         }
         if ui.button("Jump link to topic…").clicked() {
-            self.start_jump_link();
+            self.start_jump_link(false);
             ui.close();
         }
         if self.work.doc.topics[self.selected]
@@ -1976,6 +2007,10 @@ impl BigThoughts {
             ui.close();
         }
         self.structure_menu(ui);
+        if ui.button("Copy topic address").clicked() {
+            ui.ctx().copy_text(self.topic_address(export_topic));
+            ui.close();
+        }
         if ui.button("Hyperlink…").clicked() {
             ui.close();
             self.tool_open("Hyperlink", 0);
@@ -1986,7 +2021,7 @@ impl BigThoughts {
             && ui.button("Open hyperlink").clicked()
         {
             ui.close();
-            self.go_link(&url);
+            self.follow_link(&url, ui.ctx());
         }
         self.geometry_menu(ui, "Shape", "shape", levels::SHAPES);
         if self.selected != 0
@@ -2182,6 +2217,12 @@ impl BigThoughts {
                         self.view.fit = true;
                     }
                     ui.add_space(if compact { 5. } else { 18. });
+                    if (self.link_from.is_some() || self.jump_source.is_some())
+                        && ui.button("Cancel link").clicked()
+                    {
+                        self.link_from = None;
+                        self.jump_source = None;
+                    }
                     ui.add_sized(
                         [(ui.available_width() - 95.).max(25.).min(535.), 21.],
                         egui::Label::new(egui::RichText::new(&summary).weak()).truncate(),
@@ -2205,12 +2246,6 @@ impl BigThoughts {
                             && !self.sync.status.is_empty()
                         {
                             ui.weak(&self.sync.status);
-                        }
-                        if (self.link_from.is_some() || self.jump_source.is_some())
-                            && ui.button("Cancel link").clicked()
-                        {
-                            self.link_from = None;
-                            self.jump_source = None;
                         }
                     });
                 });
@@ -2283,7 +2318,7 @@ impl BigThoughts {
                     }
                     for link in links {
                         if ui.link(&link).clicked() {
-                            self.follow_link(&link);
+                            self.follow_link(&link, ui.ctx());
                         }
                     }
                 });
@@ -2337,9 +2372,9 @@ impl BigThoughts {
             }
         }
     }
-    fn follow_link(&mut self, link: &str) {
+    fn follow_link(&mut self, link: &str, ctx: &egui::Context) {
         if link.starts_with('#') {
-            self.go_link(link);
+            self.go_internal(link, ctx);
         } else if link.starts_with("https://") || link.starts_with("http://") {
             #[cfg(target_os = "android")]
             self.android_url(link);
@@ -3070,7 +3105,7 @@ impl BigThoughts {
                 l.near(world, 7. / camera.zoom) || l.mid.distance(world) < 11. / camera.zoom
             })
         };
-        if response.drag_started() && !self.pinching {
+        if response.drag_started() && !self.pinching && self.jump_source.is_none() {
             let start = ctx
                 .input(|i| i.pointer.press_origin())
                 .unwrap_or(r.center());
@@ -3171,7 +3206,9 @@ impl BigThoughts {
                 }
             }
         }
-        let clicked = response.clicked() && !self.pinching;
+        let picking = self.jump_source.is_some() && !presenting;
+        let pick = picking && response.clicked() && !self.pinching;
+        let clicked = response.clicked() && !self.pinching && !picking;
         let z = self.view.zoom;
         // On desktop the canvas itself is a type-to-edit destination, even
         // before there is a TextEdit to advertise an IME cursor.
@@ -3215,9 +3252,6 @@ impl BigThoughts {
         let mut follow_inline = None;
         let mut jump_hit = None;
         let mut toggle_inline_task = None;
-        if self.jump_source.is_some() && hover {
-            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
         let link_pointer = pointer.filter(|_| {
             !presenting
                 && !self.pinching
@@ -3346,7 +3380,7 @@ impl BigThoughts {
                 );
             }
             let mut body = canvas::content(rc, canvas::shape(&self.work.doc, &t), z);
-            if sel && n.i == self.selected && !editing && !t.title.is_empty() {
+            if !picking && sel && n.i == self.selected && !editing && !t.title.is_empty() {
                 let point = rc.right_bottom() + vec2(3., 3.);
                 let handle =
                     Rect::from_center_size(point, Vec2::splat(if is_touch { 25. } else { 12. }));
@@ -3393,7 +3427,7 @@ impl BigThoughts {
                         taken = true;
                     }
                 }
-                if sel && !editing {
+                if !picking && sel && !editing {
                     let c = highlight;
                     p.rect_stroke(img, 2., Stroke::new(1., c), egui::StrokeKind::Outside);
                     let handle = Rect::from_center_size(
@@ -3509,7 +3543,7 @@ impl BigThoughts {
                 p.circle_filled(b.center(), 10., surface);
                 paint_icon(&mut self.icons, &p, "link", b.shrink(2.), c);
                 if clicked && pointer.is_some_and(|pos| b.expand(4.).contains(pos)) {
-                    follow = Some(url.to_owned());
+                    follow = Some((n.i, url.to_owned()));
                     taken = true;
                 }
             }
@@ -3699,7 +3733,7 @@ impl BigThoughts {
                         Stroke::new(1., n.color),
                     );
                 }
-                if clicked
+                if (clicked || (pick && hit.is_none()))
                     && pointer
                         .is_some_and(|pos| pos.distance(center) < if is_touch { 16. } else { 9. })
                 {
@@ -3709,6 +3743,21 @@ impl BigThoughts {
             }
         }
         self.playing.retain(|id, _| live.contains(id));
+        if picking && hover {
+            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            if let Some(n) = layout.nodes.iter().find(|n| Some(n.i) == hit) {
+                p.rect_stroke(
+                    self.view.rect(r, n.rect).expand(4.),
+                    7.,
+                    Stroke::new(2.5, highlight),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        if pick && let Some(i) = hit {
+            self.finish_jump_link(i, &ctx);
+            return;
+        }
         // Finish painting the old layout before a drop can reorder its topic
         // indices. If egui has no passes left, it still presents a complete map.
         if response.drag_stopped()
@@ -3761,11 +3810,13 @@ impl BigThoughts {
         }
         if let Some((from, url)) = follow_inline {
             self.select(from);
-            self.go_link(&url);
+            self.follow_link(&url, &ctx);
             return;
         }
-        if let Some(url) = follow {
-            self.go_link(&url);
+        if let Some((from, url)) = follow {
+            self.select(from);
+            self.follow_link(&url, &ctx);
+            return;
         }
         if let Some(i) = note_hit {
             self.select(i);
@@ -3831,9 +3882,6 @@ impl BigThoughts {
                 self.outline_active = false;
             }
             if let Some(i) = hit {
-                if self.finish_jump_link(i) {
-                    return;
-                }
                 self.select_more(i, ctx.input(|i| i.modifiers.shift || i.modifiers.command));
                 if response.double_clicked() {
                     self.edit();
@@ -4176,7 +4224,7 @@ impl eframe::App for BigThoughts {
             egui::Modal::new(egui::Id::unique("notice")).show(&ctx, |ui| {
                 ui.set_max_width(400.);
                 ui.label(msg);
-                if ui.button("OK").clicked() {
+                if modal_actions(ui, |ui| ui.button("OK").clicked()) {
                     self.notice = None;
                 }
             });
@@ -4187,25 +4235,25 @@ impl eframe::App for BigThoughts {
                 ui.heading("Save changes?");
                 ui.label(self.work.label());
                 ui.add_space(8.);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        #[cfg(not(target_os = "android"))]
-                        if matches!(action, Action::ApplyUpdate) {
-                            self.updater.cancel();
+                modal_actions(ui, |ui| {
+                    if ui.button("Save").clicked() {
+                        self.save(false);
+                        if !cfg!(target_os = "android") && !self.work.dirty && !self.work.unsaved {
+                            self.pending = None;
+                            self.action(action.clone(), &ctx);
                         }
-                        self.pending = None;
                     }
                     if ui.button("Discard").clicked() {
                         self.pending = None;
                         self.work.dirty = false;
                         self.action(action.clone(), &ctx);
                     }
-                    if ui.button("Save").clicked() {
-                        self.save(false);
-                        if !cfg!(target_os = "android") && !self.work.dirty && !self.work.unsaved {
-                            self.pending = None;
-                            self.action(action, &ctx);
+                    if ui.button("Cancel").clicked() {
+                        #[cfg(not(target_os = "android"))]
+                        if matches!(action, Action::ApplyUpdate) {
+                            self.updater.cancel();
                         }
+                        self.pending = None;
                     }
                 });
             });

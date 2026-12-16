@@ -71,6 +71,12 @@ fn history_shares_unchanged_records_across_edits_and_insertions() {
     assert_eq!(second.restore(), doc);
 }
 
+pub(super) struct LinkSource {
+    page: String,
+    topic: String,
+    hyperlink: bool,
+}
+
 pub(super) type History = (Vec<Edit>, Vec<Edit>);
 pub(super) enum Edit {
     Topic(Snapshot, usize, usize),
@@ -169,7 +175,7 @@ impl BigThoughts {
         if self
             .jump_source
             .as_ref()
-            .is_some_and(|(page, _)| page == id)
+            .is_some_and(|source| source.page == id)
         {
             self.jump_source = None;
         }
@@ -272,10 +278,11 @@ impl BigThoughts {
         let dialog = egui::Modal::new(egui::Id::unique("delete map page")).show(ctx, |ui| {
             ui.heading("Delete page?");
             ui.label(name);
-            ui.horizontal(|ui| (ui.button("Cancel").clicked(), ui.button("Delete").clicked()))
-                .inner
+            modal_actions(ui, |ui| {
+                (ui.button("Delete").clicked(), ui.button("Cancel").clicked())
+            })
         });
-        let (cancel, delete) = dialog.inner;
+        let (delete, cancel) = dialog.inner;
         if !cancel
             && (delete
                 || (dialog.is_top_modal
@@ -374,12 +381,18 @@ impl BigThoughts {
         let mut applied = false;
         let mut cancel = false;
         let dialog = egui::Modal::new(egui::Id::unique("rename map page")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.).clamp(180., 280.));
             ui.heading("Rename page");
-            ui.add(egui::TextEdit::singleline(&mut name).char_limit(80));
-            ui.horizontal(|ui| {
-                applied = ui
-                    .add_enabled(!name.trim().is_empty(), egui::Button::new("Rename"))
-                    .clicked();
+            let field = modal_field(
+                ui,
+                egui::TextEdit::singleline(&mut name)
+                    .char_limit(80)
+                    .desired_width(f32::INFINITY),
+            );
+            let valid = !name.trim().is_empty();
+            modal_actions(ui, |ui| {
+                applied = ui.add_enabled(valid, egui::Button::new("Rename")).clicked()
+                    || (valid && field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)));
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -392,16 +405,27 @@ impl BigThoughts {
             self.page_rename = Some((i, name));
         }
     }
-    pub(super) fn start_jump_link(&mut self) {
+    pub(super) fn topic_address(&self, i: usize) -> String {
+        format!("#{}/{}", self.work.pages.id(), self.work.doc.topics[i].id())
+    }
+    pub(super) fn start_jump_link(&mut self, hyperlink: bool) {
         self.commit();
         self.link_from = None;
-        self.jump_source = Some((
-            self.work.pages.id().into(),
-            self.work.doc.topics[self.selected].id().into(),
-        ));
+        self.tools.bend = None;
+        self.drag = None;
+        self.jump_source = Some(LinkSource {
+            page: self.work.pages.id().into(),
+            topic: self.work.doc.topics[self.selected].id().into(),
+            hyperlink,
+        });
     }
-    pub(super) fn finish_jump_link(&mut self, target: usize) -> bool {
-        let Some((page, id)) = self.jump_source.take() else {
+    pub(super) fn finish_jump_link(&mut self, target: usize, ctx: &egui::Context) -> bool {
+        let Some(LinkSource {
+            page,
+            topic: id,
+            hyperlink,
+        }) = self.jump_source.take()
+        else {
             return false;
         };
         let to_page = self.work.pages.id().to_owned();
@@ -412,6 +436,18 @@ impl BigThoughts {
         let Some(index) = self.work.pages.find(&page) else {
             return true;
         };
+        if hyperlink {
+            let address = self.topic_address(target);
+            // Apply on the source page so undo and redo belong to that page.
+            self.turn_page(index, ctx);
+            if let Some(source) = self.work.doc.topics.iter().position(|t| t.id() == id) {
+                self.selected = source;
+                self.set_hyperlink(&address);
+                self.reveal = true;
+            }
+            ctx.request_repaint();
+            return true;
+        }
         if index == self.work.pages.active {
             self.snapshot();
         } else {

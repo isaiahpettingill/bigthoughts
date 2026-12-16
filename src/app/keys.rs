@@ -304,15 +304,15 @@ impl Keys {
                 ui.label(&self.message);
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            modal_actions(ui, |ui| {
+                if ui.button("Done").clicked() {
+                    self.open = false;
+                    self.editing = None;
+                }
                 if ui.button("Reset defaults").clicked() {
                     self.bindings = Self::defaults();
                     self.editing = None;
                     self.persist();
-                }
-                if ui.button("Done").clicked() {
-                    self.open = false;
-                    self.editing = None;
                 }
             });
         });

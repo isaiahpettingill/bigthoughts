@@ -177,7 +177,7 @@ impl BigThoughts {
                 o.cursor = 0;
             }
             if o.kind == Panel::Capture {
-                enter |= ui.button("Add").clicked();
+                enter |= modal_actions(ui, |ui| ui.button("Add").clicked());
                 if enter && !o.query.trim().is_empty() {
                     self.snapshot();
                     self.focus = 0;

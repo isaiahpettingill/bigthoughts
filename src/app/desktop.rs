@@ -176,15 +176,17 @@ impl BigThoughts {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("remote")).show(ctx, |ui| {
                 ui.heading("Git origin");
-                ui.add(egui::TextEdit::singleline(url).desired_width(335.));
-                ui.horizontal(|ui| {
-                    close = ui.button("Cancel").clicked();
-                    if ui.button("Connect").clicked() {
+                let field = modal_field(ui, egui::TextEdit::singleline(url).desired_width(335.));
+                modal_actions(ui, |ui| {
+                    if ui.button("Connect").clicked()
+                        || (field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)))
+                    {
                         close = true;
                         if let Err(e) = git::connect(self.work.path.parent().unwrap(), url) {
                             self.notice = Some(e);
                         }
                     }
+                    close |= ui.button("Cancel").clicked();
                 });
             });
             if close {
@@ -248,7 +250,7 @@ impl BigThoughts {
                                 ui.label("Relationships changed");
                             }
                         });
-                    ui.horizontal_wrapped(|ui| {
+                    modal_actions(ui, |ui| {
                         restore = ui.button("Restore map").clicked();
                         single = ui
                             .add_enabled(
@@ -258,7 +260,7 @@ impl BigThoughts {
                             .clicked();
                     });
                 }
-                close |= ui.button("Close").clicked();
+                close |= modal_actions(ui, |ui| ui.button("Close").clicked());
             });
             if (restore || single)
                 && let Some(old) = self.sync.preview.take()
@@ -354,14 +356,14 @@ impl BigThoughts {
                         }
                     });
                 ui.separator();
-                ui.horizontal(|ui| {
-                    cancel = ui.button("Cancel").clicked();
+                modal_actions(ui, |ui| {
                     apply = ui
                         .add_enabled(
                             review.choices.iter().all(Option::is_some),
                             egui::Button::new("Merge and sync"),
                         )
                         .clicked();
+                    cancel = ui.button("Cancel").clicked();
                 });
             });
             if cancel {

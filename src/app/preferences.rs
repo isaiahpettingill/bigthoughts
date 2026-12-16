@@ -204,7 +204,8 @@ impl ApiForm {
             || (self.enabled && api.server.is_none());
         ui.horizontal(|ui| {
             ui.label("Port");
-            ui.add(
+            modal_field(
+                ui,
                 egui::TextEdit::singleline(&mut self.port)
                     .desired_width(74.)
                     .char_limit(5),
@@ -276,7 +277,7 @@ impl BigThoughts {
                 form.show(ui, &mut self.api);
             }
             ui.separator();
-            let close = ui.button("Close").clicked();
+            let close = modal_actions(ui, |ui| ui.button("Close").clicked());
             (close, shortcuts)
         });
         let (close, shortcuts) = dialog.inner;

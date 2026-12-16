@@ -693,6 +693,11 @@ impl Writer {
                         editor = editor.layouter(&mut layout);
                     }
                     let out = editor.show(ui);
+                    if self.active.is_none()
+                        && !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id()))
+                    {
+                        out.response.request_focus();
+                    }
                     if !self.source {
                         math_edit::paint(
                             ui,
@@ -907,7 +912,7 @@ impl BigThoughts {
                 self.save(false);
             }
             if let Some(url) = link {
-                self.follow_link(&url);
+                self.follow_link(&url, ctx);
             }
         }
     }

@@ -155,6 +155,11 @@ impl BigThoughts {
                             pick = Some((i, row.double_clicked()));
                         }
                         row.context_menu(|ui| {
+                            if ui.button("Copy topic address").clicked() {
+                                ui.ctx()
+                                    .copy_text(format!("#{}/{}", self.work.pages.id(), t.id()));
+                                ui.close();
+                            }
                             if ui.button("Export with children…").clicked() {
                                 export = Some(i);
                                 ui.close();
@@ -177,7 +182,7 @@ impl BigThoughts {
             self.fold(i);
         }
         if let Some((i, edit)) = pick {
-            if self.finish_jump_link(i) {
+            if self.finish_jump_link(i, ui.ctx()) {
                 return;
             }
             self.jump_to(i);
