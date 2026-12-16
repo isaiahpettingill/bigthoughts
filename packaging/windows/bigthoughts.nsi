@@ -8,9 +8,11 @@ RequestExecutionLevel user
 !include "x64.nsh"
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "Win\COM.nsh"
 !define MUI_ABORTWARNING
 !define MUI_ICON "..\..\assets\bigthoughts.ico"
 !define MUI_UNICON "..\..\assets\bigthoughts.ico"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE ChooseInstallDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -51,10 +53,107 @@ Var UpdateMap
 Var UpdatePortable
 Var UpdateTemp
 Var TargetExe
+Var ExistingInstall
+Var LinkPath
+Var MatchesTarget
+
+Function ChooseInstallDirectory
+    ; A second run upgrades the registered installation, not a new directory.
+    ${If} $ExistingInstall != ""
+        Abort
+    ${EndIf}
+FunctionEnd
+
+; Only recognize shortcuts to this installation with no document or flags.
+; Never launch a shortcut or ask Explorer to resolve a missing target.
+Function CheckShortcut
+    StrCpy $MatchesTarget 0
+    IfFileExists "$LinkPath" 0 done
+    !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+    ${If} $0 P<> 0
+        ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+        ${If} $1 P<> 0
+            ${IPersistFile::Load} $1 '("$LinkPath",${STGM_READ}).r2'
+            ${If} $2 == 0
+                ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,0).r2'
+                ${If} $2 == 0
+                ${AndIf} $3 == $TargetExe
+                    ${IShellLink::GetArguments} $0 '(.r4,${NSIS_MAX_STRLEN}).r2'
+                    ${If} $2 == 0
+                    ${AndIf} $4 == ""
+                        StrCpy $MatchesTarget 1
+                    ${EndIf}
+                ${EndIf}
+            ${EndIf}
+            ${IUnknown::Release} $1 ""
+        ${EndIf}
+        ${IUnknown::Release} $0 ""
+    ${EndIf}
+    done:
+FunctionEnd
+
+Function EnsureStartMenuShortcut
+    ; Windows combines the shared and per-user Start menus. Never modify the shared one.
+    SetShellVarContext all
+    StrCpy $LinkPath "$SMPROGRAMS\BigThoughts.lnk"
+    SetShellVarContext current
+    StrCpy $5 0
+    ${If} $LinkPath != "$SMPROGRAMS\BigThoughts.lnk"
+        Call CheckShortcut
+        StrCpy $5 $MatchesTarget
+    ${EndIf}
+    StrCpy $LinkPath "$SMPROGRAMS\BigThoughts.lnk"
+    Call CheckShortcut
+    ${If} $5 == 1
+        ${If} $MatchesTarget == 1
+            Delete "$LinkPath"
+        ${EndIf}
+    ${ElseIf} $MatchesTarget != 1
+        ; Only create or repair a link. Leave a correct one unchanged on updates.
+        ClearErrors
+        CreateShortCut "$LinkPath" "$TargetExe"
+        IfErrors done
+    ${EndIf}
+    ; Clean up numbered copies and the nested Start menu layout, not portable apps.
+    FindFirst $6 $7 "$SMPROGRAMS\BigThoughts (*).lnk"
+    ${DoWhile} $7 != ""
+        StrCpy $LinkPath "$SMPROGRAMS\$7"
+        Call CheckShortcut
+        ${If} $MatchesTarget == 1
+            Delete "$LinkPath"
+        ${EndIf}
+        FindNext $6 $7
+    ${Loop}
+    FindClose $6
+    StrCpy $LinkPath "$STARTMENU\BigThoughts.lnk"
+    ${If} $LinkPath != "$SMPROGRAMS\BigThoughts.lnk"
+        Call CheckShortcut
+        ${If} $MatchesTarget == 1
+            Delete "$LinkPath"
+        ${EndIf}
+    ${EndIf}
+    StrCpy $LinkPath "$SMPROGRAMS\BigThoughts\BigThoughts.lnk"
+    Call CheckShortcut
+    ${If} $MatchesTarget == 1
+        Delete "$LinkPath"
+        RMDir "$SMPROGRAMS\BigThoughts"
+    ${EndIf}
+    ; Refresh Explorer's merged Programs listing without recreating the link.
+    System::Call 'shell32::SHChangeNotify(i 0x1000, i 5, w "$SMPROGRAMS", p 0)'
+    done:
+    ClearErrors
+FunctionEnd
 
 Function .onInit
     ${IfNot} ${RunningX64}
         Abort
+    ${EndIf}
+    ReadRegStr $0 HKCU "${UninstallKey}" "InstallLocation"
+    ${If} $0 != ""
+    ${AndIf} ${FileExists} "$0\bigthoughts.exe"
+    ${AndIf} ${FileExists} "$0\Uninstall.exe"
+        StrCpy $ExistingInstall $0
+        StrCpy $INSTDIR $0
     ${EndIf}
     IfSilent 0 init_done
     ${GetParameters} $0
@@ -169,7 +268,7 @@ Section "BigThoughts"
     File /oname=OPENCLIPART-CC0.txt "..\..\assets\openclipart\CC0.txt"
     File /oname=OPENCLIPART-SOURCES.tsv "..\..\assets\openclipart\catalog.tsv"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortCut "$SMPROGRAMS\BigThoughts.lnk" "$INSTDIR\bigthoughts.exe"
+    Call EnsureStartMenuShortcut
     WriteRegStr HKCU "${UninstallKey}" "DisplayName" "BigThoughts"
     WriteRegStr HKCU "${UninstallKey}" "DisplayIcon" "$INSTDIR\bigthoughts.exe"
     WriteRegStr HKCU "${UninstallKey}" "InstallLocation" "$INSTDIR"
@@ -193,7 +292,6 @@ Section "BigThoughts"
 SectionEnd
 
 Section "Uninstall"
-    Delete "$SMPROGRAMS\BigThoughts.lnk"
     Delete "$INSTDIR\bigthoughts.exe"
     Delete "$INSTDIR\LUCIDE-LICENSE.txt"
     Delete "$INSTDIR\STIX-OFL.txt"
@@ -209,6 +307,12 @@ Section "Uninstall"
     Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
+    ; An old uninstaller must not unregister a different, current installation.
+    ReadRegStr $0 HKCU "${UninstallKey}" "InstallLocation"
+    ${If} $0 != "$INSTDIR"
+        Return
+    ${EndIf}
+    Delete "$SMPROGRAMS\BigThoughts.lnk"
     DeleteRegKey HKCU "${UninstallKey}"
     !insertmacro UnregisterMapExtension ".bts"
     !insertmacro UnregisterMapExtension ".bigthoughts"
