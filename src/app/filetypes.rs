@@ -62,12 +62,24 @@ fn install_file(path: &Path, contents: &[u8]) -> io::Result<bool> {
 }
 
 fn install_registration(data: &Path, executable: &Path) -> io::Result<(bool, bool)> {
-    let desktop = desktop_entry(executable).ok_or_else(|| {
+    let mut desktop = desktop_entry(executable).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid desktop executable path",
         )
     })?;
+    // CachyOS Package Installer creates a menu launcher without a file
+    // argument. Keep our %f handler for file managers, but not a second icon.
+    if fs::read_to_string(data.join("applications/bigthoughts.desktop")).is_ok_and(|entry| {
+        entry.lines().any(|line| {
+            line.strip_prefix("X-CachyOS-PI-AppImage=")
+                .is_some_and(|path| Path::new(path) == executable)
+        }) && !entry
+            .lines()
+            .any(|line| matches!(line, "Hidden=true" | "NoDisplay=true"))
+    }) {
+        desktop.push_str("NoDisplay=true\n");
+    }
     let mime_changed = install_file(&data.join(format!("mime/packages/{ID}.xml")), MIME)?;
     install_file(
         &data.join(format!("icons/hicolor/256x256/apps/{ID}.png")),
@@ -130,6 +142,35 @@ mod tests {
             .collect();
         assert_eq!(globs, crate::workspace::MAP_EXTENSIONS);
         assert!(DESKTOP.contains(&format!("MimeType={};", types.attribute("type").unwrap())));
+    }
+
+    #[test]
+    fn cachyos_launcher_hides_only_the_matching_menu_entry() {
+        let data = tempfile::tempdir().unwrap();
+        let exe = Path::new("/home/test/Big Thoughts.AppImage");
+        let apps = data.path().join("applications");
+        let installer = apps.join("bigthoughts.desktop");
+        let ours = apps.join(format!("{ID}.desktop"));
+        install_registration(data.path(), exe).unwrap();
+        let original = fs::read_to_string(&ours).unwrap();
+        let launcher = format!("[Desktop Entry]\nX-CachyOS-PI-AppImage={}\n", exe.display());
+        fs::write(&installer, &launcher).unwrap();
+        assert_eq!(
+            install_registration(data.path(), exe).unwrap(),
+            (false, true)
+        );
+        assert_eq!(
+            fs::read_to_string(&ours).unwrap(),
+            format!("{original}NoDisplay=true\n")
+        );
+        assert_eq!(fs::read_to_string(&installer).unwrap(), launcher);
+        assert_eq!(
+            install_registration(data.path(), exe).unwrap(),
+            (false, false)
+        );
+        fs::write(&installer, launcher.replace("Big Thoughts", "Other")).unwrap();
+        install_registration(data.path(), exe).unwrap();
+        assert_eq!(fs::read_to_string(ours).unwrap(), original);
     }
 
     #[test]
