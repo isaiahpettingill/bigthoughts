@@ -24,19 +24,41 @@ fn roots(d: &Document, main: usize, extra: &HashSet<String>) -> Vec<Range<usize>
     }
     ranges
 }
+fn tree_text(forest: &Document) -> String {
+    let mut text = String::new();
+    let mut guides: Vec<&str> = Vec::new();
+    for (i, topic) in forest.topics.iter().enumerate() {
+        if i != 0 {
+            text.push('\n');
+        }
+        guides.truncate(topic.depth.saturating_sub(1));
+        if topic.depth > 0 {
+            let more = forest
+                .topics
+                .get(forest.branch_end(i))
+                .is_some_and(|next| next.depth == topic.depth);
+            text.extend(guides.iter().copied());
+            text.push_str(if more { "├── " } else { "└── " });
+            guides.push(if more { "│   " } else { "    " });
+        }
+        let mut lines = topic.title.split('\n');
+        text.push_str(lines.next().unwrap());
+        for line in lines {
+            text.push('\n');
+            text.extend(guides.iter().copied());
+            text.push_str(line);
+        }
+    }
+    text.replace("\r\n", "\n")
+}
+
 fn capture(d: &Document, ranges: &[Range<usize>]) -> Clip {
     let mut forest = Document::default();
-    let mut text = String::new();
     let mut ids = HashSet::new();
     for range in ranges {
         for topic in &d.topics[range.clone()] {
             let mut t = topic.clone();
             t.depth -= d.topics[range.start].depth;
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&"\t".repeat(t.depth));
-            text.push_str(&t.title);
             ids.insert(topic.id());
             forest.topics.push(t);
         }
@@ -58,7 +80,7 @@ fn capture(d: &Document, ranges: &[Range<usize>]) -> Clip {
         .cloned()
         .collect();
     Clip {
-        text: text.replace("\r\n", "\n"),
+        text: tree_text(&forest),
         forest,
         source: None,
         page: String::new(),
@@ -145,16 +167,35 @@ fn insert(
     }
     d.topics.splice(at..at, forest.topics);
 }
+// Recover the hierarchy even after a trip through a plain-text editor.
+fn tree_line(mut line: &str) -> Option<(usize, &str)> {
+    let mut depth = 1;
+    while let Some(rest) = line
+        .strip_prefix("│   ")
+        .or_else(|| line.strip_prefix("    "))
+    {
+        depth += 1;
+        line = rest;
+    }
+    let title = line
+        .strip_prefix("├── ")
+        .or_else(|| line.strip_prefix("└── "))?;
+    Some((depth, title))
+}
+
 fn outline(text: &str) -> Document {
     let mut d = Document::default();
     let mut last = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()).take(10000) {
-        let indent = line
-            .chars()
-            .take_while(|c| c.is_whitespace())
-            .map(|c| if c == '\t' { 2 } else { 1 })
-            .sum::<usize>()
-            / 2;
+        let (indent, line) = tree_line(line).unwrap_or_else(|| {
+            let indent = line
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .map(|c| if c == '\t' { 2 } else { 1 })
+                .sum::<usize>()
+                / 2;
+            (indent, line)
+        });
         let depth = indent.min(last).min(120);
         last = depth + 1;
         let title = line.trim();
@@ -482,6 +523,22 @@ mod tests {
                 Placement::Child.slot(&doc, 0)
             );
         }
+    }
+
+    #[test]
+    fn clipboard_tree_tracks_ancestor_siblings_and_selected_roots() {
+        let d = outline("Map\n\tA\n\t\tB\n\t\t\tC\n\t\tD\n\t\t\tE\n\tF\n\t\tG");
+        let clip = capture(&d, &[1..6, 6..8]);
+        assert_eq!(clip.text, "A\n├── B\n│   └── C\n└── D\n    └── E\nF\n└── G");
+        assert_eq!(tree_text(&outline(&clip.text)), clip.text);
+        assert_eq!(capture(&d, &[3..4]).text, "C");
+        let mut d = d;
+        d.topics[2].title = "B\r\ncontinued".into();
+        assert!(
+            capture(&d, &[1..6])
+                .text
+                .contains("├── B\n│   continued\n│   └── C")
+        );
     }
 
     #[test]
