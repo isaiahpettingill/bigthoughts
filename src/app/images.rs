@@ -143,7 +143,7 @@ fn clipboard_png_preserves_transparency_and_checks_dimensions() {
     assert!(clipboard_png(&too_wide).is_err());
 }
 
-fn clipboard_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
+pub(super) fn clipboard_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
     use image::{
         ExtendedColorType, ImageEncoder,
         codecs::png::{CompressionType, FilterType, PngEncoder},
@@ -174,20 +174,9 @@ fn clipboard_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-pub(super) fn svg_markup(text: &str) -> bool {
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    text.starts_with("<svg ")
-        || text.starts_with("<svg>")
-        || text.starts_with("<svg\n")
-        || text.starts_with("<?xml") && text.contains("<svg")
-}
-
 fn validate_clipboard_image(bytes: &[u8], ext: &str) -> Result<(), String> {
     if bytes.len() as u64 > media::MAX_FILE {
         return Err("Clipboard image exceeds the file size limit".into());
-    }
-    if ext == "svg" {
-        return media::svg_check(bytes);
     }
     let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
     if !matches!(
@@ -227,9 +216,14 @@ impl BigThoughts {
         ext: &str,
         placement: Option<Placement>,
     ) {
-        let file = validate_clipboard_image(bytes, ext).and_then(|()| {
-            media::copy_into(&self.work.path, &format!("pasted-image.{ext}"), bytes)
-        });
+        let file = if ext == "svg" {
+            media::clipboard_svg(bytes)
+                .and_then(|svg| media::copy_into(&self.work.path, "pasted-image.svg", &svg))
+        } else {
+            validate_clipboard_image(bytes, ext).and_then(|()| {
+                media::copy_into(&self.work.path, &format!("pasted-image.{ext}"), bytes)
+            })
+        };
         match file {
             Ok(path) if self.writer.is_some() => {
                 self.writer.as_mut().unwrap().paste_image(ctx, &path)

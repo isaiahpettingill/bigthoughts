@@ -136,6 +136,10 @@ pub fn png_texture(ctx: &egui::Context, name: &str, img: &[u8], w: u32, h: u32) 
     )
 }
 pub(crate) fn svg_check(data: &[u8]) -> Result<()> {
+    check_svg_source(data, false).map(|_| ())
+}
+
+fn check_svg_source(data: &[u8], flatten_styles: bool) -> Result<roxmltree::Document<'_>> {
     if data.len() > 4 * 1024 * 1024 {
         return Err("SVG is too large".into());
     }
@@ -149,10 +153,12 @@ pub(crate) fn svg_check(data: &[u8]) -> Result<()> {
         if i >= 12_000 {
             return Err("SVG element limit exceeded".into());
         }
+        let tag = n.tag_name().name().to_ascii_lowercase();
         if matches!(
-            n.tag_name().name().to_ascii_lowercase().as_str(),
-            "script" | "foreignobject" | "animate" | "animatetransform" | "set" | "style" | "image"
-        ) {
+            tag.as_str(),
+            "script" | "foreignobject" | "animate" | "animatetransform" | "set" | "image"
+        ) || (tag == "style" && !flatten_styles)
+        {
             return Err("SVG contains an active or unsupported element".into());
         }
         for a in n.attributes() {
@@ -167,8 +173,99 @@ pub(crate) fn svg_check(data: &[u8]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(doc)
 }
+
+// Skip only XML preamble material, not arbitrary prose containing an SVG.
+fn svg_root(mut s: &str) -> Option<&str> {
+    s = s.trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t']);
+    loop {
+        let end = if s.starts_with("<?") {
+            "?>"
+        } else if s.starts_with("<!--") {
+            "-->"
+        } else if s.starts_with("<!DOCTYPE svg") {
+            ">"
+        } else {
+            break;
+        };
+        s = s.split_once(end)?.1.trim_start();
+    }
+    let tail = s.strip_prefix("<svg")?;
+    tail.starts_with([' ', '\t', '\r', '\n', '>', '/'])
+        .then_some(s)
+}
+
+pub(crate) fn svg_markup(s: &str) -> bool {
+    svg_root(s).is_some()
+        || s.starts_with("data:image/svg+xml,")
+        || s.starts_with("data:image/svg+xml;")
+}
+
+pub(crate) fn clipboard_svg(bytes: &[u8]) -> Result<Vec<u8>> {
+    use base64::Engine;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("SVG is too large".into());
+    }
+    let mut text = std::str::from_utf8(bytes)
+        .map_err(err)?
+        .trim_matches('\0')
+        .trim();
+    let decoded;
+    if let Some(uri) = text.strip_prefix("data:image/svg+xml") {
+        let (parameters, payload) = uri.split_once(',').ok_or("Invalid SVG data URL")?;
+        let data = percent_encoding::percent_decode_str(payload).collect::<Vec<_>>();
+        decoded = if parameters.ends_with(";base64") {
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(err)?
+        } else {
+            data
+        };
+        text = std::str::from_utf8(&decoded).map_err(err)?;
+    }
+    let source = svg_root(text).ok_or("Expected an SVG image")?;
+    let doc = check_svg_source(source.as_bytes(), true)?;
+    let namespaced;
+    let source = if doc.root_element().tag_name().namespace().is_none() {
+        namespaced = source.replacen("<svg", r#"<svg xmlns="http://www.w3.org/2000/svg""#, 1);
+        &namespaced
+    } else {
+        source
+    };
+    // Freeze CSS and glyphs as portable vectors before storing the image.
+    Ok(crate::drawing::static_svg(source)?.svg.as_bytes().to_vec())
+}
+
+#[test]
+fn svg_labels_survive_paste_and_preview_without_system_fonts() {
+    let xml = r#"<?xml version="1.0"?>
+        <!-- diagram -->
+        <!DOCTYPE svg>
+        <svg viewBox="0 0 160 40"><style>.label {fill: red; font-family: Arial, sans-serif}</style>
+        <text class="label" x="5" y="25">Token <tspan>A</tspan></text></svg>"#;
+    assert!(svg_markup(xml));
+    assert!(!svg_markup("Example: <svg></svg>"));
+    let bytes = clipboard_svg(xml.as_bytes()).unwrap();
+    svg_check(&bytes).unwrap();
+    let tree = resvg::usvg::Tree::from_data(&bytes, &Default::default()).unwrap();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(160, 40).unwrap();
+    resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
+    assert!(
+        pixmap
+            .pixels()
+            .iter()
+            .filter(|p| p.red() > 0 && p.green() == 0)
+            .count()
+            > 50
+    );
+    let old = r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40"><text y="25">Hello</text></svg>"#;
+    let tree = resvg::usvg::Tree::from_str(old, &crate::drawing::svg_options()).unwrap();
+    assert!(!tree.root().children().is_empty());
+    assert!(clipboard_svg(b"<svg><script/></svg>").is_err());
+    assert!(clipboard_svg(b"<svg><use href='file:///outside'/></svg>").is_err());
+}
+
 pub fn svg_texture(
     ctx: &egui::Context,
     name: &str,
@@ -176,8 +273,7 @@ pub fn svg_texture(
     limit: u32,
 ) -> Result<TextureHandle> {
     svg_check(bytes)?;
-    let tree =
-        resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).map_err(err)?;
+    let tree = resvg::usvg::Tree::from_data(bytes, &crate::drawing::svg_options()).map_err(err)?;
     let size = tree.size();
     let scale = limit as f32 / size.width().max(size.height());
     let w = (size.width() * scale).ceil().clamp(1., limit as f32) as u32;

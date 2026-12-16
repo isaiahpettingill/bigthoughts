@@ -438,18 +438,27 @@ fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
     if rendered.len() > 4 * 1024 * 1024 {
         return Err("Drawing is too large".into());
     }
+    static_svg(&rendered)
+}
+
+pub(crate) fn svg_options() -> resvg::usvg::Options<'static> {
     use resvg::usvg;
-    let opts = usvg::Options {
+    usvg::Options {
+        font_family: "Ubuntu".into(),
         fontdb: SVG_FONTS.clone(),
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
         },
         ..Default::default()
-    };
+    }
+}
+
+pub(crate) fn static_svg(rendered: &str) -> Result<Drawing, String> {
+    use resvg::usvg;
     // Re-serialize static paths only. No script, HTML, external files or links
     // survive into image previews or standalone exports.
-    let tree = usvg::Tree::from_str(&rendered, &opts).map_err(|e| e.to_string())?;
+    let tree = usvg::Tree::from_str(rendered, &svg_options()).map_err(|e| e.to_string())?;
     let svg = tree.to_string(&usvg::WriteOptions::default());
     crate::media::svg_check(svg.as_bytes())?;
     let size = [tree.size().width(), tree.size().height()];

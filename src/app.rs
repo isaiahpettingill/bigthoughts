@@ -1240,6 +1240,9 @@ impl BigThoughts {
             self.jump_source = None;
             return;
         }
+        if self.draft.is_some() && self.paste_editor_image(ctx) {
+            return;
+        }
         if self.draft.is_none() && !ctx.text_edit_focused() {
             if self.page_tab_delete(ctx) {
                 return;
@@ -1275,7 +1278,7 @@ impl BigThoughts {
             match event {
                 Some(egui::Event::Copy) => return self.copy_branches(ctx, "Copy"),
                 Some(egui::Event::Cut) => return self.copy_branches(ctx, "Cut"),
-                Some(egui::Event::Paste(s)) if images::svg_markup(&s) => {
+                Some(egui::Event::Paste(s)) if media::svg_markup(&s) => {
                     return self.paste_image_data(ctx, s.as_bytes(), "svg", Some(paste));
                 }
                 Some(egui::Event::Paste(s)) => return self.paste_branches(&s, paste),

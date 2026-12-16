@@ -880,14 +880,14 @@ impl BigThoughts {
             });
         }
     }
-    pub(super) fn writer_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn paste_editor_image(&mut self, ctx: &egui::Context) -> bool {
         let pasted = ctx.input_mut(|input| {
             input
                 .events
                 .iter()
                 .position(|e| match e {
                     egui::Event::PasteImage(_) => true,
-                    egui::Event::Paste(text) => images::svg_markup(text),
+                    egui::Event::Paste(text) => media::svg_markup(text),
                     _ => false,
                 })
                 .map(|i| input.events.remove(i))
@@ -897,8 +897,12 @@ impl BigThoughts {
             Some(egui::Event::Paste(svg)) => {
                 self.paste_image_data(ctx, svg.as_bytes(), "svg", None)
             }
-            _ => {}
+            _ => return false,
         }
+        true
+    }
+    pub(super) fn writer_dialog(&mut self, ctx: &egui::Context) {
+        self.paste_editor_image(ctx);
         if let Some(w) = &mut self.writer {
             let (done, save, link) = w.show(ctx, &mut self.icons, &self.drawings);
             if done || link.is_some() {

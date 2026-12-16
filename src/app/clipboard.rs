@@ -8,6 +8,38 @@ const FORMATS: &[(&str, &str)] = &[
     ("image/gif", "gif"),
 ];
 
+// Browsers may supply the SVG only in the HTML fragment alongside a PNG.
+// Never fetch remote URLs or interpret an entire copied web page as an image.
+fn html_svg(html: &str) -> Option<&str> {
+    let fragment = html
+        .split_once("<!--StartFragment-->")
+        .map_or(html, |(_, rest)| {
+            rest.split_once("<!--EndFragment-->")
+                .map_or(rest, |(s, _)| s)
+        })
+        .trim();
+    if fragment.starts_with("<svg") && fragment.ends_with("</svg>") {
+        return Some(fragment);
+    }
+    let img = fragment.strip_prefix("<img ")?.strip_suffix('>')?;
+    if img.contains('<') {
+        return None;
+    }
+    let (_, src) = img.split_once("src=")?;
+    let quote = src.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (url, _) = src[1..].split_once(quote)?;
+    url.starts_with("data:image/svg+xml").then_some(url)
+}
+
+#[test]
+fn browser_svg_fragment_is_self_contained() {
+    let html = r#"<html><!--StartFragment--><img src="data:image/svg+xml,%3Csvg%20width='40'%20height='30'%3E%3Ctext%20y='20'%3EA%3C/text%3E%3C/svg%3E"><!--EndFragment--></html>"#;
+    let url = html_svg(html).unwrap();
+    assert!(media::clipboard_svg(url.as_bytes()).is_ok());
+    assert!(html_svg(r#"<img src="https://example.org/diagram.svg">"#).is_none());
+    assert!(html_svg("<p>Prose</p><svg></svg>").is_none());
+}
+
 #[cfg(target_os = "linux")]
 fn mime_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
     use std::io::Read;
@@ -16,36 +48,63 @@ fn mime_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
         return None;
     }
     let types = get_mime_types(ClipboardType::Regular, Seat::Unspecified).ok()?;
-    let &(mime, ext) = FORMATS.iter().find(|(mime, _)| types.contains(*mime))?;
-    let (pipe, _) = get_contents(
-        ClipboardType::Regular,
-        Seat::Unspecified,
-        MimeType::Specific(mime),
-    )
-    .ok()?;
-    let mut bytes = Vec::new();
-    Some(
-        pipe.take(media::MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| (bytes, ext))
-            .map_err(|e| e.to_string()),
-    )
+    let offered = |mime: &str| {
+        types.iter().find(|t| {
+            t.split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .eq_ignore_ascii_case(mime)
+        })
+    };
+    let read = |mime: &str, limit| {
+        let (pipe, _) = get_contents(
+            ClipboardType::Regular,
+            Seat::Unspecified,
+            MimeType::Specific(mime),
+        )
+        .ok()?;
+        let mut bytes = Vec::new();
+        pipe.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
+    };
+    if let Some(bytes) = offered("image/svg+xml").and_then(|m| read(m, 4 * 1024 * 1024)) {
+        return Some(Ok((bytes, "svg")));
+    }
+    if let Some(html) = offered("text/html").and_then(|m| read(m, 16 * 1024 * 1024))
+        && let Ok(html) = std::str::from_utf8(&html)
+        && let Some(svg) = html_svg(html)
+    {
+        return Some(Ok((svg.as_bytes().to_vec(), "svg")));
+    }
+    for &(mime, ext) in &FORMATS[1..] {
+        if let Some(bytes) = offered(mime).and_then(|m| read(m, media::MAX_FILE)) {
+            return Some(Ok((bytes, ext)));
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "windows")]
 fn mime_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
     use clipboard_win::{formats::RawData, get_clipboard, is_format_avail, register_format};
-    let format = register_format("image/svg+xml")?;
-    if !is_format_avail(format.get()) {
-        return None;
-    }
+    let (format, ext) = [
+        ("image/svg+xml", "svg"),
+        ("PNG", "png"),
+        ("image/png", "png"),
+    ]
+    .into_iter()
+    .find_map(|(name, ext)| {
+        let format = register_format(name)?;
+        is_format_avail(format.get()).then_some((format, ext))
+    })?;
     Some(
         get_clipboard(RawData(format.get()))
             .map(|mut bytes: Vec<u8>| {
-                while bytes.last() == Some(&0) {
+                while ext == "svg" && bytes.last() == Some(&0) {
                     bytes.pop();
                 }
-                (bytes, "svg")
+                (bytes, ext)
             })
             .map_err(|e| e.to_string()),
     )
@@ -56,8 +115,14 @@ fn mime_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
     None
 }
 
-fn file_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
-    let paths = arboard::Clipboard::new().ok()?.get().file_list().ok()?;
+fn fallback_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    if let Ok(html) = clipboard.get().html()
+        && let Some(svg) = html_svg(&html)
+    {
+        return Some(Ok((svg.as_bytes().to_vec(), "svg")));
+    }
+    let paths = clipboard.get().file_list().unwrap_or_default();
     for path in paths {
         let Some(ext) = path.extension().and_then(|v| v.to_str()) else {
             continue;
@@ -73,7 +138,13 @@ fn file_image() -> Option<Result<(Vec<u8>, &'static str), String>> {
             return Some(media::read_file(&path, media::MAX_FILE).map(|b| (b, ext)));
         }
     }
-    None
+    // The normal egui fallback prefers a browser's text URL over its bitmap.
+    let image = clipboard.get_image().ok()?;
+    if image.width > 4096 || image.height > 4096 || image.width * image.height > 8 * 1024 * 1024 {
+        return Some(Err("Clipboard image exceeds the image limit".into()));
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes);
+    Some(images::clipboard_png(&image).map(|png| (png, "png")))
 }
 
 impl BigThoughts {
@@ -87,7 +158,7 @@ impl BigThoughts {
             && self.show.is_none()
             && !self.fonts.open
             && (self.writer.is_some() || self.draft.is_some() || !ctx.text_edit_focused())
-            && let Some(image) = mime_image().or_else(file_image)
+            && let Some(image) = mime_image().or_else(fallback_image)
         {
             self.paste_placement = None;
             match image {
