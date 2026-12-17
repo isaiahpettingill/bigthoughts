@@ -12,17 +12,22 @@ pub(super) struct Overlay {
     query: String,
     cursor: usize,
     first: bool,
-    export_topic: String,
+    export_topics: HashSet<String>,
     export_selected: bool,
 }
 impl Overlay {
-    fn export_root(&self, doc: &Document) -> document::Result<Option<usize>> {
+    fn export_root(&self, doc: &Document) -> document::Result<Option<Vec<usize>>> {
         if self.kind == Panel::BranchExport || self.export_selected {
-            doc.topics
+            let indices: Vec<_> = doc
+                .topics
                 .iter()
-                .position(|t| t.id() == self.export_topic)
-                .map(Some)
-                .ok_or_else(|| "Export topic not found".into())
+                .enumerate()
+                .filter_map(|(i, t)| self.export_topics.contains(t.id()).then_some(i))
+                .collect();
+            if indices.is_empty() || indices.len() != self.export_topics.len() {
+                return Err("Export topic not found".into());
+            }
+            Ok(Some(indices))
         } else {
             Ok(None)
         }
@@ -41,15 +46,21 @@ fn explicit_branch_export_keeps_the_clicked_topic_even_if_indices_change() {
         query: String::new(),
         cursor: 0,
         first: true,
-        export_topic: doc.topics[2].id().to_owned(),
+        export_topics: HashSet::from([doc.topics[2].id().to_owned()]),
         export_selected: false,
     };
     doc.insert(1, 1, "Another branch");
     let w = Workspace::fresh(doc).unwrap();
-    assert_eq!(modal.export_root(&w.doc).unwrap(), Some(3));
+    assert_eq!(modal.export_root(&w.doc).unwrap(), Some(vec![3]));
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("branch.bts");
-    crate::export::save(&w, &out, "bts", modal.export_root(&w.doc).unwrap()).unwrap();
+    crate::export::save(
+        &w,
+        &out,
+        "bts",
+        modal.export_root(&w.doc).unwrap().as_deref(),
+    )
+    .unwrap();
     let branch = Workspace::open(&out).unwrap();
     assert_eq!(
         branch
@@ -60,7 +71,7 @@ fn explicit_branch_export_keeps_the_clicked_topic_even_if_indices_change() {
             .collect::<Vec<_>>(),
         [(0, "Clicked topic"), (1, "Included child")]
     );
-    modal.export_topic.clear();
+    modal.export_topics.clear();
     assert!(modal.export_root(&w.doc).is_err());
     modal.kind = Panel::Export;
     assert_eq!(modal.export_root(&w.doc).unwrap(), None);
@@ -79,13 +90,29 @@ impl BigThoughts {
     }
     pub(super) fn popup_for(&mut self, kind: Panel, topic: usize) {
         self.commit();
+        let multiple = self.is_selected(topic) && !self.extra.is_empty();
+        let indices = if multiple {
+            if self.is_selected(0) {
+                vec![0]
+            } else {
+                branches::roots(&self.work.doc, self.selected, &self.extra)
+                    .into_iter()
+                    .map(|r| r.start)
+                    .collect()
+            }
+        } else {
+            vec![topic]
+        };
         self.overlay = Some(Overlay {
             kind,
             query: String::new(),
             first: true,
             cursor: 0,
-            export_topic: self.work.doc.topics[topic].id().to_owned(),
-            export_selected: false,
+            export_selected: multiple,
+            export_topics: indices
+                .into_iter()
+                .map(|i| self.work.doc.topics[i].id().to_owned())
+                .collect(),
         });
     }
     pub(super) fn jump_to(&mut self, i: usize) {
@@ -126,17 +153,15 @@ impl BigThoughts {
                 } else {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut o.export_selected, false, "Whole map");
-                        if self
-                            .work
-                            .doc
-                            .topics
-                            .iter()
-                            .any(|t| t.id() == o.export_topic)
-                        {
+                        if !o.export_topics.is_empty() {
                             ui.selectable_value(
                                 &mut o.export_selected,
                                 true,
-                                "Topic with children",
+                                if o.export_topics.len() > 1 {
+                                    "Selection with children"
+                                } else {
+                                    "Topic with children"
+                                },
                             );
                         }
                     });
@@ -149,7 +174,14 @@ impl BigThoughts {
                         return;
                     }
                 };
-                ui.strong(&self.work.doc.topics[root.unwrap_or(0)].title);
+                let root = root.as_deref();
+                if let Some(indices) = root
+                    && indices.len() > 1
+                {
+                    ui.strong(format!("{} branches", indices.len()));
+                } else {
+                    ui.strong(&self.work.doc.topics[root.map_or(0, |r| r[0])].title);
+                }
                 ui.separator();
                 for (name, ext) in crate::export::FORMATS {
                     if ui.button(name).clicked() {

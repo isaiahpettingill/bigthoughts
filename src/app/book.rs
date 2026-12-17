@@ -74,6 +74,7 @@ fn history_shares_unchanged_records_across_edits_and_insertions() {
 pub(super) struct LinkSource {
     page: String,
     topic: String,
+    extra: HashSet<String>,
     hyperlink: bool,
 }
 
@@ -416,6 +417,7 @@ impl BigThoughts {
         self.jump_source = Some(LinkSource {
             page: self.work.pages.id().into(),
             topic: self.work.doc.topics[self.selected].id().into(),
+            extra: self.extra.clone(),
             hyperlink,
         });
     }
@@ -423,6 +425,7 @@ impl BigThoughts {
         let Some(LinkSource {
             page,
             topic: id,
+            extra,
             hyperlink,
         }) = self.jump_source.take()
         else {
@@ -442,6 +445,7 @@ impl BigThoughts {
             self.turn_page(index, ctx);
             if let Some(source) = self.work.doc.topics.iter().position(|t| t.id() == id) {
                 self.selected = source;
+                self.extra = extra;
                 self.set_hyperlink(&address);
                 self.reveal = true;
             }
@@ -449,12 +453,14 @@ impl BigThoughts {
             return true;
         }
         if index == self.work.pages.active {
-            self.snapshot();
+            self.snapshot_selection();
         } else {
             self.mark_dirty();
         }
         let doc = self.work.pages.get_mut(&mut self.work.doc, index).unwrap();
-        if let Some(topic) = doc.topics.iter_mut().find(|t| t.id() == id) {
+        for topic in doc.topics.iter_mut().filter(|t| {
+            (t.id() == id || extra.contains(t.id())) && (page != to_page || t.id() != to_id)
+        }) {
             let v = topic.fields.entry("jumpLinks").or_insert_with(|| json!([]));
             if let Some(links) = v.as_array_mut() {
                 let link = json!({"page": to_page,"topic":to_id});

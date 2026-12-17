@@ -64,6 +64,8 @@ impl BigThoughts {
         let mut finish = false;
         let mut fold = None;
         let mut hidden = None;
+        let mods = ui.input(|i| i.modifiers);
+        let mut visible = Vec::new();
         let mut branch = 0;
         let mut color = self.appearance_color("ink", tone);
         let mut export = None;
@@ -80,6 +82,9 @@ impl BigThoughts {
                     continue;
                 }
                 hidden = t.folded().then_some(t.depth);
+                if mods.shift {
+                    visible.push(i);
+                }
                 if t.depth == 1 {
                     color = self
                         .work
@@ -148,7 +153,7 @@ impl BigThoughts {
                             None
                         };
                         let row = ui.selectable_label(
-                            self.selected == i,
+                            self.selected == i || self.extra.contains(t.id()),
                             preview.as_deref().unwrap_or(&t.title),
                         );
                         if row.clicked() {
@@ -185,9 +190,13 @@ impl BigThoughts {
             if self.finish_jump_link(i, ui.ctx()) {
                 return;
             }
-            self.jump_to(i);
+            if mods.shift || mods.command || mods.ctrl {
+                self.click_topic(i, mods, visible.into_iter());
+            } else {
+                self.jump_to(i);
+            }
             self.outline_active = true;
-            if edit {
+            if edit && !(mods.shift || mods.command || mods.ctrl) {
                 self.edit();
             }
         }

@@ -30,13 +30,13 @@ impl SyncUi {
     }
 }
 impl BigThoughts {
-    pub(super) fn export_as(&mut self, name: &str, ext: &str, root: Option<usize>) {
+    pub(super) fn export_as(&mut self, name: &str, ext: &str, root: Option<&[usize]>) {
         self.commit();
         if let Some(mut path) = self
             .picker
             .dialog(&format!("Export {name}"))
             .set_file_name(picker::topic_name(
-                &self.work.doc.topics[root.unwrap_or(0)].title,
+                &self.work.doc.topics[root.map_or(0, |r| if let [i] = r { *i } else { 0 })].title,
                 ext,
             ))
             .add_filter(name, &[ext])

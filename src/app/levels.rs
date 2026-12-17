@@ -96,7 +96,7 @@ impl BigThoughts {
         items: &[(&str, &str)],
     ) {
         ui.menu_button(label, |ui| {
-            let mut style = self.work.doc.topics[self.selected]
+            let style = self.work.doc.topics[self.selected]
                 .fields
                 .get("style")
                 .and_then(Value::as_object)
@@ -111,15 +111,16 @@ impl BigThoughts {
                     .clicked()
                 {
                     self.commit();
-                    self.snapshot();
-                    if k.is_empty() {
-                        style.remove(key);
-                    } else {
-                        style.insert(key.into(), json!(k));
-                    }
-                    self.work.doc.topics[self.selected]
-                        .fields
-                        .insert("style".into(), Value::Object(style));
+                    self.edit_selected(|t| {
+                        let value = t.fields.entry("style").or_insert_with(|| json!({}));
+                        if let Some(style) = value.as_object_mut() {
+                            if k.is_empty() {
+                                style.remove(key);
+                            } else {
+                                style.insert(key.into(), json!(k));
+                            }
+                        }
+                    });
                     ui.close();
                     break;
                 }

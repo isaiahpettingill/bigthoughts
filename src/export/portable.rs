@@ -10,12 +10,34 @@ fn references(text: &str) -> impl Iterator<Item = String> + '_ {
         _ => None,
     })
 }
-pub(super) fn branch(w: &Workspace, i: usize, ext: &str) -> Result<Workspace> {
-    let depth = w.doc.topics.get(i).ok_or("Select a branch")?.depth;
+pub(super) fn branch(w: &Workspace, roots: &[usize], ext: &str) -> Result<Workspace> {
     let mut d = Document {
-        topics: w.doc.topics[i..w.doc.branch_end(i)].to_vec(),
         style: w.doc.style.clone(),
         ..Default::default()
+    };
+    let first = *roots.first().ok_or("Select a branch")?;
+    let multiple = roots.len() > 1;
+    // A map needs one central idea. Don't include the original root's notes,
+    // links or attachments when exporting a selection of disjoint branches.
+    if multiple {
+        d.insert(0, 0, &w.doc.topics[0].title);
+    }
+    let mut end = 0;
+    for &i in roots {
+        let base = w.doc.topics.get(i).ok_or("Select a branch")?.depth;
+        if i < end {
+            return Err("Overlapping export branches".into());
+        }
+        end = w.doc.branch_end(i);
+        for mut topic in w.doc.topics[i..end].iter().cloned() {
+            topic.depth = topic.depth - base + usize::from(multiple);
+            d.topics.push(topic);
+        }
+    }
+    let depth = if multiple {
+        0
+    } else {
+        w.doc.topics[first].depth
     };
     let ids: HashSet<_> = d.topics.iter().map(|t| t.id().to_owned()).collect();
     let internal = |v: &Value| v.as_str().is_some_and(|id| ids.contains(id));
@@ -44,7 +66,6 @@ pub(super) fn branch(w: &Workspace, i: usize, ext: &str) -> Result<Workspace> {
         }));
     }
     for t in &mut d.topics {
-        t.depth -= depth;
         if let Some(members) = t.fields.get_mut("members").and_then(Value::as_array_mut) {
             members.retain(internal);
         }

@@ -29,11 +29,11 @@ impl BigThoughts {
     pub(super) fn request_document(&mut self, op: i32) {
         self.request_file(op, crate::workspace::DEFAULT_EXT, None);
     }
-    pub(super) fn export_as(&mut self, _name: &str, ext: &str, root: Option<usize>) {
+    pub(super) fn export_as(&mut self, _name: &str, ext: &str, root: Option<&[usize]>) {
         self.commit();
         self.request_file(7, ext, root);
     }
-    fn request_file(&mut self, op: i32, ext: &str, root: Option<usize>) {
+    fn request_file(&mut self, op: i32, ext: &str, root: Option<&[usize]>) {
         let start = || -> Result<TempDir, String> {
             let dir = crate::project::scratch().map_err(|e| e.to_string())?;
             if op == 2 {
@@ -42,8 +42,8 @@ impl BigThoughts {
             if op == 7 {
                 crate::export::save(&self.work, &dir.path().join("export"), ext, root)?;
             }
-            let title = if let Some(root) = root {
-                crate::picker::topic_name(&self.work.doc.topics[root].title, ext)
+            let title = if let Some([root]) = root {
+                crate::picker::topic_name(&self.work.doc.topics[*root].title, ext)
             } else {
                 crate::picker::suggested_name(&self.work, ext)
             };

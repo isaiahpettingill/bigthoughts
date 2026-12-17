@@ -10,7 +10,7 @@ pub(super) struct Clip {
     page: String,
     project: Value,
 }
-fn roots(d: &Document, main: usize, extra: &HashSet<String>) -> Vec<Range<usize>> {
+pub(super) fn roots(d: &Document, main: usize, extra: &HashSet<String>) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut i = 1;
     while i < d.topics.len() {
@@ -264,11 +264,156 @@ fn rearrange(d: &mut Document, i: usize, cmd: &str) -> Option<usize> {
         _ => None,
     }
 }
+// Inspector controls read from the primary topic. Propagate just the changed
+// keys, not its unrelated style overrides or task metadata.
+pub(super) fn patch_properties(
+    t: &mut Topic,
+    field: &str,
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+) {
+    let value = t.fields.entry(field).or_insert_with(|| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        for k in before.keys().filter(|k| !after.contains_key(*k)) {
+            map.remove(k);
+        }
+        for (k, v) in after {
+            if before.get(k) != Some(v) {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+        if map.is_empty() {
+            t.fields.remove(field);
+        }
+    }
+}
+
+fn rearrange_selection(
+    d: &mut Document,
+    main: usize,
+    extra: &HashSet<String>,
+    cmd: &str,
+) -> Option<usize> {
+    if extra.is_empty() {
+        return rearrange(d, main, cmd);
+    }
+    let id = d.topics[main].id().to_owned();
+    let mut ranges = roots(d, main, extra);
+    // Never invalidate an unprocessed index. A block already against the
+    // edge must not rotate its selected siblings through each other.
+    if matches!(cmd, "Move down in list" | "Outdent") {
+        ranges.reverse();
+    }
+    let mut moved = false;
+    for r in ranges {
+        let neighbor = match cmd {
+            "Move up in list" | "Indent" => previous(d, r.start),
+            "Move down in list" => Some(r.end),
+            _ => None,
+        };
+        if neighbor
+            .and_then(|j| d.topics.get(j))
+            .is_some_and(|t| t.id() == id || extra.contains(t.id()))
+        {
+            continue;
+        }
+        moved |= rearrange(d, r.start, cmd).is_some();
+    }
+    if moved {
+        d.topics.iter().position(|t| t.id() == id)
+    } else {
+        None
+    }
+}
+
+fn extend_selection(
+    d: &Document,
+    active: &mut usize,
+    extra: &mut HashSet<String>,
+    index: usize,
+    range: bool,
+    toggle: bool,
+    visible: impl Iterator<Item = usize>,
+) {
+    let depth = d.topics[index].depth;
+    if range && d.topics[*active].depth == depth {
+        // Keep the anchor fixed so another Shift-click can shrink the range.
+        if !toggle {
+            extra.clear();
+        }
+        let span = index.min(*active)..=index.max(*active);
+        for j in
+            visible.filter(|&j| span.contains(&j) && j != *active && d.topics[j].depth == depth)
+        {
+            extra.insert(d.topics[j].id().to_owned());
+        }
+    } else if toggle {
+        if index == *active {
+            if let Some(j) = d.topics.iter().position(|t| extra.contains(t.id())) {
+                extra.remove(d.topics[j].id());
+                *active = j;
+            }
+        } else if !extra.remove(d.topics[index].id()) {
+            extra.insert(d.topics[*active].id().to_owned());
+            *active = index;
+        }
+    } else {
+        extra.clear();
+        *active = index;
+    }
+}
+
 impl BigThoughts {
+    pub(super) fn is_selected(&self, i: usize) -> bool {
+        i == self.selected || self.extra.contains(self.work.doc.topics[i].id())
+    }
+    pub(super) fn selected_indices(&self) -> Vec<usize> {
+        if self.extra.is_empty() {
+            return vec![self.selected];
+        }
+        (0..self.work.doc.topics.len())
+            .filter(|&i| self.is_selected(i))
+            .collect()
+    }
+    pub(super) fn snapshot_selection(&mut self) {
+        let extra = std::mem::take(&mut self.extra);
+        self.snapshot();
+        self.extra = extra;
+    }
+    pub(super) fn edit_selected(&mut self, mut edit: impl FnMut(&mut Topic)) {
+        let indices = self.selected_indices();
+        self.snapshot_selection();
+        for i in indices {
+            edit(&mut self.work.doc.topics[i]);
+        }
+    }
+    pub(super) fn click_topic(
+        &mut self,
+        i: usize,
+        mods: egui::Modifiers,
+        visible: impl Iterator<Item = usize>,
+    ) {
+        let toggle = mods.command || mods.ctrl;
+        if self.link_from.is_some() || !(mods.shift || toggle) {
+            self.select(i);
+            return;
+        }
+        self.commit();
+        self.connector_focus = false;
+        extend_selection(
+            &self.work.doc,
+            &mut self.selected,
+            &mut self.extra,
+            i,
+            mods.shift,
+            toggle,
+            visible,
+        );
+    }
     pub(super) fn restructure(&mut self, cmd: &str) {
         let mut doc = self.work.doc.clone();
-        if let Some(i) = rearrange(&mut doc, self.selected, cmd) {
-            self.snapshot();
+        if let Some(i) = rearrange_selection(&mut doc, self.selected, &self.extra, cmd) {
+            self.snapshot_selection();
             self.work.doc = doc;
             self.selected = i;
             self.focus = 0;
@@ -312,6 +457,7 @@ impl BigThoughts {
         if cmd == "Duplicate" {
             let at = ranges.first().unwrap().end;
             self.snapshot();
+            let mut duplicates = HashSet::new();
             for range in ranges.into_iter().rev() {
                 let depth = self.work.doc.topics[range.start].depth;
                 let at = range.end;
@@ -324,7 +470,10 @@ impl BigThoughts {
                     depth,
                     Some((page, page, true)),
                 );
+                duplicates.insert(self.work.doc.topics[at].id().to_owned());
             }
+            duplicates.remove(self.work.doc.topics[at].id());
+            self.extra = duplicates;
             self.selected = at;
             self.reveal = true;
         } else {
@@ -522,6 +671,108 @@ mod tests {
                 Placement::After.slot(&doc, 0),
                 Placement::Child.slot(&doc, 0)
             );
+        }
+    }
+
+    #[test]
+    fn range_selection_skips_hidden_nodes_and_ctrl_toggles_either_member() {
+        let d = outline("R\n\tA\n\t\tChild\n\tHidden\n\tB\n\tC");
+        let mut primary = 5;
+        let mut extra = HashSet::new();
+        let visible = [0, 1, 2, 4, 5];
+        extend_selection(
+            &d,
+            &mut primary,
+            &mut extra,
+            1,
+            true,
+            false,
+            visible.into_iter(),
+        );
+        assert_eq!(roots(&d, primary, &extra), [1..3, 4..5, 5..6]);
+        assert_eq!(extra.len(), 2);
+        extend_selection(
+            &d,
+            &mut primary,
+            &mut extra,
+            4,
+            true,
+            false,
+            visible.into_iter(),
+        );
+        assert_eq!(extra, HashSet::from(["4".to_owned()]));
+        extend_selection(
+            &d,
+            &mut primary,
+            &mut extra,
+            2,
+            false,
+            true,
+            visible.into_iter(),
+        );
+        assert_eq!(primary, 2);
+        extend_selection(
+            &d,
+            &mut primary,
+            &mut extra,
+            4,
+            false,
+            true,
+            visible.into_iter(),
+        );
+        extend_selection(
+            &d,
+            &mut primary,
+            &mut extra,
+            2,
+            false,
+            true,
+            visible.into_iter(),
+        );
+        assert_eq!(primary, 5);
+        assert!(extra.is_empty());
+    }
+    #[test]
+    fn selection_edits_only_change_the_requested_properties() {
+        let mut d = outline("R\n\tA\n\tB");
+        let before = json!({"fill":"red","bold":false,"shape":"ellipse"});
+        let after = json!({"fill":"red","bold":true});
+        d.topics[2].fields.insert(
+            "style".into(),
+            json!({"fill":"blue","shape":"box","fontSize":18}),
+        );
+        patch_properties(
+            &mut d.topics[2],
+            "style",
+            before.as_object().unwrap(),
+            after.as_object().unwrap(),
+        );
+        assert_eq!(
+            d.topics[2].fields["style"],
+            json!({"fill":"blue","bold":true,"fontSize":18})
+        );
+    }
+
+    #[test]
+    fn keyboard_moves_preserve_selected_order_and_children() {
+        let mut d = outline("R\n\tA\n\tB\n\t\tLeaf\n\tC\n\tD");
+        let extra = HashSet::from(["4".to_owned()]);
+        let commands = [
+            "Move down in list",
+            "Move down in list",
+            "Move up in list",
+            "Indent",
+            "Outdent",
+        ];
+        let mut i = 2;
+        for (cmd, expected) in commands.into_iter().zip([3, 3, 2, 2, 2]) {
+            i = rearrange_selection(&mut d, i, &extra, cmd).unwrap_or(i);
+            assert_eq!(i, expected);
+            assert_eq!(d.topics[i].title, "B");
+            assert_eq!(d.topics[i + 1].title, "Leaf");
+            assert_eq!(d.topics[i + 2].title, "C");
+            assert_eq!(d.topics[i].depth, d.topics[i + 2].depth);
+            assert_eq!(d.topics[i].depth, if cmd == "Indent" { 2 } else { 1 });
         }
     }
 

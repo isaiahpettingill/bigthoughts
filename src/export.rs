@@ -630,7 +630,7 @@ pub(crate) fn print_image(w: &Workspace) -> Result<Vec<u8>> {
     bytes(w, "png")
 }
 
-pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Result<()> {
+pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<&[usize]>) -> Result<()> {
     if path == w.path
         || path == w.destination()
         || path
@@ -652,6 +652,35 @@ pub fn save(w: &Workspace, path: &Path, ext: &str, root: Option<usize>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiple_export_roots_include_only_their_descendants_and_shared_links() {
+        let mut doc = Document::new();
+        for (depth, name) in [
+            (1, "A"),
+            (2, "Child"),
+            (1, "Outside"),
+            (2, "B"),
+            (2, "Excluded"),
+        ] {
+            doc.insert(doc.topics.len(), depth, name);
+        }
+        for to in [3, 4] {
+            doc.links.push(
+                json!({"id":format!("r{to}"),"from":doc.topics[1].id(),"to":doc.topics[to].id()}),
+            );
+        }
+        let w = Workspace::fresh(doc).unwrap();
+        let selection = portable::branch(&w, &[1, 4], "bts").unwrap();
+        assert_eq!(
+            selection.doc.topics[1..]
+                .iter()
+                .map(|t| (t.title.as_str(), t.depth))
+                .collect::<Vec<_>>(),
+            [("A", 1), ("Child", 2), ("B", 1)]
+        );
+        assert_eq!(selection.doc.links, [w.doc.links[1].clone()]);
+    }
+
     #[test]
     fn drawing_and_markup_exports_preserve_visual_content() {
         let mut work = Workspace::fresh(Document::new()).unwrap();
@@ -728,7 +757,7 @@ mod tests {
         assert!(bytes(&w, "pdf").unwrap().starts_with(b"%PDF"));
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("branch.bts");
-        save(&w, &dest, "bts", Some(1)).unwrap();
+        save(&w, &dest, "bts", Some(&[1])).unwrap();
         let branch = Workspace::open(&dest).unwrap();
         assert_eq!(
             crate::map_font::Embedded::for_map(&branch).unwrap().woff2,
@@ -770,7 +799,7 @@ mod tests {
         }
         for (_, ext) in FORMATS {
             let out = dir.path().join(format!("test.{ext}"));
-            save(&w, &out, ext, Some(1)).unwrap();
+            save(&w, &out, ext, Some(&[1])).unwrap();
             if matches!(ext, "bts" | "itmz") {
                 let b = Workspace::open(&out).unwrap();
                 assert_eq!(b.doc.topics.len(), 2);
@@ -806,7 +835,7 @@ mod tests {
                 .unwrap()
                 .contains("Nested child")
         );
-        save(&w, &out, "svg", Some(0)).unwrap();
+        save(&w, &out, "svg", Some(&[0])).unwrap();
         assert!(
             std::fs::read_to_string(out)
                 .unwrap()

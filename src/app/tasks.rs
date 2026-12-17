@@ -72,15 +72,21 @@ impl BigThoughts {
             return;
         }
         self.commit();
-        self.snapshot();
-        let t = &mut self.work.doc.topics[i];
-        let done = t.checked != Some(true);
-        t.checked = Some(done);
-        if let Some(task) = t.fields.get_mut("task").and_then(Value::as_object_mut)
-            && task.contains_key("progress")
-        {
-            task.insert("progress".into(), json!(if done { 100 } else { 0 }));
+        let done = self.work.doc.topics[i].checked != Some(true);
+        if !self.is_selected(i) {
+            self.select(i);
         }
+        self.edit_selected(|t| {
+            if t.fields.get("task").is_some_and(|v| v["rollup"] == true) {
+                return;
+            }
+            t.checked = Some(done);
+            if let Some(task) = t.fields.get_mut("task").and_then(Value::as_object_mut)
+                && task.contains_key("progress")
+            {
+                task.insert("progress".into(), json!(if done { 100 } else { 0 }));
+            }
+        });
     }
     pub(super) fn tasks_ui(&mut self, ui: &mut Ui) {
         let i = self.selected;
@@ -209,23 +215,32 @@ impl BigThoughts {
             }
         });
         if changed || tags_changed {
-            self.snapshot();
-            let t = &mut self.work.doc.topics[i];
-            if tags_changed {
-                if tags.is_empty() {
-                    t.fields.remove("tags");
-                } else {
-                    t.fields.insert("tags".into(), list(&tags));
+            let before = t
+                .fields
+                .get("task")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            self.edit_selected(|t| {
+                if tags_changed {
+                    if tags.is_empty() {
+                        t.fields.remove("tags");
+                    } else {
+                        t.fields.insert("tags".into(), list(&tags));
+                    }
                 }
-            }
-            if changed {
-                t.checked = enabled.then_some(progress >= 100);
-                if enabled && !task.is_empty() {
-                    t.fields.insert("task".into(), Value::Object(task));
-                } else {
-                    t.fields.remove("task");
+                if changed {
+                    if enabled {
+                        if task.get("progress") != before.get("progress") || t.checked.is_none() {
+                            t.checked = Some(progress >= 100);
+                        }
+                        branches::patch_properties(t, "task", &before, &task);
+                    } else {
+                        t.checked = None;
+                        t.fields.remove("task");
+                    }
                 }
-            }
+            });
         }
         ui.separator();
         let mut jump = None;

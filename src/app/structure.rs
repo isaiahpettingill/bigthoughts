@@ -1,6 +1,8 @@
 use super::placement::{Slot, match_side, parent};
 use super::*;
 use crate::document::Topic;
+use std::ops::Range;
+
 fn clear_position(t: &mut Topic) {
     for k in [
         "pinned",
@@ -15,33 +17,55 @@ fn clear_position(t: &mut Topic) {
     }
 }
 fn move_to(d: &mut Document, i: usize, slot: Slot, sides: Option<(f32, f32)>) -> usize {
-    let end = d.branch_end(i);
-    let old_depth = d.topics[i].depth;
-    let changed_parent = parent(d, i) != slot.parent;
-    let mut branch: Vec<_> = d.topics.drain(i..end).collect();
-    let adjust = |index| {
-        if index >= end {
-            index - branch.len()
-        } else {
-            index
+    move_ranges(d, &[i..d.branch_end(i)], slot, sides)
+}
+fn move_ranges(
+    d: &mut Document,
+    ranges: &[Range<usize>],
+    slot: Slot,
+    sides: Option<(f32, f32)>,
+) -> usize {
+    // All coordinates refer to the original document. Extract in document order
+    // so disjoint subtrees on either side of the destination move as one block.
+    let at = slot.at
+        - ranges
+            .iter()
+            .filter(|r| r.end <= slot.at)
+            .map(|r| r.len())
+            .sum::<usize>();
+    d.topics[slot.parent].fields.remove("folded");
+    for r in ranges.iter().rev() {
+        let changed_parent =
+            d.topics[r.start].string("group").is_some() && parent(d, r.start) != slot.parent;
+        let depth = d.topics[r.start].depth;
+        for t in &mut d.topics[r.clone()] {
+            t.depth = t.depth - depth + slot.depth;
         }
-    };
-    let at = adjust(slot.at);
-    let parent = adjust(slot.parent);
-    for t in &mut branch {
-        t.depth = t.depth - old_depth + slot.depth;
+        let root = &mut d.topics[r.start];
+        clear_position(root);
+        if let Some((side, parent_side)) = sides {
+            match_side(root, side, parent_side);
+        }
+        root.fields.remove("kind");
+        if changed_parent {
+            root.fields.remove("group");
+        }
     }
-    let root = &mut branch[0];
-    clear_position(root);
-    root.fields.remove("kind");
-    if changed_parent {
-        root.fields.remove("group");
-    }
-    if let Some((side, parent_side)) = sides {
-        match_side(root, side, parent_side);
-    }
-    d.topics[parent].fields.remove("folded");
-    d.topics.splice(at..at, branch);
+    let mut index = ranges[0].start;
+    let end = ranges.last().unwrap().end;
+    let mut next = 0;
+    let moving: Vec<_> = d
+        .topics
+        .extract_if(index..end, |_| {
+            let take = index >= ranges[next].start;
+            index += 1;
+            if index == ranges[next].end {
+                next += 1;
+            }
+            take
+        })
+        .collect();
+    d.topics.splice(at..at, moving);
     at
 }
 fn insert_parent(d: &mut Document, i: usize) {
@@ -112,6 +136,33 @@ fn sort(d: &mut Document, i: usize, by: &str) {
     d.topics.splice(i + 1..end, branches.into_iter().flatten());
 }
 impl BigThoughts {
+    pub(super) fn drag_ranges(&self, i: usize) -> Vec<Range<usize>> {
+        if !self.extra.is_empty() && self.is_selected(i) {
+            branches::roots(&self.work.doc, self.selected, &self.extra)
+        } else {
+            Vec::new()
+        }
+    }
+    pub(super) fn move_selection(
+        &mut self,
+        ranges: &[Range<usize>],
+        slot: Slot,
+        sides: Option<(f32, f32)>,
+    ) {
+        let id = self.work.doc.topics[self.selected].id().to_owned();
+        self.snapshot_selection();
+        move_ranges(&mut self.work.doc, ranges, slot, sides);
+        self.selected = self
+            .work
+            .doc
+            .topics
+            .iter()
+            .position(|t| t.id() == id)
+            .unwrap();
+        self.focus = 0;
+        self.link_from = None;
+        self.reveal = true;
+    }
     pub(super) fn move_topic(&mut self, i: usize, slot: Slot, sides: Option<(f32, f32)>) {
         self.snapshot();
         self.selected = move_to(&mut self.work.doc, i, slot, sides);
@@ -122,20 +173,14 @@ impl BigThoughts {
     pub(super) fn structure(&mut self, cmd: &str) {
         self.commit();
         let i = self.selected;
-        if i == 0 && matches!(cmd, "Insert parent" | "Delete topic") {
+        if i == 0 && (cmd == "Insert parent" || (cmd == "Delete topic" && self.extra.is_empty())) {
             return;
         }
         let d = &self.work.doc;
         if cmd == "Insert parent" && d.topics[i..d.branch_end(i)].iter().any(|t| t.depth >= 256) {
             return;
         }
-        let mut members: Vec<_> = d
-            .topics
-            .iter()
-            .enumerate()
-            .filter(|(j, t)| *j == i || self.extra.contains(t.id()))
-            .map(|(j, _)| j)
-            .collect();
+        let mut members = self.selected_indices();
         if matches!(cmd, "Group" | "Summary") {
             if members.len() < 2
                 || members[0] == 0
@@ -152,16 +197,22 @@ impl BigThoughts {
                     .collect();
             }
         }
-        let side = (cmd == "Delete topic" && d.topics[i].depth == 1)
-            .then(|| {
+        let sides: HashMap<_, _> =
+            if cmd == "Delete topic" && members.iter().any(|&j| d.topics[j].depth == 1) {
                 self.map_layout(0)
                     .nodes
                     .into_iter()
-                    .find(|n| n.i == i)
-                    .map(|n| n.side)
-            })
-            .flatten();
-        self.snapshot();
+                    .map(|n| (n.i, n.side))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+        let active = d.topics[i].id().to_owned();
+        if matches!(cmd, "Delete topic" | "Insert parent" | "Summary") {
+            self.snapshot();
+        } else {
+            self.snapshot_selection();
+        }
         let d = &mut self.work.doc;
         match cmd {
             "Insert parent" => {
@@ -174,15 +225,19 @@ impl BigThoughts {
                 });
             }
             "Delete topic" => {
-                self.selected = parent(d, i);
-                promote(d, i, side);
+                members.retain(|&j| j != 0);
+                self.selected = members.first().map_or(0, |&j| parent(d, j));
+                for j in members.into_iter().rev() {
+                    promote(d, j, sides.get(&j).copied());
+                }
                 self.focus = 0;
                 self.link_from = None;
             }
             "Boundary" => {
-                let fields = &mut d.topics[i].fields;
-                let on = fields.get("boundary") != Some(&json!(true));
-                fields.insert("boundary".into(), json!(on));
+                let on = d.topics[i].fields.get("boundary") != Some(&json!(true));
+                for j in members {
+                    d.topics[j].fields.insert("boundary".into(), json!(on));
+                }
             }
             "Group" | "Summary" => {
                 let ids: Vec<_> = members
@@ -212,20 +267,29 @@ impl BigThoughts {
                 }
             }
             "Ungroup" => {
-                if let Some(g) = d.topics[i].string("group").map(str::to_owned) {
-                    for t in &mut d.topics {
-                        if t.string("group") == Some(g.as_str()) {
-                            t.fields.remove("group");
-                        }
+                let groups: HashSet<_> = members
+                    .iter()
+                    .filter_map(|&j| d.topics[j].string("group").map(str::to_owned))
+                    .collect();
+                for t in &mut d.topics {
+                    if t.string("group").is_some_and(|g| groups.contains(g)) {
+                        t.fields.remove("group");
                     }
                 }
             }
-            "title" | "priority" | "due" => sort(d, i, cmd),
+            "title" | "priority" | "due" => {
+                for j in members.into_iter().rev() {
+                    sort(d, j, cmd);
+                }
+                self.selected = d.topics.iter().position(|t| t.id() == active).unwrap();
+            }
             "decimal" | "letters" | "roman" | "off" => {
-                if cmd == "off" {
-                    d.topics[i].fields.remove("numbering");
-                } else {
-                    d.topics[i].fields.insert("numbering".into(), json!(cmd));
+                for j in members {
+                    if cmd == "off" {
+                        d.topics[j].fields.remove("numbering");
+                    } else {
+                        d.topics[j].fields.insert("numbering".into(), json!(cmd));
+                    }
                 }
             }
             _ => {}
@@ -273,16 +337,46 @@ impl BigThoughts {
             });
         });
     }
-    pub(super) fn move_group(&mut self, l: &Layout, i: usize, delta: Vec2) -> bool {
-        let Some(group) = self.work.doc.topics[i].string("group").map(str::to_owned) else {
+    pub(super) fn move_group(
+        &mut self,
+        l: &Layout,
+        i: usize,
+        delta: Vec2,
+        ranges: &[Range<usize>],
+    ) -> bool {
+        let group = self.work.doc.topics[i].string("group").map(str::to_owned);
+        if group.is_none() && ranges.is_empty() {
             return false;
-        };
+        }
+        let aligned = !ranges.is_empty()
+            && self
+                .work
+                .doc
+                .style
+                .get("layout")
+                .is_some_and(|cfg| cfg["alignLevels"] == true);
         for n in &l.nodes {
             let t = &mut self.work.doc.topics[n.i];
-            if t.string("group") == Some(group.as_str())
-                && let Some(p) = n.parent
-            {
-                let off = n.rect.center() - l.nodes[p].rect.center() + delta;
+            let moving = if ranges.is_empty() {
+                t.string("group") == group.as_deref()
+            } else {
+                ranges.binary_search_by_key(&n.i, |r| r.start).is_ok()
+            };
+            if moving && let Some(p) = n.parent {
+                let original = n.rect.center() - l.nodes[p].rect.center();
+                let mut off = original + delta;
+                if aligned && !matches!(t.string("kind"), Some("floating" | "callout" | "summary"))
+                {
+                    if n.vertical {
+                        off.y = original.y;
+                    } else {
+                        off.x = original.x.abs().copysign(off.x);
+                    }
+                }
+                t.fields.remove("frozen");
+                if !ranges.is_empty() && t.depth == 1 && !n.vertical && off.x.abs() >= 1. {
+                    match_side(t, off.x.signum(), 1.);
+                }
                 t.fields.insert("pos".into(), json!([off.x, off.y]));
                 t.fields.insert(
                     "posSide".into(),
@@ -295,7 +389,9 @@ impl BigThoughts {
                 t.fields.insert("pinned".into(), json!(true));
             }
         }
-        self.selected = i;
+        if ranges.is_empty() {
+            self.selected = i;
+        }
         self.view.fit = false;
         true
     }
@@ -303,6 +399,39 @@ impl BigThoughts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_selection_straddling_target_preserves_subtrees_and_order() {
+        let mut d = Document::new();
+        for (depth, title) in [
+            (1, "A"),
+            (2, "Leaf"),
+            (1, "Target"),
+            (2, "Existing"),
+            (1, "Keep"),
+            (1, "B"),
+            (2, "Child"),
+        ] {
+            d.insert(d.topics.len(), depth, title);
+        }
+        let slot = Placement::Child.slot(&d, 3);
+        assert_eq!(move_ranges(&mut d, &[1..3, 6..8], slot, None), 3);
+        assert_eq!(
+            d.topics[1..]
+                .iter()
+                .map(|t| (t.title.as_str(), t.depth))
+                .collect::<Vec<_>>(),
+            [
+                ("Target", 1),
+                ("Existing", 2),
+                ("A", 2),
+                ("Leaf", 3),
+                ("B", 2),
+                ("Child", 3),
+                ("Keep", 1)
+            ]
+        );
+    }
+
     #[test]
     fn drop_as_sibling_skips_target_descendants_and_keeps_side() {
         let mut d = Document::new();

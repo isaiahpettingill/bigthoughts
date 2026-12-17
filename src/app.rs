@@ -973,41 +973,54 @@ impl BigThoughts {
         self.link_from = None;
     }
     fn fold(&mut self, i: usize) {
-        if self.work.doc.branch_end(i) == i + 1 {
+        if !self.is_selected(i) {
+            self.select(i);
+        }
+        let d = &self.work.doc;
+        let branches: Vec<_> = self
+            .selected_indices()
+            .into_iter()
+            .filter(|&j| d.branch_end(j) > j + 1)
+            .collect();
+        if branches.is_empty() {
             return;
         }
-        self.snapshot();
-        let t = &mut self.work.doc.topics[i];
-        let folded = !t.folded();
-        t.fields.insert("folded".into(), json!(folded));
-        self.selected = i;
+        let folded = !d.topics[i].folded();
+        self.snapshot_selection();
+        for j in branches {
+            self.work.doc.topics[j]
+                .fields
+                .insert("folded".into(), json!(folded));
+        }
     }
     fn select(&mut self, i: usize) {
         self.select_more(i, false);
     }
     fn select_more(&mut self, i: usize, extend: bool) {
-        if extend {
-            self.extra
-                .insert(self.work.doc.topics[self.selected].id().to_owned());
-        } else {
-            self.extra.clear();
-        }
         if self.selected != i {
             self.connector_focus = false;
-        }
-        if self.selected != i {
             self.commit();
         }
         if let Some(start) = self.link_from.take()
             && start != i
             && start < self.work.doc.topics.len()
         {
+            let sources = if start == self.selected {
+                self.selected_indices()
+            } else {
+                vec![start]
+            };
             self.snapshot();
             let t = &self.work.doc.topics;
-            self.work
-                .doc
-                .links
-                .push(json!({"id":format!("r{:016x}",getrandom::u64().unwrap_or(self.work.doc.links.len() as u64)),"from":t[start].id(),"to":t[i].id(),"end":"arrow"}));
+            for source in sources.into_iter().filter(|&j| j != i) {
+                self.work.doc.links.push(json!({"id":format!("r{:016x}",getrandom::u64().unwrap_or(self.work.doc.links.len() as u64)),"from":t[source].id(),"to":t[i].id(),"end":"arrow"}));
+            }
+        } else if extend && i != self.selected {
+            self.extra.remove(self.work.doc.topics[i].id());
+            self.extra
+                .insert(self.work.doc.topics[self.selected].id().to_owned());
+        } else {
+            self.extra.clear();
         }
         self.selected = i;
     }
@@ -1088,13 +1101,15 @@ impl BigThoughts {
             .and_then(|x| x.to_str())
             .unwrap_or("attachment.bin");
         let rel = media::copy_into(&self.work.path, name, &b)?;
-        self.snapshot();
-        if graphic {
-            self.work.doc.topics[self.selected]
-                .fields
-                .insert("graphic".into(), json!(rel));
-        } else {
-            self.work.doc.attach(self.selected, rel);
+        self.snapshot_selection();
+        for i in self.selected_indices() {
+            if graphic {
+                self.work.doc.topics[i]
+                    .fields
+                    .insert("graphic".into(), json!(rel));
+            } else {
+                self.work.doc.attach(i, rel.clone());
+            }
         }
         Ok(())
     }
@@ -1414,14 +1429,12 @@ impl BigThoughts {
                 };
                 let topic = &self.work.doc.topics[self.selected];
                 let on = canvas::style(&self.work.doc, topic, key).is_some_and(|v| v == true);
-                self.snapshot();
-                let value = self.work.doc.topics[self.selected]
-                    .fields
-                    .entry("style")
-                    .or_insert_with(|| json!({}));
-                if let Some(style) = value.as_object_mut() {
-                    style.insert(key.into(), json!(!on));
-                }
+                self.edit_selected(|topic| {
+                    let value = topic.fields.entry("style").or_insert_with(|| json!({}));
+                    if let Some(style) = value.as_object_mut() {
+                        style.insert(key.into(), json!(!on));
+                    }
+                });
                 return;
             }
             "Tasks and tags" => return self.dock(Dock::Tasks),
@@ -1468,6 +1481,7 @@ impl BigThoughts {
                     .doc
                     .topics
                     .iter()
+                    .filter(|t| t.id() != self.work.doc.topics[self.selected].id())
                     .map(|t| t.id().to_owned())
                     .collect();
                 return;
@@ -2007,10 +2021,9 @@ impl BigThoughts {
             .contains_key("jumpLinks")
             && ui.button("Remove jump links").clicked()
         {
-            self.snapshot();
-            self.work.doc.topics[self.selected]
-                .fields
-                .remove("jumpLinks");
+            self.edit_selected(|t| {
+                t.fields.remove("jumpLinks");
+            });
             ui.close();
         }
         self.structure_menu(ui);
@@ -2067,15 +2080,16 @@ impl BigThoughts {
         }
         if ui.button("Task").clicked() {
             ui.close();
-            self.snapshot();
-            let t = &mut self.work.doc.topics[self.selected];
-            if t.depth > 0 {
-                t.checked = match t.checked {
-                    None => Some(false),
-                    Some(false) => Some(true),
-                    Some(true) => None,
-                };
-            }
+            let checked = match self.work.doc.topics[self.selected].checked {
+                None => Some(false),
+                Some(false) => Some(true),
+                Some(true) => None,
+            };
+            self.edit_selected(|t| {
+                if t.depth > 0 {
+                    t.checked = checked;
+                }
+            });
         }
         if ui.button("Tasks and tags…").clicked() {
             ui.close();
@@ -2091,7 +2105,7 @@ impl BigThoughts {
         }
         if ui
             .add_enabled(
-                self.selected != 0,
+                self.selected != 0 || !self.extra.is_empty(),
                 egui::Button::new("Delete topic only")
                     .shortcut_text(self.keys.label("Delete topic")),
             )
@@ -2552,20 +2566,22 @@ impl BigThoughts {
                         .string("crop")
                         .unwrap_or_default(),
                 ) {
-                    self.snapshot();
-                    self.work.doc.topics[self.selected]
-                        .fields
-                        .insert("crop".into(), json!(mode));
+                    self.edit_selected(|t| {
+                        if t.string("graphic").is_some() {
+                            t.fields.insert("crop".into(), json!(mode));
+                        }
+                    });
                 }
                 let mut width = canvas::image_size(&self.work.doc.topics[self.selected]).x;
                 if ui
                     .add(egui::Slider::new(&mut width, 32.0..=960.).text("Width"))
                     .changed()
                 {
-                    self.snapshot();
-                    self.work.doc.topics[self.selected]
-                        .fields
-                        .insert("imageWidth".into(), json!(width));
+                    self.edit_selected(|t| {
+                        if t.string("graphic").is_some() {
+                            t.fields.insert("imageWidth".into(), json!(width));
+                        }
+                    });
                 }
                 ui.horizontal_wrapped(|ui| {
                     for key in ["top", "left", "right", "bottom"] {
@@ -2579,19 +2595,26 @@ impl BigThoughts {
                             )
                             .clicked()
                         {
-                            self.snapshot();
-                            self.work.doc.topics[self.selected]
-                                .fields
-                                .insert("imagePosition".into(), json!(key));
+                            self.edit_selected(|t| {
+                                if t.string("graphic").is_some() {
+                                    t.fields.insert("imagePosition".into(), json!(key));
+                                }
+                            });
                         }
                     }
                 });
                 if ui.button("Remove image").clicked() {
-                    self.snapshot();
-                    let fields = &mut self.work.doc.topics[self.selected].fields;
-                    for k in ["graphic", "imagePosition", "imageWidth", "imageRatio"] {
-                        fields.remove(k);
-                    }
+                    self.edit_selected(|t| {
+                        for k in [
+                            "graphic",
+                            "imagePosition",
+                            "imageWidth",
+                            "imageRatio",
+                            "crop",
+                        ] {
+                            t.fields.remove(k);
+                        }
+                    });
                 }
                 ui.separator();
             }
@@ -2669,13 +2692,16 @@ impl BigThoughts {
                     response.scroll_to_me(None);
                 }
                 if response.changed() {
-                    self.snapshot();
-                    let fields = &mut self.work.doc.topics[self.selected].fields;
-                    if text.is_empty() {
-                        fields.remove("connectorNote");
-                    } else {
-                        fields.insert("connectorNote".into(), json!(text));
-                    }
+                    self.edit_selected(|t| {
+                        if t.depth == 0 {
+                            return;
+                        }
+                        if text.is_empty() {
+                            t.fields.remove("connectorNote");
+                        } else {
+                            t.fields.insert("connectorNote".into(), json!(text));
+                        }
+                    });
                 }
             }
             self.link_notes(ui);
@@ -2707,14 +2733,17 @@ impl BigThoughts {
             }
             ui.add_space(8.);
             if ui.button("Reset overrides").clicked() {
-                style.clear();
-                changed = true;
-            }
-            if changed {
-                self.snapshot();
-                self.work.doc.topics[self.selected]
+                self.edit_selected(|t| {
+                    t.fields.remove("style");
+                });
+            } else if changed {
+                let before = self.work.doc.topics[self.selected]
                     .fields
-                    .insert("style".into(), Value::Object(style));
+                    .get("style")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                self.edit_selected(|t| branches::patch_properties(t, "style", &before, &style));
             }
         }
     }
@@ -2885,10 +2914,9 @@ impl BigThoughts {
             match media::copy_into(&self.work.path, art.file, art.bytes) {
                 Ok(path) => {
                     self.commit();
-                    self.snapshot();
-                    self.work.doc.topics[self.selected]
-                        .fields
-                        .insert("graphic".into(), json!(path));
+                    self.edit_selected(|t| {
+                        t.fields.insert("graphic".into(), json!(path));
+                    });
                     self.reveal = true;
                 }
                 Err(e) => self.notice = Some(e),
@@ -3168,7 +3196,12 @@ impl BigThoughts {
                 self.view.pan += response.drag_delta();
             }
         }
-        let drop_zone =
+        let moving = self
+            .drag
+            .as_ref()
+            .map(|d| self.drag_ranges(d.index))
+            .unwrap_or_default();
+        let mut drop_zone =
             self.drag
                 .as_ref()
                 .filter(|d| {
@@ -3180,6 +3213,9 @@ impl BigThoughts {
                 .and_then(|d| {
                     DropZone::find(&self.work.doc, &layout, self.view, r, d.index, d.current)
                 });
+        if let Some(zone) = &mut drop_zone {
+            zone.check_selection(&self.work.doc, &moving);
+        }
         let dark = self.dark_appearance();
         let bg = canvas::background(&self.work.doc, dark);
         p.rect_filled(r, 0., bg);
@@ -3215,7 +3251,13 @@ impl BigThoughts {
         }
         let picking = self.jump_source.is_some() && !presenting;
         let pick = picking && response.clicked() && !self.pinching;
-        let clicked = response.clicked() && !self.pinching && !picking;
+        let mods = ctx.input(|i| i.modifiers);
+        let multi_click = response.clicked()
+            && !self.pinching
+            && !picking
+            && hit.is_some()
+            && (mods.ctrl || mods.command || mods.shift);
+        let clicked = response.clicked() && !self.pinching && !picking && !multi_click;
         let z = self.view.zoom;
         // On desktop the canvas itself is a type-to-edit destination, even
         // before there is a TextEdit to advertise an IME cursor.
@@ -3405,7 +3447,7 @@ impl BigThoughts {
                     p.rect_filled(Rect::from_center_size(point, vec2(8., 6.)), 2., highlight);
                 }
                 if width_drag.drag_started() {
-                    self.snapshot();
+                    self.snapshot_selection();
                     self.view.fit = false;
                 }
                 if width_drag.dragged() {
@@ -3413,14 +3455,16 @@ impl BigThoughts {
                         .and_then(Value::as_f64)
                         .unwrap_or((body.width() / z - 16.) as f64);
                     let new = (width + (width_drag.drag_motion().x / z) as f64).clamp(48., 1200.);
-                    let s = self.work.doc.topics[n.i]
-                        .fields
-                        .entry("style")
-                        .or_insert_with(|| json!({}));
-                    if s.is_object() {
-                        s["textWidth"] = json!(new);
-                        self.layout_cache = None;
+                    for i in self.selected_indices() {
+                        let s = self.work.doc.topics[i]
+                            .fields
+                            .entry("style")
+                            .or_insert_with(|| json!({}));
+                        if s.is_object() {
+                            s["textWidth"] = json!(new);
+                        }
                     }
+                    self.layout_cache = None;
                 }
             }
             if t.string("graphic").is_some() {
@@ -3454,7 +3498,7 @@ impl BigThoughts {
                         )
                         .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
                     if resize.drag_started() {
-                        self.snapshot();
+                        self.snapshot_selection();
                         self.resize = Some((n.i, canvas::image_size(&t).x));
                         self.view.fit = false;
                     }
@@ -3465,9 +3509,12 @@ impl BigThoughts {
                         let delta = resize.drag_motion().x;
                         let width = (w + delta / z).clamp(32., 960.);
                         self.resize = Some((idx, width));
-                        self.work.doc.topics[idx]
-                            .fields
-                            .insert("imageWidth".into(), json!(width));
+                        for i in self.selected_indices() {
+                            let t = &mut self.work.doc.topics[i];
+                            if t.string("graphic").is_some() {
+                                t.fields.insert("imageWidth".into(), json!(width));
+                            }
+                        }
                         self.layout_cache = None;
                     }
                     if resize.drag_stopped() {
@@ -3786,11 +3833,20 @@ impl BigThoughts {
                         .style
                         .get("layout")
                         .is_some_and(|v| v["balanced"] == false);
-                    self.move_topic(d.index, slot, zone.sides(&layout, d.current, manual));
+                    let sides = zone.sides(&layout, d.current, manual);
+                    if moving.is_empty() {
+                        self.move_topic(d.index, slot, sides);
+                    } else {
+                        self.move_selection(&moving, slot, sides);
+                    }
                 }
             } else {
-                self.snapshot();
-                if !self.move_group(&layout, d.index, delta) {
+                if moving.is_empty() {
+                    self.snapshot();
+                } else {
+                    self.snapshot_selection();
+                }
+                if !self.move_group(&layout, d.index, delta, &moving) {
                     self.place_dragged(&layout, d.index, pos);
                 }
             }
@@ -3862,16 +3918,23 @@ impl BigThoughts {
         }
         if drop_zone.as_ref().is_none_or(|zone| zone.slot.is_none())
             && let Some(d) = &self.drag
-            && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
         {
-            let ghost = self.view.rect(r, n.rect).translate(d.current - d.start);
-            p.rect_filled(ghost, 7., Color32::from_rgba_unmultiplied(66, 131, 118, 70));
-            p.rect_stroke(
-                ghost,
-                7.,
-                Stroke::new(1., highlight),
-                egui::StrokeKind::Outside,
-            );
+            for n in layout.nodes.iter().filter(|n| {
+                if moving.is_empty() {
+                    n.i == d.index
+                } else {
+                    moving.binary_search_by_key(&n.i, |r| r.start).is_ok()
+                }
+            }) {
+                let ghost = self.view.rect(r, n.rect).translate(d.current - d.start);
+                p.rect_filled(ghost, 7., Color32::from_rgba_unmultiplied(66, 131, 118, 70));
+                p.rect_stroke(
+                    ghost,
+                    7.,
+                    Stroke::new(1., highlight),
+                    egui::StrokeKind::Outside,
+                );
+            }
         }
         if let Some(zone) = drop_zone {
             zone.paint(&ctx, &p, highlight, surface);
@@ -3883,18 +3946,19 @@ impl BigThoughts {
             self.select(i);
             self.dock(Dock::Files);
         }
-        if clicked && !taken {
+        if (clicked && !taken) || multi_click {
             if self.outline_active {
                 self.commit();
                 self.outline_active = false;
             }
             if let Some(i) = hit {
-                self.select_more(i, ctx.input(|i| i.modifiers.shift || i.modifiers.command));
-                if response.double_clicked() {
+                self.click_topic(i, mods, layout.nodes.iter().map(|n| n.i));
+                if response.double_clicked() && !(mods.shift || mods.command || mods.ctrl) {
                     self.edit();
                 }
             } else {
                 self.commit();
+                self.extra.clear();
                 self.link_from = None;
                 if response.double_clicked()
                     && let Some(pos) = pointer
@@ -3924,7 +3988,11 @@ impl BigThoughts {
                     d.insert_temp(context_topic, self.work.doc.topics[i].id().to_owned())
                 });
                 self.link_from = None;
-                self.select(i);
+                if !self.is_selected(i) {
+                    self.select(i);
+                } else if self.selected != i {
+                    self.select_more(i, true);
+                }
             }
             topic_menu.open_memory(egui::SetOpenCommand::Bool(hit.is_some()))
         } else {

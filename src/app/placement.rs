@@ -154,6 +154,20 @@ impl<'a> DropZone<'a> {
         })
     }
 
+    pub fn check_selection(&mut self, doc: &Document, ranges: &[std::ops::Range<usize>]) {
+        if let Some(slot) = self.slot
+            && ranges.iter().any(|r| {
+                r.contains(&self.target.i)
+                    || r.contains(&slot.parent)
+                    || doc.topics[r.clone()]
+                        .iter()
+                        .any(|t| t.depth - doc.topics[r.start].depth + slot.depth > 256)
+            })
+        {
+            self.slot = None;
+        }
+    }
+
     pub fn sides(&self, layout: &Layout, pointer: Pos2, manual: bool) -> Option<(f32, f32)> {
         if self.placement.sibling() && !self.target.vertical {
             let parent_side = self

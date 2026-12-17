@@ -182,20 +182,23 @@ impl BigThoughts {
             .filter(|(page, _)| *page == self.work.pages.id())
             .map(|(_, id)| format!("#{id}"));
         let address = local.as_deref().unwrap_or(address);
-        if self.work.doc.topics[self.selected]
-            .string("link")
-            .unwrap_or_default()
-            == address
+        if self
+            .selected_indices()
+            .iter()
+            .all(|&i| self.work.doc.topics[i].string("link").unwrap_or_default() == address)
         {
             return;
         }
-        self.snapshot();
-        let fields = &mut self.work.doc.topics[self.selected].fields;
-        if address.is_empty() {
-            fields.remove("link");
-        } else {
-            fields.insert("link".into(), json!(address));
-        }
+        self.edit_selected(|t| {
+            if address.strip_prefix('#') == Some(t.id()) {
+                return;
+            }
+            if address.is_empty() {
+                t.fields.remove("link");
+            } else {
+                t.fields.insert("link".into(), json!(address));
+            }
+        });
     }
     pub(super) fn history_jump(&mut self, back: bool, ctx: &egui::Context) {
         while let Some(address) = if back {

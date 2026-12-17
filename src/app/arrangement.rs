@@ -195,8 +195,15 @@ impl BigThoughts {
             }
             if ui.selectable_label(side == key, label).clicked() && (side != key || both) {
                 self.commit();
-                self.snapshot();
-                assign(&mut self.work.doc, i, key);
+                let branches: HashSet<_> = self
+                    .selected_indices()
+                    .into_iter()
+                    .filter_map(|j| branch(&self.work.doc, j))
+                    .collect();
+                self.snapshot_selection();
+                for j in branches {
+                    assign(&mut self.work.doc, j, key);
+                }
                 self.focus = 0;
                 self.view.fit = true;
             }
@@ -244,13 +251,16 @@ impl BigThoughts {
                     .unwrap_or_default(),
             )
         {
-            self.snapshot();
-            let f = &mut self.work.doc.topics[self.selected].fields;
-            if mode.is_empty() {
-                f.remove("layoutMode");
-            } else {
-                f.insert("layoutMode".into(), json!(mode));
-            }
+            self.edit_selected(|t| {
+                if t.depth == 0 {
+                    return;
+                }
+                if mode.is_empty() {
+                    t.fields.remove("layoutMode");
+                } else {
+                    t.fields.insert("layoutMode".into(), json!(mode));
+                }
+            });
             self.view.fit = true;
         }
         let mut compact = cfg["compact"] == true;
