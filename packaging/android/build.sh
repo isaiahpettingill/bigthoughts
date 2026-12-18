@@ -18,6 +18,7 @@ trap 'rm -rf "$work"' EXIT
 source_dir=android/src/main
 mkdir -p "$work/classes" "$work/dex/lib/arm64-v8a" "$work/assets" dist
 cp LICENSE assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$work/assets/"
+cp vendor/vello/LICENSE-MIT "$work/assets/VELLO-LICENSE.txt"
 mkdir -p "$work/assets/typst"
 cp assets/typst/README.md assets/typst/*.tar.gz "$work/assets/typst/"
 cp assets/openclipart/CC0.txt "$work/assets/OPENCLIPART-CC0.txt"

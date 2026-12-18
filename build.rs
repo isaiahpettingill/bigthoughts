@@ -12,6 +12,7 @@ fn main() {
         "assets/STIX-OFL.txt",
         "assets/LATEX-RUST-NOTICE.txt",
         "assets/TYLAX-LICENSE.txt",
+        "vendor/vello/LICENSE-MIT",
         "assets/openclipart/CC0.txt",
         "assets/openclipart/catalog.tsv",
     ] {
