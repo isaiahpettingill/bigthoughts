@@ -12,6 +12,32 @@ import java.nio.charset.StandardCharsets;
 public final class MapActivity extends NativeActivity {
     private File staging;
     private int operation;
+    // Called on the Drive worker. The AES key never leaves Android Keystore.
+    public byte[] driveCrypt(byte[] data, boolean seal) {
+        try {
+            String alias = "BigThoughts.Drive.v1";
+            java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            java.security.Key key = store.getKey(alias, null);
+            if (key == null && seal) {
+                javax.crypto.KeyGenerator gen = javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore");
+                gen.init(new android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes("GCM").setEncryptionPaddings("NoPadding").setKeySize(256).build());
+                key = gen.generateKey();
+            }
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            if (seal) {
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key);
+                byte[] iv = cipher.getIV();
+                if (iv.length != 12) return new byte[0];
+                byte[] body = cipher.doFinal(data);
+                return java.nio.ByteBuffer.allocate(iv.length + body.length).put(iv).put(body).array();
+            }
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key, new javax.crypto.spec.GCMParameterSpec(128, data, 0, 12));
+            return cipher.doFinal(data, 12, data.length - 12);
+        } catch (Exception e) { return new byte[0]; }
+    }
     public void openWeb(String link) {
         if (!link.startsWith("https://") && !link.startsWith("http://")) return;
         runOnUiThread(() -> {

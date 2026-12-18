@@ -26,6 +26,7 @@ enum Form {
     #[default]
     Browse,
     Login,
+    Client,
     Copy,
     Remove,
     Reload,
@@ -44,7 +45,8 @@ pub(super) struct Drive {
     selected: usize,
     form: Form,
     password: String,
-    config: String,
+    client_id: String,
+    client_secret: String,
     query: String,
     copy_name: String,
     files: Vec<File>,
@@ -115,7 +117,8 @@ impl Drive {
         self.form = Form::Browse;
         self.error = None;
         self.password.clear();
-        self.config.clear();
+        self.client_id.clear();
+        self.client_secret.clear();
         self.chosen = None;
         self.reload_source = None;
     }
@@ -134,8 +137,28 @@ impl Drive {
     }
 }
 impl BigThoughts {
+    pub(super) fn configure_drive(&mut self, ctx: &egui::Context) {
+        self.drive.form = Form::Client;
+        self.browse_drive(ctx);
+    }
     pub(super) fn browse_drive(&mut self, ctx: &egui::Context) {
         self.drive.open = true;
+        if self.drive.vault.is_none() && self.drive.job.is_none() {
+            #[cfg(target_os = "android")]
+            let activity = self.activity.clone();
+            self.drive.start(ctx, move |_, _| {
+                Vault::load(
+                    #[cfg(target_os = "android")]
+                    activity,
+                )
+                .map(Output::Vault)
+            });
+            return;
+        }
+        if self.drive.form == Form::Client {
+            self.drive.client_id = self.drive.vault.as_ref().unwrap().client_id().into();
+            return;
+        }
         if self.drive.job.is_none() && !self.drive.accounts.is_empty() {
             if let Some(binding) = &self.work.drive
                 && let Some(i) = self
@@ -183,7 +206,13 @@ impl BigThoughts {
                             }
                             self.drive.error = Some(e);
                         }
-                        Ok(Output::Config(s)) => self.drive.config = s,
+                        Ok(Output::Config(s)) => match Vault::import(&s) {
+                            Ok((id, secret)) => {
+                                self.drive.client_id = id;
+                                self.drive.client_secret = secret;
+                            }
+                            Err(e) => self.drive.error = Some(e),
+                        },
                         Ok(Output::Vault(v)) => {
                             let accounts = v.accounts();
                             self.drive.selected = accounts
@@ -191,7 +220,13 @@ impl BigThoughts {
                                 .position(|a| !self.drive.accounts.iter().any(|old| old.id == a.id))
                                 .unwrap_or(0);
                             self.drive.accounts = accounts;
+                            let initial = self.drive.vault.is_none();
                             self.drive.vault = Some(v);
+                            if initial && self.drive.form == Form::Client {
+                                self.drive.client_id =
+                                    self.drive.vault.as_ref().unwrap().client_id().into();
+                                return;
+                            }
                             self.drive.back();
                             self.drive.query.clear();
                             self.drive.list(ctx, false);
@@ -436,74 +471,83 @@ impl BigThoughts {
             if let Some(e) = &d.error {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
-            if d.vault.is_none() {
-                ui.label("Local vault password");
-                let field = modal_field(
-                    ui,
-                    egui::TextEdit::singleline(&mut d.password)
-                        .password(true)
-                        .desired_width(f32::INFINITY),
-                );
-                modal_actions(ui, |ui| {
-                    if ui
-                        .add_enabled(!d.password.is_empty(), egui::Button::new("Unlock"))
-                        .clicked()
-                        || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                    {
-                        let password = std::mem::take(&mut d.password);
-                        d.start(ctx, move |_, _| Vault::unlock(password).map(Output::Vault));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        d.open = false;
-                        d.back();
-                    }
-                });
+            let Some(vault) = d.vault.as_ref() else {
+                if modal_actions(ui, |ui| ui.button("Close").clicked()) {
+                    d.open = false;
+                    d.back();
+                }
                 return;
+            };
+            if vault.session_only {
+                ui.weak("Session only · device storage unavailable");
             }
-            let vault = d.vault.as_ref().unwrap();
-            if d.form == Form::Login || d.accounts.is_empty() {
+            let saved = vault.client_id().to_owned();
+            if d.form == Form::Client || saved.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Google OAuth client JSON");
-                    pick_config = ui.button("Import…").clicked();
+                    ui.label("Client ID");
+                    pick_config = ui.button("Import JSON…").clicked();
                 });
                 modal_field(
                     ui,
-                    egui::TextEdit::multiline(&mut d.config)
+                    egui::TextEdit::singleline(&mut d.client_id).desired_width(f32::INFINITY),
+                );
+                ui.label("Client secret");
+                let reuse = !saved.is_empty() && saved == d.client_id.trim();
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.client_secret)
                         .password(true)
-                        .desired_rows(3)
+                        .hint_text(if reuse { "Saved" } else { "" })
                         .desired_width(f32::INFINITY),
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Redirect URI");
                     ui.monospace("http://127.0.0.1:43782/");
                 });
-                let configured = vault.configured();
                 modal_actions(ui, |ui| {
                     if ui
                         .add_enabled(
-                            configured || !d.config.trim().is_empty(),
-                            egui::Button::new("Sign in"),
+                            !d.client_id.trim().is_empty()
+                                && (reuse || !d.client_secret.trim().is_empty()),
+                            egui::Button::new("Save"),
                         )
                         .clicked()
                     {
-                        let vault = d.vault.clone().unwrap();
-                        let config = std::mem::take(&mut d.config);
+                        let v = d.vault.clone().unwrap();
+                        let id = d.client_id.clone();
+                        let secret = std::mem::take(&mut d.client_secret);
+                        d.start(ctx, move |_, _| v.configure(id, secret).map(Output::Vault));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        d.back();
+                        if saved.is_empty() || d.accounts.is_empty() {
+                            d.open = false;
+                        }
+                    }
+                });
+                return;
+            }
+            if d.form == Form::Login || d.accounts.is_empty() {
+                if ui.button("OAuth client…").clicked() {
+                    d.client_id = saved;
+                    d.form = Form::Client;
+                }
+                modal_actions(ui, |ui| {
+                    if ui.button("Sign in with Google").clicked() {
+                        let v = d.vault.clone().unwrap();
                         let cancel = Arc::new(AtomicBool::new(false));
                         d.cancel = Some(cancel.clone());
                         d.start(ctx, move |tx, ctx| {
-                            vault
-                                .login(config, cancel, |url| {
-                                    let _ = tx.send(Event::Browser(url));
-                                    ctx.request_repaint();
-                                })
-                                .map(Output::Vault)
+                            v.login(cancel, |url| {
+                                let _ = tx.send(Event::Browser(url));
+                                ctx.request_repaint();
+                            })
+                            .map(Output::Vault)
                         });
                     }
                     if ui.button("Cancel").clicked() {
                         d.back();
                         if d.accounts.is_empty() {
                             d.open = false;
-                            d.vault = None;
                         }
                     }
                 });

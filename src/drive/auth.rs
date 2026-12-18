@@ -1,5 +1,5 @@
+use super::device::Device;
 use super::*;
-use age::secrecy::SecretString;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,21 +18,26 @@ fn random() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 fn path() -> std::path::PathBuf {
-    crate::media::cache_dir().join("google-drive.age")
+    // Leave older password-encrypted accounts untouched.
+    crate::media::cache_dir().join("google-drive.device")
 }
 
 #[derive(Clone)]
 pub struct Vault {
-    password: SecretString,
+    device: Device,
+    pub session_only: bool,
     data: Value,
     fingerprint: Option<String>,
 }
 impl Vault {
-    pub fn unlock(password: String) -> Result<Self> {
-        if password.is_empty() {
-            return Err("Enter a Drive vault password".into());
-        }
-        let password = SecretString::from(password);
+    pub fn load(
+        #[cfg(target_os = "android")] activity: Option<android_activity::AndroidApp>,
+    ) -> Result<Self> {
+        let device = Device {
+            #[cfg(target_os = "android")]
+            activity,
+        };
+        let mut session_only = false;
         let (data, fingerprint) = match std::fs::File::open(path()) {
             Ok(f) => {
                 let mut b = Vec::new();
@@ -40,37 +45,34 @@ impl Vault {
                 if b.len() > 1024 * 1024 {
                     return Err("Drive vault too large".into());
                 }
-                let mut id = age::scrypt::Identity::new(password.clone());
-                id.set_max_work_factor(16);
-                let plain = age::decrypt(&id, &b)
-                    .map_err(|_| "Incorrect Drive vault password or damaged vault")?;
-                (
-                    serde_json::from_slice(&plain).map_err(err)?,
-                    Some(crate::media::digest(&b)),
-                )
+                match device.crypt(&b, false) {
+                    Ok(plain) => (
+                        serde_json::from_slice(&plain).map_err(err)?,
+                        Some(crate::media::digest(&b)),
+                    ),
+                    Err(_) => {
+                        session_only = true;
+                        (json!({"accounts":{}}), None)
+                    }
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (json!({"accounts":{}}), None),
             Err(e) => return Err(err(e)),
         };
         Ok(Self {
-            password,
+            device,
+            session_only,
             data,
             fingerprint,
         })
     }
     fn save(&mut self) -> Result<()> {
+        if self.session_only {
+            return Ok(());
+        }
         let path = path();
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir).map_err(err)?;
-        let mut recipient = age::scrypt::Recipient::new(self.password.clone());
-        recipient.set_work_factor(16);
-        let encrypted = age::encrypt(&recipient, self.data.to_string().as_bytes()).map_err(err)?;
-        if encrypted.len() > 1024 * 1024 {
-            return Err("Drive vault too large".into());
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-        tmp.write_all(&encrypted).map_err(err)?;
-        tmp.as_file().sync_all().map_err(err)?;
         let lock = std::fs::File::options()
             .write(true)
             .create(true)
@@ -84,8 +86,22 @@ impl Vault {
             Err(e) => return Err(err(e)),
         };
         if current != self.fingerprint {
-            return Err("Drive accounts changed in another window. Unlock again.".into());
+            return Err("Drive accounts changed in another window. Reopen BigThoughts.".into());
         }
+        let encrypted = match self.device.crypt(self.data.to_string().as_bytes(), true) {
+            Ok(bytes) => bytes,
+            Err(_) if current.is_none() => {
+                self.session_only = true;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        if encrypted.len() > 1024 * 1024 {
+            return Err("Drive account data too large".into());
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        tmp.write_all(&encrypted).map_err(err)?;
+        tmp.as_file().sync_all().map_err(err)?;
         tmp.persist(path).map_err(err)?;
         self.fingerprint = Some(crate::media::digest(&encrypted));
         Ok(())
@@ -103,8 +119,36 @@ impl Vault {
             })
             .collect()
     }
-    pub fn configured(&self) -> bool {
-        self.data["client"].is_object()
+    pub fn client_id(&self) -> &str {
+        self.data["client"]["client_id"]
+            .as_str()
+            .unwrap_or_default()
+    }
+    pub fn import(config: &str) -> Result<(String, String)> {
+        let v: Value =
+            serde_json::from_str(config).map_err(|_| "Invalid Google OAuth client JSON")?;
+        let c = if v["installed"].is_object() {
+            &v["installed"]
+        } else {
+            &v["web"]
+        };
+        Ok((
+            field(c, "client_id")?.into(),
+            field(c, "client_secret")?.into(),
+        ))
+    }
+    pub fn configure(mut self, id: String, secret: String) -> Result<Self> {
+        let id = id.trim();
+        if !id.ends_with(".apps.googleusercontent.com") {
+            return Err("Invalid Google client ID".into());
+        }
+        if !secret.trim().is_empty() {
+            self.data["client"] = json!({"client_id":id,"client_secret":secret.trim()});
+        } else if id != self.client_id() {
+            return Err("Enter the client secret".into());
+        }
+        self.save()?;
+        Ok(self)
     }
     pub fn forget(mut self, id: &str) -> Result<Self> {
         self.data["accounts"]
@@ -114,24 +158,8 @@ impl Vault {
         self.save()?;
         Ok(self)
     }
-    pub fn login(
-        mut self,
-        config: String,
-        cancel: Arc<AtomicBool>,
-        launch: impl FnOnce(String),
-    ) -> Result<Self> {
-        let client = if config.trim().is_empty() {
-            self.data["client"].clone()
-        } else {
-            let v: Value =
-                serde_json::from_str(&config).map_err(|_| "Invalid Google OAuth client JSON")?;
-            let c = if v["installed"].is_object() {
-                &v["installed"]
-            } else {
-                &v["web"]
-            };
-            json!({"client_id":field(c,"client_id")?,"client_secret":field(c,"client_secret")?})
-        };
+    pub fn login(mut self, cancel: Arc<AtomicBool>, launch: impl FnOnce(String)) -> Result<Self> {
+        let client = self.data["client"].clone();
         let id = field(&client, "client_id")?;
         if !id.ends_with(".apps.googleusercontent.com") {
             return Err("Invalid Google client ID".into());

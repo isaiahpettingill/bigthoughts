@@ -1,5 +1,6 @@
 //! Native Drive transport. All calls that touch credentials, disk or HTTP run on workers.
 mod auth;
+mod device;
 use crate::workspace::Workspace;
 pub use auth::{Account, Vault};
 use serde_json::{Value, json};

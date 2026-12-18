@@ -271,6 +271,7 @@ impl BigThoughts {
             #[cfg(not(target_os = "android"))]
             self.autosave_menu(ui);
             let shortcuts = ui.button("Keyboard shortcuts…").clicked();
+            let drive = ui.button("Google Drive OAuth client…").clicked();
             #[cfg(not(target_os = "android"))]
             if let Some(form) = &mut self.preferences.local_api {
                 ui.separator();
@@ -278,11 +279,14 @@ impl BigThoughts {
             }
             ui.separator();
             let close = modal_actions(ui, |ui| ui.button("Close").clicked());
-            (close, shortcuts)
+            (close, shortcuts, drive)
         });
-        let (close, shortcuts) = dialog.inner;
-        if close || shortcuts || dialog.should_close() || self.notice.is_some() {
+        let (close, shortcuts, drive) = dialog.inner;
+        if close || shortcuts || drive || dialog.should_close() || self.notice.is_some() {
             self.preferences = Preferences::default();
+        }
+        if drive {
+            self.configure_drive(ctx);
         }
         if shortcuts {
             self.keys.open = true;
