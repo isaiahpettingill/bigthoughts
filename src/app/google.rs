@@ -1,0 +1,714 @@
+use super::*;
+use crate::drive::{Account, CONFLICT, Change, File, Vault};
+use age::secrecy::ExposeSecret;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Instant,
+};
+
+enum Output {
+    Config(String),
+    Vault(Vault),
+    Files(Vec<File>, String),
+    Open(Box<Workspace>),
+    Reload(Box<Workspace>),
+}
+enum Event {
+    Browser(String),
+    Done(Result<Output, String>),
+}
+#[derive(Default, PartialEq, Eq, Clone, Copy, Hash, Debug)]
+enum Form {
+    #[default]
+    Browse,
+    Login,
+    Copy,
+    Remove,
+    Reload,
+    Password,
+}
+struct Sync {
+    path: PathBuf,
+    generation: u64,
+    rx: mpsc::Receiver<Result<Change, String>>,
+}
+#[derive(Default)]
+pub(super) struct Drive {
+    pub open: bool,
+    vault: Option<Vault>,
+    accounts: Vec<Account>,
+    selected: usize,
+    form: Form,
+    password: String,
+    config: String,
+    query: String,
+    copy_name: String,
+    files: Vec<File>,
+    next: String,
+    chosen: Option<File>,
+    error: Option<String>,
+    job: Option<mpsc::Receiver<Event>>,
+    cancel: Option<Arc<AtomicBool>>,
+    sync: Option<Sync>,
+    reading: bool,
+    reload_source: Option<(PathBuf, u64)>,
+}
+fn read_config(path: &Path) -> Result<Output, String> {
+    let bytes = crate::media::read_file(path, 64 * 1024)?;
+    String::from_utf8(bytes)
+        .map(Output::Config)
+        .map_err(|_| "Invalid OAuth JSON".into())
+}
+impl Drive {
+    #[cfg(target_os = "android")]
+    pub(super) fn android_config(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        dir: tempfile::TempDir,
+    ) {
+        self.start(ctx, move |_, _| {
+            let _dir = dir;
+            read_config(&path)
+        });
+    }
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        run: impl FnOnce(mpsc::Sender<Event>, egui::Context) -> Result<Output, String> + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.reading = false;
+        self.job = Some(rx);
+        self.error = None;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = run(tx.clone(), ctx.clone());
+            let _ = tx.send(Event::Done(result));
+            ctx.request_repaint();
+        });
+    }
+    fn list(&mut self, ctx: &egui::Context, more: bool) {
+        let page = if more {
+            self.next.clone()
+        } else {
+            self.files.clear();
+            self.next.clear();
+            String::new()
+        };
+        let Some(account) = self.accounts.get(self.selected).cloned() else {
+            return;
+        };
+        let search = self.query.clone();
+        self.start(ctx, move |_, _| {
+            account
+                .list(&search, &page)
+                .map(|(files, next)| Output::Files(files, next))
+        });
+        self.reading = true;
+    }
+    fn back(&mut self) {
+        self.form = Form::Browse;
+        self.error = None;
+        self.password.clear();
+        self.config.clear();
+        self.chosen = None;
+        self.reload_source = None;
+    }
+    fn open_file(&mut self, ctx: &egui::Context, account: Account, file: File, reload: bool) {
+        let pass = std::mem::take(&mut self.password);
+        self.chosen = Some(file.clone());
+        self.start(ctx, move |_, _| {
+            let work = Box::new(account.open(&file, pass)?);
+            Ok(if reload {
+                Output::Reload(work)
+            } else {
+                Output::Open(work)
+            })
+        });
+        self.reading = true;
+    }
+}
+impl BigThoughts {
+    pub(super) fn browse_drive(&mut self, ctx: &egui::Context) {
+        self.drive.open = true;
+        if self.drive.job.is_none() && !self.drive.accounts.is_empty() {
+            if let Some(binding) = &self.work.drive
+                && let Some(i) = self
+                    .drive
+                    .accounts
+                    .iter()
+                    .position(|a| a.id == binding.account)
+            {
+                self.drive.selected = i;
+            }
+            self.drive.query.clear();
+            self.drive.list(ctx, false);
+        }
+    }
+    pub(super) fn poll_drive(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.drive.job {
+            let event = match job.try_recv() {
+                Ok(event) => Some(event),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some(Event::Done(Err("Drive worker stopped".into()))),
+            };
+            match event {
+                None => {}
+                Some(Event::Browser(url)) => {
+                    #[cfg(target_os = "android")]
+                    self.android_url(&url);
+                    #[cfg(not(target_os = "android"))]
+                    if let Err(e) = open::that_detached(url) {
+                        if let Some(cancel) = &self.drive.cancel {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                        self.notice = Some(e.to_string());
+                    }
+                }
+                Some(Event::Done(result)) => {
+                    self.drive.job = None;
+                    self.drive.cancel = None;
+                    match result {
+                        Err(e) => {
+                            if self.drive.chosen.is_some()
+                                && e.contains("Incorrect password")
+                                && self.drive.form != Form::Reload
+                            {
+                                self.drive.form = Form::Password;
+                            }
+                            self.drive.error = Some(e);
+                        }
+                        Ok(Output::Config(s)) => self.drive.config = s,
+                        Ok(Output::Vault(v)) => {
+                            let accounts = v.accounts();
+                            self.drive.selected = accounts
+                                .iter()
+                                .position(|a| !self.drive.accounts.iter().any(|old| old.id == a.id))
+                                .unwrap_or(0);
+                            self.drive.accounts = accounts;
+                            self.drive.vault = Some(v);
+                            self.drive.back();
+                            self.drive.query.clear();
+                            self.drive.list(ctx, false);
+                        }
+                        Ok(Output::Files(files, next)) => {
+                            self.drive.files.extend(files);
+                            self.drive.next = next;
+                        }
+                        Ok(Output::Open(w)) => {
+                            self.drive.back();
+                            self.drive.open = false;
+                            if self.landing_slot(ctx).is_some() {
+                                self.load_result(Ok(*w), ctx);
+                            }
+                        }
+                        Ok(Output::Reload(w)) => {
+                            let source = self.drive.reload_source.take();
+                            self.drive.back();
+                            self.drive.open = false;
+                            if let Some((path, generation)) = source
+                                && path == self.work.path
+                                && self
+                                    .work
+                                    .drive
+                                    .as_ref()
+                                    .is_some_and(|b| b.generation == generation)
+                                && self.draft.is_none()
+                                && self.writer.is_none()
+                            {
+                                self.apply_remote(*w, ctx);
+                            } else {
+                                self.notice = Some("Map changed during reload".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let idle = self.draft.is_none()
+            && self.writer.is_none()
+            && self.drag.is_none()
+            && self.tools.open.is_none()
+            && self.overlay.is_none()
+            && self.page_rename.is_none()
+            && self.page_delete.is_none()
+            && self.show.is_none()
+            && !self.fonts.open
+            && self.jump_source.is_none()
+            && !ctx.input(|i| i.pointer.any_down());
+        let safe = idle && !self.drive.open && self.pending.is_none() && !ctx.text_edit_focused();
+        if let Some(job) = self.drive.sync.take() {
+            let result = match job.rx.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.drive.sync = Some(job);
+                    return;
+                }
+                Err(_) => Err("Drive sync stopped".into()),
+            };
+            let active = self.work.path == job.path;
+            let work = if active {
+                Some(&mut self.work)
+            } else {
+                self.drive_parked().find(|w| w.path == job.path)
+            };
+            if let Some(w) = work
+                && let Some(d) = &mut w.drive
+            {
+                d.uploading = false;
+                d.error = None;
+                let unchanged = d.generation == job.generation;
+                match result {
+                    Ok(Change::Uploaded(file)) => {
+                        if d.uploaded(file, job.generation) {
+                            w.dirty = false;
+                        }
+                    }
+                    Ok(Change::Same) => {
+                        if unchanged {
+                            d.defer();
+                        }
+                    }
+                    Ok(Change::Downloaded(new)) => {
+                        if !unchanged || w.dirty {
+                            d.conflict = true;
+                            d.error = Some(CONFLICT.into());
+                        } else if active && safe {
+                            self.apply_remote(*new, ctx);
+                        } else {
+                            d.next = Instant::now();
+                        }
+                    }
+                    Err(e) => {
+                        d.defer();
+                        d.conflict = e == CONFLICT;
+                        d.error = Some(e);
+                    }
+                }
+            }
+            if active && let Some(action) = self.pending.take() {
+                if let Some(e) = self.work.drive.as_ref().and_then(|d| d.error.clone()) {
+                    self.notice = Some(e);
+                } else {
+                    self.action(action, ctx);
+                }
+            }
+        }
+        if self.drive.accounts.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let due = |w: &Workspace| {
+            w.drive
+                .as_ref()
+                .is_some_and(|d| !d.conflict && d.next <= now)
+        };
+        let active = due(&self.work)
+            && (if self.work.dirty {
+                idle && !self.drive.open || self.pending.is_some()
+            } else {
+                safe
+            });
+        let mut wait = None::<Duration>;
+        for w in std::iter::once(&self.work).chain(self.tabs.parked_cloud()) {
+            if let Some(d) = &w.drive
+                && !d.conflict
+            {
+                let delay = d.next.saturating_duration_since(now);
+                wait = Some(wait.map_or(delay, |w| w.min(delay)));
+            }
+        }
+        if let Some(wait) = wait {
+            ctx.request_repaint_after(wait.max(Duration::from_millis(500)));
+        }
+        if active && self.work.dirty {
+            self.store_view();
+        }
+        let w = if active {
+            &mut self.work
+        } else if let Some(w) = self.drive_parked().find(|w| w.dirty && due(w)) {
+            w
+        } else {
+            return;
+        };
+        let d = w.drive.as_mut().unwrap();
+        d.uploading = w.dirty;
+        let id = d.account.clone();
+        let file = d.file.clone();
+        let generation = d.generation;
+        let path = w.path.clone();
+        let pass = w
+            .password
+            .as_ref()
+            .map(|p| p.expose_secret().to_string())
+            .unwrap_or_default();
+        let upload = w.dirty.then(|| w.clone());
+        let account = self.drive.accounts.iter().find(|a| a.id == id).cloned();
+        let (tx, rx) = mpsc::channel();
+        self.drive.sync = Some(Sync {
+            path,
+            generation,
+            rx,
+        });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = account
+                .ok_or_else(|| "Sign in to Google Drive".to_string())
+                .and_then(|a| a.sync(file, upload, pass));
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+    }
+    fn apply_remote(&mut self, mut remote: Workspace, ctx: &egui::Context) {
+        // Keep this device's page and camera if the page still exists. History
+        // is local to the replaced version and must not resurrect stale edits.
+        let page = remote.pages.find(self.work.pages.id());
+        let view = self.view;
+        let selected = self
+            .work
+            .doc
+            .topics
+            .get(self.selected)
+            .map(|t| t.id().to_owned());
+        if let Some(i) = page {
+            remote.pages.turn(&mut remote.doc, i);
+        }
+        let old = std::mem::replace(&mut self.work, remote);
+        self.reset_active_page(ctx);
+        self.graphics.clear();
+        self.page_tab_focus = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.page_history.clear();
+        self.summary = None;
+        if page.is_some() {
+            self.view = view;
+            if let Some(i) = self
+                .work
+                .doc
+                .topics
+                .iter()
+                .position(|t| Some(t.id()) == selected.as_deref())
+            {
+                self.selected = i;
+            }
+        }
+        // Last scratch-directory owner: releasing it can remove large media trees.
+        std::thread::spawn(move || drop(old));
+    }
+    pub(super) fn drive_dialog(&mut self, ctx: &egui::Context) {
+        let mut chosen = None;
+        let mut forget = None;
+        let mut pick_config = false;
+        let mut copy = false;
+        let editing = self.tabs.editing();
+        let binding = self.work.drive.clone();
+        let d = &mut self.drive;
+        let modal = egui::Modal::new(egui::Id::unique((
+            "drive",
+            d.form,
+            d.vault.is_some(),
+            d.job.is_some(),
+        )))
+        .show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 54.).clamp(230., 490.));
+            ui.heading("Google Drive");
+            if d.job.is_some() {
+                ui.spinner();
+                if (d.reading || d.cancel.is_some())
+                    && modal_actions(ui, |ui| ui.button("Cancel").clicked())
+                {
+                    if let Some(cancel) = &d.cancel {
+                        cancel.store(true, Ordering::Relaxed);
+                    } else {
+                        d.job = None;
+                        d.back();
+                        d.open = false;
+                    }
+                }
+                return;
+            }
+            if let Some(e) = &d.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            if d.vault.is_none() {
+                ui.label("Local vault password");
+                let field = modal_field(
+                    ui,
+                    egui::TextEdit::singleline(&mut d.password)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                modal_actions(ui, |ui| {
+                    if ui
+                        .add_enabled(!d.password.is_empty(), egui::Button::new("Unlock"))
+                        .clicked()
+                        || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                    {
+                        let password = std::mem::take(&mut d.password);
+                        d.start(ctx, move |_, _| Vault::unlock(password).map(Output::Vault));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        d.open = false;
+                        d.back();
+                    }
+                });
+                return;
+            }
+            let vault = d.vault.as_ref().unwrap();
+            if d.form == Form::Login || d.accounts.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Google OAuth client JSON");
+                    pick_config = ui.button("Import…").clicked();
+                });
+                modal_field(
+                    ui,
+                    egui::TextEdit::multiline(&mut d.config)
+                        .password(true)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Redirect URI");
+                    ui.monospace("http://127.0.0.1:43782/");
+                });
+                let configured = vault.configured();
+                modal_actions(ui, |ui| {
+                    if ui
+                        .add_enabled(
+                            configured || !d.config.trim().is_empty(),
+                            egui::Button::new("Sign in"),
+                        )
+                        .clicked()
+                    {
+                        let vault = d.vault.clone().unwrap();
+                        let config = std::mem::take(&mut d.config);
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        d.cancel = Some(cancel.clone());
+                        d.start(ctx, move |tx, ctx| {
+                            vault
+                                .login(config, cancel, |url| {
+                                    let _ = tx.send(Event::Browser(url));
+                                    ctx.request_repaint();
+                                })
+                                .map(Output::Vault)
+                        });
+                    }
+                    if ui.button("Cancel").clicked() {
+                        d.back();
+                        if d.accounts.is_empty() {
+                            d.open = false;
+                            d.vault = None;
+                        }
+                    }
+                });
+                return;
+            }
+            let account = d.accounts[d.selected].clone();
+            if d.form != Form::Browse {
+                match d.form {
+                    Form::Remove => {
+                        ui.label(&account.email);
+                    }
+                    Form::Copy => {
+                        ui.label("Copy name");
+                        modal_field(
+                            ui,
+                            egui::TextEdit::singleline(&mut d.copy_name)
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    Form::Reload | Form::Password => {
+                        if d.form == Form::Reload {
+                            ui.label("Discard local edits and reload from Drive?");
+                        }
+                        ui.label("Map password");
+                        modal_field(
+                            ui,
+                            egui::TextEdit::singleline(&mut d.password).password(true),
+                        );
+                    }
+                    _ => {}
+                }
+                modal_actions(ui, |ui| {
+                    match d.form {
+                        Form::Remove => {
+                            if ui.button("Remove account").clicked() {
+                                forget = Some(account.id);
+                            }
+                        }
+                        Form::Copy => {
+                            if ui
+                                .add_enabled(
+                                    !d.copy_name.trim().is_empty(),
+                                    egui::Button::new("Create copy"),
+                                )
+                                .clicked()
+                            {
+                                copy = true;
+                            }
+                        }
+                        Form::Password => {
+                            if ui.button("Open").clicked() {
+                                d.open_file(ctx, account, d.chosen.clone().unwrap(), false);
+                            }
+                        }
+                        Form::Reload => {
+                            if ui.button("Reload").clicked()
+                                && let Some(b) = &binding
+                                && let Some(a) =
+                                    d.accounts.iter().find(|a| a.id == b.account).cloned()
+                            {
+                                d.reload_source = Some((self.work.path.clone(), b.generation));
+                                d.open_file(ctx, a, b.file.clone(), true);
+                            }
+                        }
+                        _ => {}
+                    }
+                    if ui.button("Cancel").clicked() {
+                        d.back();
+                    }
+                });
+                return;
+            }
+            if let Some(b) = &binding {
+                if let Some(e) = &b.error {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&b.file.name);
+                    if !b.uploading && !b.conflict && ui.button("Sync now").clicked() {
+                        if let Some(b) = &mut self.work.drive {
+                            b.next = Instant::now();
+                        }
+                        d.open = false;
+                    }
+                    if !b.uploading
+                        && self.draft.is_none()
+                        && self.writer.is_none()
+                        && ui.button("Reload…").clicked()
+                    {
+                        d.form = Form::Reload;
+                    }
+                });
+                ui.separator();
+            }
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("drive-account")
+                    .selected_text(&account.email)
+                    .show_ui(ui, |ui| {
+                        for (i, a) in d.accounts.iter().enumerate() {
+                            ui.selectable_value(&mut d.selected, i, &a.email);
+                        }
+                    });
+                if ui.button("Add account…").clicked() {
+                    d.form = Form::Login;
+                }
+                if ui.button("Remove…").clicked() {
+                    d.form = Form::Remove;
+                }
+            });
+            if d.accounts[d.selected].id != account.id {
+                d.query.clear();
+                d.list(ctx, false);
+                return;
+            }
+            ui.horizontal(|ui| {
+                let field = modal_field(
+                    ui,
+                    egui::TextEdit::singleline(&mut d.query)
+                        .hint_text("Name prefix")
+                        .desired_width((ui.available_width() - 86.).max(120.)),
+                );
+                if ui.button("Search").clicked()
+                    || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+                {
+                    d.list(ctx, false);
+                }
+            });
+            egui::ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.38)
+                .show(ui, |ui| {
+                    if d.files.is_empty() && d.job.is_none() {
+                        ui.weak("No maps");
+                    }
+                    for f in &d.files {
+                        if ui
+                            .add(egui::Button::new(&f.name).truncate())
+                            .on_hover_text(format!("{} · {}", f.modified, f.id))
+                            .clicked()
+                        {
+                            chosen = Some((account.clone(), f.clone()));
+                        }
+                    }
+                    if !d.next.is_empty() && ui.button("More").clicked() {
+                        d.list(ctx, true);
+                    }
+                });
+            modal_actions(ui, |ui| {
+                if editing && ui.button("Save a copy…").clicked() {
+                    d.copy_name = crate::picker::suggested_name(&self.work, "bts");
+                    d.form = Form::Copy;
+                }
+                if ui.button("Close").clicked() {
+                    d.back();
+                    d.open = false;
+                }
+            });
+        });
+        if modal.should_close() && d.job.is_none() {
+            d.open = false;
+            d.back();
+        }
+        if pick_config {
+            #[cfg(target_os = "android")]
+            self.request_document(9);
+            #[cfg(not(target_os = "android"))]
+            self.drive.start(ctx, move |_, _| {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("OAuth JSON", &["json"])
+                    .pick_file()
+                else {
+                    return Ok(Output::Config(String::new()));
+                };
+                read_config(&path)
+            });
+        }
+        if let Some((account, file)) = chosen {
+            if self.focus_drive(&account.id, &file.id, ctx) {
+                self.drive.open = false;
+            } else {
+                self.drive.open_file(ctx, account, file, false);
+            }
+        }
+        if let Some(id) = forget {
+            if self.work.drive.as_ref().is_some_and(|d| d.account == id)
+                || self
+                    .drive_parked()
+                    .any(|w| w.drive.as_ref().is_some_and(|d| d.account == id))
+            {
+                self.drive.error = Some("Close this account’s maps first".into());
+            } else {
+                let v = self.drive.vault.clone().unwrap();
+                self.drive
+                    .start(ctx, move |_, _| v.forget(&id).map(Output::Vault));
+            }
+        }
+        if copy {
+            self.commit();
+            self.store_view();
+            let work = self.work.clone();
+            let d = &mut self.drive;
+            let a = d.accounts[d.selected].clone();
+            let name = d.copy_name.trim().to_owned();
+            d.start(ctx, move |_, _| {
+                a.create(work, name).map(Box::new).map(Output::Open)
+            });
+        }
+    }
+}

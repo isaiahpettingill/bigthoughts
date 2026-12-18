@@ -93,7 +93,9 @@ impl BigThoughts {
                 self.action(Action::Open(dir.join(crate::project::RECORDS)), ui.ctx());
             }
         }
-        let in_repo = !self.work.unsaved && git::in_worktree(self.work.destination());
+        let in_repo = self.work.drive.is_none()
+            && !self.work.unsaved
+            && git::in_worktree(self.work.destination());
         ui.separator();
         for (label, push) in [
             ("Commit document", false),

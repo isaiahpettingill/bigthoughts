@@ -57,6 +57,12 @@ pub(super) struct Tabs {
     session: Option<PathBuf>,
 }
 impl Tabs {
+    pub(super) fn parked_cloud(&self) -> impl Iterator<Item = &Workspace> {
+        self.tabs.iter().filter_map(|tab| match &tab.state {
+            State::Ready(p) if p.work.drive.is_some() && p.work.dirty => Some(&p.work),
+            _ => None,
+        })
+    }
     pub fn new(placeholder: Workspace, primary: bool) -> Self {
         let session = (primary && !cfg!(target_os = "android"))
             .then(|| media::cache_dir().join("open-maps.json"));
@@ -118,8 +124,12 @@ impl Tabs {
             .iter()
             .filter_map(|tab| {
                 let path = match &tab.state {
-                    State::Active if !work.unsaved => Some(work.reopen_path()),
-                    State::Ready(state) if !state.work.unsaved => Some(state.work.reopen_path()),
+                    State::Active if !work.unsaved && work.drive.is_none() => {
+                        Some(work.reopen_path())
+                    }
+                    State::Ready(state) if !state.work.unsaved && state.work.drive.is_none() => {
+                        Some(state.work.reopen_path())
+                    }
                     State::Dormant(path) => Some(path.as_path()),
                     State::Loading(_) => tab.source.as_deref(),
                     _ => None,
@@ -170,7 +180,35 @@ impl BigThoughts {
     pub(super) fn persist_tabs(&self) {
         self.tabs.persist(&self.work);
     }
+    pub(super) fn drive_parked(&mut self) -> impl Iterator<Item = &mut Workspace> {
+        self.tabs
+            .tabs
+            .iter_mut()
+            .filter_map(|tab| match &mut tab.state {
+                State::Ready(p) if p.work.drive.is_some() => Some(&mut p.work),
+                _ => None,
+            })
+    }
+    pub(super) fn focus_drive(&mut self, account: &str, id: &str, ctx: &egui::Context) -> bool {
+        let index = self.tabs.tabs.iter().position(|tab| {
+            match &tab.state {
+                State::Ready(p) => p.work.drive.as_ref(),
+                State::Active => self.work.drive.as_ref(),
+                _ => None,
+            }
+            .is_some_and(|d| d.account == account && d.file.id == id)
+        });
+        if let Some(i) = index {
+            self.select_tab(i, ctx);
+            true
+        } else {
+            false
+        }
+    }
     pub(super) fn refresh_tab_path(&mut self) {
+        if self.work.drive.is_some() {
+            return;
+        }
         if let Some(i) = self.tabs.active
             && !self.work.unsaved
         {
@@ -252,7 +290,7 @@ impl BigThoughts {
         self.tabs.drawer = true;
         self.empty_tab(ctx);
     }
-    fn landing_slot(&mut self, ctx: &egui::Context) -> Option<usize> {
+    pub(super) fn landing_slot(&mut self, ctx: &egui::Context) -> Option<usize> {
         if let Some(i) = self.tabs.active
             && matches!(self.tabs.tabs[i].state, State::Landing)
         {
@@ -465,6 +503,9 @@ impl BigThoughts {
                 }
                 new = ui.button("New map").clicked();
                 open = ui.button("Open map…").clicked();
+                if ui.button("Google Drive…").clicked() {
+                    self.browse_drive(ui.ctx());
+                }
                 #[cfg(not(target_os = "android"))]
                 if !self.recent.paths().is_empty() {
                     ui.add_space(12.);

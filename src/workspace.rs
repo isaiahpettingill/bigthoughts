@@ -26,6 +26,7 @@ pub struct Workspace {
     _scratch: Option<Arc<TempDir>>,
     archive: Option<PathBuf>,
     reopen_url: Option<PathBuf>,
+    pub drive: Option<crate::drive::Binding>,
     pub password: Option<age::secrecy::SecretString>,
     source_hash: Option<[u8; 32]>,
 }
@@ -115,6 +116,7 @@ impl Workspace {
             path: dir.path().join(project::RECORDS),
             archive: None,
             reopen_url: None,
+            drive: None,
             password: None,
             manifest: Some(metadata(None)),
             dirty: false,
@@ -302,6 +304,7 @@ impl Workspace {
                 _scratch: scratch.map(Arc::new),
                 archive: packaged.then(|| path.to_owned()),
                 reopen_url: None,
+                drive: None,
                 password: None,
                 source_hash: Some(fingerprint(path)?),
             });
@@ -339,6 +342,9 @@ impl Workspace {
         self.archive.as_deref().unwrap_or(&self.path)
     }
     pub fn label(&self) -> String {
+        if let Some(binding) = &self.drive {
+            return binding.file.name.clone();
+        }
         if self.unsaved {
             return "Untitled".into();
         }
@@ -349,6 +355,9 @@ impl Workspace {
             .into()
     }
     pub fn save(&mut self) -> Result<()> {
+        if self.drive.is_some() {
+            return Err("Use Google Drive sync for this document".into());
+        }
         if self.unsaved {
             return Err("Choose a BigThoughts destination first".into());
         }
@@ -449,6 +458,7 @@ impl Workspace {
             _scratch: None,
             archive: None,
             reopen_url: None,
+            drive: None,
             password: None,
             source_hash: None,
         };

@@ -93,6 +93,7 @@ impl BigThoughts {
                     self.execute(Action::Open(file), ctx);
                     self.saf.opened.push(dir);
                 }
+                2 if self.work.drive.is_some() => {}
                 2 => {
                     self.work.dirty = false;
                     self.work.unsaved = false;
@@ -102,6 +103,7 @@ impl BigThoughts {
                 }
                 7 => {}
                 8 => self.import_android_font(ctx, file, dir),
+                9 => self.drive.android_config(ctx, file, dir),
                 5 => match media::import_svg(&file) {
                     Ok(_) => self.files = media::vectors(),
                     Err(e) => self.notice = Some(e),

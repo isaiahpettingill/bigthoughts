@@ -51,7 +51,13 @@ impl Autosave {
     }
 
     fn delay(&self, work: &Workspace, leaving: bool) -> Option<Duration> {
-        (self.enabled && !self.blocked && !self.busy() && work.dirty && !work.unsaved).then(|| {
+        (self.enabled
+            && !self.blocked
+            && !self.busy()
+            && work.dirty
+            && !work.unsaved
+            && work.drive.is_none())
+        .then(|| {
             if leaving {
                 Duration::ZERO
             } else {

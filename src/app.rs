@@ -491,6 +491,7 @@ struct SceneKey {
     ppp: f32,
     dark: bool,
 }
+mod google;
 mod keys;
 mod levels;
 mod outline;
@@ -544,6 +545,7 @@ pub struct BigThoughts {
     pub(crate) activity: Option<android_activity::AndroidApp>,
     work: Workspace,
     tabs: tabs::Tabs,
+    drive: google::Drive,
     page_history: HashMap<String, book::History>,
     page_rename: Option<(usize, String)>,
     page_delete: Option<String>,
@@ -613,6 +615,7 @@ impl BigThoughts {
             api,
             preferences: Default::default(),
             tabs: tabs::Tabs::new(work.clone(), !new_window),
+            drive: Default::default(),
             work,
             page_history: Default::default(),
             page_rename: None,
@@ -752,11 +755,17 @@ impl BigThoughts {
     }
     fn mark_dirty(&mut self) {
         self.work.dirty = true;
+        if let Some(d) = &mut self.work.drive {
+            d.edited();
+        }
         self.summary = None;
         #[cfg(not(target_os = "android"))]
         self.autosave.edited();
     }
     fn autosave_busy(&self) -> bool {
+        if self.work.drive.as_ref().is_some_and(|d| d.uploading) {
+            return true;
+        }
         #[cfg(not(target_os = "android"))]
         {
             self.autosave.busy()
@@ -866,7 +875,7 @@ impl BigThoughts {
             #[cfg(not(target_os = "android"))]
             Action::ApplyUpdate => {
                 self.persist_tabs();
-                let map = (self.tabs.editing() && !self.work.unsaved)
+                let map = (self.tabs.editing() && !self.work.unsaved && self.work.drive.is_none())
                     .then(|| self.work.destination().to_owned());
                 if let Err(e) = self.updater.apply(map) {
                     self.notice = Some(format!("Update: {e}"));
@@ -1050,6 +1059,16 @@ impl BigThoughts {
         }
         self.commit();
         self.store_view();
+        if !as_new && let Some(d) = &mut self.work.drive {
+            if d.conflict {
+                self.notice = Some(crate::drive::CONFLICT.into());
+                self.pending = None;
+            } else {
+                d.next = std::time::Instant::now();
+                d.error = None;
+            }
+            return;
+        }
         let res = if cfg!(target_os = "android") || as_new || self.work.unsaved {
             #[cfg(not(target_os = "android"))]
             {
@@ -1204,6 +1223,7 @@ impl BigThoughts {
             || self.page_rename.is_some()
             || self.page_delete.is_some()
             || self.preferences.open
+            || self.drive.open
             || self.markup_help
         {
             return;
@@ -1882,6 +1902,10 @@ impl BigThoughts {
             ui.close();
             self.pick(&ctx, false);
         }
+        if ui.button("Google Drive…").clicked() {
+            ui.close();
+            self.browse_drive(&ctx);
+        }
         #[cfg(not(target_os = "android"))]
         if ui.button("Open folder…").clicked() {
             ui.close();
@@ -2250,7 +2274,19 @@ impl BigThoughts {
                     )
                     .on_hover_text(&summary);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let s = if self.work.dirty || self.work.unsaved {
+                        let s = if let Some(d) = &self.work.drive {
+                            if d.conflict {
+                                "Conflict"
+                            } else if d.error.is_some() {
+                                "Sync error"
+                            } else if d.uploading {
+                                "Syncing…"
+                            } else if self.work.dirty {
+                                "Pending"
+                            } else {
+                                "Drive ✓"
+                            }
+                        } else if self.work.dirty || self.work.unsaved {
                             "Unsaved"
                         } else {
                             "Saved"
@@ -4137,6 +4173,7 @@ impl eframe::App for BigThoughts {
             return;
         }
         self.poll_tabs(&ctx);
+        self.poll_drive(&ctx);
         crate::preamble::activate(&self.work);
         // Vello keeps its render target and a pool of GPU buffers until dropped.
         if !self.tabs.editing() {
@@ -4198,7 +4235,7 @@ impl eframe::App for BigThoughts {
         let updating = self.updater.prompt();
         #[cfg(target_os = "android")]
         let updating = false;
-        if !updating && !self.fonts.open {
+        if !updating && !self.fonts.open && !self.drive.open {
             self.shortcuts(&ctx);
         }
         if !self.fonts.open
@@ -4261,6 +4298,7 @@ impl eframe::App for BigThoughts {
         #[cfg(not(target_os = "android"))]
         if !self.fonts.open
             && !self.preferences.open
+            && !self.drive.open
             && self.writer.is_none()
             && self.pending.is_none()
             && self.overlay.is_none()
@@ -4280,7 +4318,9 @@ impl eframe::App for BigThoughts {
             self.overlay = None;
             self.cancel_font_dialog();
         }
-        if self.markup_help && self.pending.is_none() && self.notice.is_none() {
+        if self.drive.open && self.pending.is_none() && self.notice.is_none() {
+            self.drive_dialog(&ctx);
+        } else if self.markup_help && self.pending.is_none() && self.notice.is_none() {
             self.markup_reference(&ctx);
         } else if self.preferences.open && self.pending.is_none() && self.notice.is_none() {
             self.preferences_dialog(&ctx);

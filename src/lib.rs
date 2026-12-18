@@ -3,6 +3,7 @@ mod canvas;
 mod clipart;
 mod document;
 mod drawing;
+mod drive;
 mod export;
 mod formula;
 #[cfg(not(target_os = "android"))]

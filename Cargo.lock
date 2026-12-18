@@ -358,6 +358,7 @@ dependencies = [
  "egui_commonmark",
  "embed-resource",
  "flate2",
+ "form_urlencoded",
  "getrandom 0.4.4",
  "httparse",
  "image",
