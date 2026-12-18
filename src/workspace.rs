@@ -11,6 +11,8 @@ use std::{
     sync::Arc,
 };
 use tempfile::TempDir;
+#[cfg(target_os = "linux")]
+pub(crate) mod kde;
 const LIMIT: u64 = 16 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Workspace {
@@ -23,6 +25,7 @@ pub struct Workspace {
     pub notice: Option<String>,
     _scratch: Option<Arc<TempDir>>,
     archive: Option<PathBuf>,
+    reopen_url: Option<PathBuf>,
     pub password: Option<age::secrecy::SecretString>,
     source_hash: Option<[u8; 32]>,
 }
@@ -39,6 +42,36 @@ pub fn native(path: &Path) -> bool {
     path.extension()
         .is_some_and(|x| MAP_EXTENSIONS.iter().any(|ext| x.eq_ignore_ascii_case(ext)))
 }
+// These desktop mounts can turn even a path lookup into network I/O.
+// Do not resolve them on the UI thread or seek through remote ZIP members.
+pub(crate) fn desktop_mount(path: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let relative = runtime
+        .as_deref()
+        .and_then(|dir| path.strip_prefix(dir).ok())
+        .or_else(|| {
+            let mut parts = path.strip_prefix("/run/user").ok()?.components();
+            parts.next()?;
+            Some(parts.as_path())
+        });
+    relative
+        .and_then(|p| p.iter().next()?.to_str())
+        .is_some_and(|part| part.starts_with("kio-fuse-") || matches!(part, "gvfs" | "doc"))
+}
+
+pub(crate) fn drive_url(path: &Path) -> bool {
+    cfg!(target_os = "linux") && path.to_str().is_some_and(|s| s.starts_with("gdrive:/"))
+}
+pub(crate) fn document_path(path: &Path) -> PathBuf {
+    if desktop_mount(path) || drive_url(path) {
+        return path.to_owned();
+    }
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
 fn fingerprint(path: &Path) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -81,6 +114,7 @@ impl Workspace {
             pages: Pages::default(),
             path: dir.path().join(project::RECORDS),
             archive: None,
+            reopen_url: None,
             password: None,
             manifest: Some(metadata(None)),
             dirty: false,
@@ -100,6 +134,10 @@ impl Workspace {
             && head == *b"age-encryption.org/v1"
     }
     pub fn unlock(path: &Path, password: String) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let (resolved, url) = kde::resolve(path)?;
+        #[cfg(target_os = "linux")]
+        let path = resolved.as_path();
         let secret = age::secrecy::SecretString::from(password);
         let mut identity = age::scrypt::Identity::new(secret.clone());
         identity.set_max_work_factor(17);
@@ -112,8 +150,71 @@ impl Workspace {
         let mut w = Self::open(&file)?;
         w.password = Some(secret);
         w.archive = Some(path.to_owned());
-        w.source_hash = Some(fingerprint(path)?);
+        #[cfg(target_os = "linux")]
+        {
+            w.reopen_url = url;
+        }
+        use sha2::{Digest, Sha256};
+        w.source_hash = Some(Sha256::digest(&data).into());
         Ok(w)
+    }
+    // None means the caller must prompt for a password. Run the probe on the
+    // loading worker, not before the loading tab has been displayed.
+    pub(crate) fn open_tab(path: &Path) -> Result<Option<Self>> {
+        #[cfg(target_os = "linux")]
+        let archive = native(path)
+            || path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                ["zip", "itmz", "xmind"]
+                    .iter()
+                    .any(|ext| e.eq_ignore_ascii_case(ext))
+            });
+        #[cfg(target_os = "linux")]
+        if drive_url(path) || (archive && desktop_mount(path)) {
+            let (mounted, url) = kde::resolve(path)?;
+            let input = fs::File::open(&mounted).map_err(err)?;
+            let mut result = Self::open_stream(
+                &mounted,
+                std::io::BufReader::with_capacity(128 * 1024, input),
+            )?;
+            if let Some(work) = &mut result {
+                work.reopen_url = url;
+            }
+            return Ok(result);
+        }
+        if Self::protected(path) {
+            return Ok(None);
+        }
+        Self::open(path).map(Some)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn open_stream(path: &Path, mut input: impl std::io::Read) -> Result<Option<Self>> {
+        use std::io::Write;
+        const MAX_ARCHIVE: u64 = 270 * 1024 * 1024;
+        let mut head = [0; 21];
+        input.read_exact(&mut head).map_err(err)?;
+        if native(path) && head == *b"age-encryption.org/v1" {
+            return Ok(None);
+        }
+        let dir = project::scratch().map_err(err)?;
+        let local = dir
+            .path()
+            .join(path.file_name().ok_or("Invalid archive name")?);
+        let mut out = fs::File::create(&local).map_err(err)?;
+        out.write_all(&head).map_err(err)?;
+        let remaining = MAX_ARCHIVE - head.len() as u64;
+        if std::io::copy(&mut input.take(remaining + 1), &mut out).map_err(err)? > remaining {
+            return Err("Project archive exceeds size limit".into());
+        }
+        out.flush().map_err(err)?;
+        drop(out);
+        // ZIP seeks and the conflict-detection hash both use this exact
+        // snapshot. Keep the unpacked workspace, not the staging directory.
+        let mut work = Self::open(&local)?;
+        if work.archive.is_some() {
+            work.archive = Some(path.to_owned());
+        }
+        Ok(Some(work))
     }
     pub fn open(path: &Path) -> Result<Self> {
         let ext = path
@@ -200,6 +301,7 @@ impl Workspace {
                 notice: None,
                 _scratch: scratch.map(Arc::new),
                 archive: packaged.then(|| path.to_owned()),
+                reopen_url: None,
                 password: None,
                 source_hash: Some(fingerprint(path)?),
             });
@@ -227,6 +329,11 @@ impl Workspace {
             path: self.path.clone(),
             _scratch: self._scratch.clone(),
         }
+    }
+    pub fn reopen_path(&self) -> &Path {
+        self.reopen_url
+            .as_deref()
+            .unwrap_or_else(|| self.destination())
     }
     pub fn destination(&self) -> &Path {
         self.archive.as_deref().unwrap_or(&self.path)
@@ -341,6 +448,7 @@ impl Workspace {
             notice: None,
             _scratch: None,
             archive: None,
+            reopen_url: None,
             password: None,
             source_hash: None,
         };
@@ -422,6 +530,29 @@ fn rewrite_media(doc: &mut Document, src: &Path, dest: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streamed_map_keeps_destination_and_detects_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Drive test.bts");
+        let mut work = Workspace::fresh(Document::new()).unwrap();
+        work.doc.insert(1, 1, "Child");
+        work.save_as(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let mut input = bytes.as_slice();
+        let mut loaded = Workspace::open_stream(&path, &mut input).unwrap().unwrap();
+        assert!(input.is_empty());
+        assert_eq!(loaded.destination(), path);
+        assert_eq!(loaded.doc.topics[1].title, "Child");
+        assert_eq!(loaded.source_hash, Some(fingerprint(&path).unwrap()));
+        fs::write(&path, b"changed elsewhere").unwrap();
+        assert!(loaded.save().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"changed elsewhere");
+        assert!(
+            Workspace::open_stream(&path, &b"age-encryption.org/v1"[..])
+                .unwrap()
+                .is_none()
+        );
+    }
     #[test]
     fn protected_roundtrip() {
         let dir = tempfile::tempdir().unwrap();

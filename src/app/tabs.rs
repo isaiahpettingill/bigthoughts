@@ -40,7 +40,7 @@ struct Parked {
 enum State {
     Landing,
     Dormant(PathBuf),
-    Loading(Receiver<Result<Workspace, String>>),
+    Loading(Receiver<Result<Option<Workspace>, String>>),
     Ready(Box<Parked>),
     Active,
 }
@@ -69,8 +69,9 @@ impl Tabs {
         let tabs = paths
             .into_iter()
             .filter(|p| {
-                p.as_ref()
-                    .is_none_or(|p| p.is_absolute() && seen.insert(p.clone()))
+                p.as_ref().is_none_or(|p| {
+                    (p.is_absolute() || crate::workspace::drive_url(p)) && seen.insert(p.clone())
+                })
             })
             .take(TAB_LIMIT)
             .map(|path| Tab {
@@ -117,8 +118,8 @@ impl Tabs {
             .iter()
             .filter_map(|tab| {
                 let path = match &tab.state {
-                    State::Active if !work.unsaved => Some(work.destination()),
-                    State::Ready(state) if !state.work.unsaved => Some(state.work.destination()),
+                    State::Active if !work.unsaved => Some(work.reopen_path()),
+                    State::Ready(state) if !state.work.unsaved => Some(state.work.reopen_path()),
                     State::Dormant(path) => Some(path.as_path()),
                     State::Loading(_) => tab.source.as_deref(),
                     _ => None,
@@ -126,9 +127,11 @@ impl Tabs {
                 match path {
                     None => Some(None),
                     Some(path) => {
-                        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-                        (path.is_absolute() && path.to_str().is_some() && seen.insert(path.clone()))
-                            .then_some(Some(path))
+                        let path = path.to_owned();
+                        ((path.is_absolute() || crate::workspace::drive_url(&path))
+                            && path.to_str().is_some()
+                            && seen.insert(path.clone()))
+                        .then_some(Some(path))
                     }
                 }
             })
@@ -171,7 +174,8 @@ impl BigThoughts {
         if let Some(i) = self.tabs.active
             && !self.work.unsaved
         {
-            self.tabs.tabs[i].source = self.work.destination().canonicalize().ok();
+            self.tabs.tabs[i].source =
+                Some(crate::workspace::document_path(self.work.reopen_path()));
         }
         self.persist_tabs();
     }
@@ -263,7 +267,12 @@ impl BigThoughts {
         }
     }
     pub(super) fn open_map_tab(&mut self, path: PathBuf, ctx: &egui::Context) {
-        let full = path.canonicalize().unwrap_or(path);
+        #[cfg(target_os = "linux")]
+        let path = path
+            .to_str()
+            .and_then(crate::workspace::kde::local_url)
+            .unwrap_or(path);
+        let full = crate::workspace::document_path(&path);
         if let Some(i) = self
             .tabs
             .tabs
@@ -279,17 +288,11 @@ impl BigThoughts {
     }
     fn begin_tab_open(&mut self, i: usize, path: PathBuf, ctx: &egui::Context) {
         self.tabs.tabs[i].source = Some(path.clone());
-        if Workspace::protected(&path) {
-            self.tabs.tabs[i].source = None;
-            self.tools.unlock = Some(path);
-            self.tool_open("Password", 0);
-            return;
-        }
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
         self.tabs.tabs[i].state = State::Loading(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(Workspace::open(&path));
+            let _ = tx.send(Workspace::open_tab(&path));
             ctx.request_repaint();
         });
     }
@@ -299,12 +302,33 @@ impl BigThoughts {
                 continue;
             };
             let result = match rx.try_recv() {
-                Ok(result) => result,
+                Ok(Ok(Some(work))) => Ok(work),
+                Ok(Ok(None)) => {
+                    let path = self.tabs.tabs[i]
+                        .source
+                        .clone()
+                        .expect("loading tab has a source");
+                    if self.tabs.active == Some(i) {
+                        self.tabs.tabs[i].state = State::Landing;
+                        self.tabs.tabs[i].source = None;
+                        self.tools.unlock = Some(path);
+                        self.tool_open("Password", 0);
+                    } else {
+                        // Never open a password dialog over a different document.
+                        self.tabs.tabs[i].state = State::Dormant(path);
+                    }
+                    continue;
+                }
+                Ok(Err(error)) => Err(error),
                 Err(TryRecvError::Empty) => continue,
                 Err(TryRecvError::Disconnected) => Err("Map loading stopped".into()),
             };
             self.tabs.tabs[i].state = State::Landing;
-            if result.is_err() {
+            if let Ok(work) = &result {
+                if crate::workspace::drive_url(work.reopen_path()) {
+                    self.tabs.tabs[i].source = Some(work.reopen_path().to_owned());
+                }
+            } else {
                 self.tabs.tabs[i].source = None;
             }
             #[cfg(not(target_os = "android"))]

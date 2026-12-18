@@ -2,11 +2,7 @@
 use eframe::egui::{self, Pos2};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use std::{
-    collections::HashSet,
-    io::Read,
-    os::fd::AsFd,
-    os::unix::{ffi::OsStringExt, net::UnixStream},
-    path::PathBuf,
+    collections::HashSet, io::Read, os::fd::AsFd, os::unix::net::UnixStream, path::PathBuf,
     time::Duration,
 };
 use wayland_client::{
@@ -104,12 +100,9 @@ impl Receiver {
             let _ = self.connection.flush();
             let paths = String::from_utf8_lossy(&t.bytes)
                 .lines()
-                .filter_map(|l| l.strip_prefix("file://"))
-                .filter(|s| s.starts_with('/'))
-                .map(|s| {
-                    PathBuf::from(std::ffi::OsString::from_vec(
-                        percent_encoding::percent_decode_str(s).collect(),
-                    ))
+                .filter_map(|url| {
+                    crate::workspace::kde::local_url(url)
+                        .or_else(|| url.starts_with("gdrive:/").then(|| PathBuf::from(url)))
                 })
                 .collect();
             return Some((t.pos, paths));

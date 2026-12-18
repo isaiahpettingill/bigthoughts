@@ -36,13 +36,13 @@ fn desktop_entry(executable: &Path) -> Option<String> {
     // Some launchers look up the executable before expanding field codes. Give
     // them a fixed command; the actual executable and file remain positional arguments.
     let exec = format!(
-        "Exec=/bin/sh -c {} {} %f",
+        "Exec=/bin/sh -c {} {} %u",
         quote_exec_arg(r#"exec "$0" "$@""#),
         quote_exec_arg(path)
     );
     Some(
         DESKTOP
-            .replace("Exec=bigthoughts %f", &exec)
+            .replace("Exec=bigthoughts %u", &exec)
             .replace("Icon=bigthoughts", &format!("Icon={ID}")),
     )
 }
@@ -69,7 +69,7 @@ fn install_registration(data: &Path, executable: &Path) -> io::Result<(bool, boo
         )
     })?;
     // CachyOS Package Installer creates a menu launcher without a file
-    // argument. Keep our %f handler for file managers, but not a second icon.
+    // argument. Keep our %u handler for file managers, but not a second icon.
     if fs::read_to_string(data.join("applications/bigthoughts.desktop")).is_ok_and(|entry| {
         entry.lines().any(|line| {
             line.strip_prefix("X-CachyOS-PI-AppImage=")
@@ -188,7 +188,7 @@ mod tests {
         let entry =
             fs::read_to_string(data.path().join(format!("applications/{ID}.desktop"))).unwrap();
         assert!(entry.contains("Exec=/bin/sh -c "));
-        assert!(entry.contains("\"/home/test/BigThoughts 100%%.AppImage\" %f"));
+        assert!(entry.contains("\"/home/test/BigThoughts 100%%.AppImage\" %u"));
         assert!(!data.path().join("applications/mimeapps.list").exists());
         assert_eq!(
             install_registration(data.path(), Path::new("/some/new location/bigthoughts")).unwrap(),

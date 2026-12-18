@@ -1073,7 +1073,7 @@ impl BigThoughts {
             #[cfg(not(target_os = "android"))]
             {
                 self.autosave.rearm();
-                self.recent.remember(self.work.destination());
+                self.recent.remember(self.work.reopen_path());
             }
             self.summary = None;
             self.refresh_tab_path();
@@ -4213,12 +4213,13 @@ impl eframe::App for BigThoughts {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if p.is_dir()
+            if crate::workspace::drive_url(&p)
                 || crate::workspace::native(&p)
                 || matches!(
                     ext.as_str(),
                     "md" | "itmz" | "zip" | "mm" | "opml" | "xmind" | "json" | "jsonl" | "canvas"
                 )
+                || p.is_dir()
             {
                 self.action(Action::Open(p), &ctx);
                 ctx.input_mut(|i| i.raw.dropped_files.clear());

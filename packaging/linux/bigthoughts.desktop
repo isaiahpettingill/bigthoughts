@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=BigThoughts
-Exec=bigthoughts %f
+Exec=bigthoughts %u
+X-KDE-Protocols=file,gdrive
 Icon=bigthoughts
 MimeType=application/vnd.bigthoughts.map;
 Categories=Office;

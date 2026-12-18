@@ -378,12 +378,13 @@ impl BigThoughts {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if path.is_dir()
+            if crate::workspace::drive_url(&path)
                 || crate::workspace::native(&path)
                 || matches!(
                     ext.as_str(),
                     "md" | "jsonl" | "json" | "zip" | "xmind" | "canvas" | "mm" | "opml" | "itmz"
                 )
+                || path.is_dir()
             {
                 self.action(Action::Open(path), ctx);
                 break;

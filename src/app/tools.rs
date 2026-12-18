@@ -134,7 +134,6 @@ impl BigThoughts {
     pub(super) fn tool_open(&mut self, kind: &'static str, index: usize) {
         self.commit();
         let d = &self.work.doc;
-        let t = &d.topics[self.selected];
         self.tools.open = Some(kind);
         self.tools.index = index;
         self.tools.a = String::new();
@@ -147,7 +146,10 @@ impl BigThoughts {
                 json!({})
             }
             "Hyperlink" => {
-                self.tools.a = t.string("link").unwrap_or_default().into();
+                self.tools.a = d.topics[self.selected]
+                    .string("link")
+                    .unwrap_or_default()
+                    .into();
                 json!({})
             }
             "Relationship" => d.links[index].clone(),
@@ -261,7 +263,7 @@ impl BigThoughts {
             self.tools.loading = None;
             #[cfg(not(target_os = "android"))]
             if let Ok(work) = &result {
-                self.recent.remember(work.destination());
+                self.recent.remember(work.reopen_path());
             }
             self.load_result(result, ctx);
             ctx.request_repaint();

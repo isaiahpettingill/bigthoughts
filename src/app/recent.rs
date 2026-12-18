@@ -20,7 +20,9 @@ impl Recent {
         let mut seen = HashSet::new();
         let entries = entries
             .into_iter()
-            .filter(|p| p.is_absolute() && seen.insert(p.clone()))
+            .filter(|p| {
+                (p.is_absolute() || crate::workspace::drive_url(p)) && seen.insert(p.clone())
+            })
             .take(LIMIT)
             .collect();
         Self { path, entries }
@@ -38,9 +40,7 @@ impl Recent {
     }
 
     pub(super) fn remember(&mut self, path: &Path) {
-        let Ok(path) = std::fs::canonicalize(path) else {
-            return;
-        };
+        let path = crate::workspace::document_path(path);
         if path.to_str().is_none() || self.entries.first() == Some(&path) {
             return;
         }
