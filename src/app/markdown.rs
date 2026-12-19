@@ -135,6 +135,7 @@ impl TopicStyle<'_> {
                         Some(marker) => {
                             let text = match marker {
                                 Marker::Bullet => "•".into(),
+                                Marker::Quote => "│".into(),
                                 Marker::Number(n) => format!("{n}."),
                                 _ => unreachable!(),
                             };

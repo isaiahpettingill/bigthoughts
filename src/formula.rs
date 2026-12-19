@@ -118,6 +118,74 @@ pub struct Drawing {
 type Cache = HashMap<(String, bool, u64), Option<Drawing>>;
 static MATH_FONT: OnceLock<Option<MathFont>> = OnceLock::new();
 thread_local! {static CACHE:RefCell<Cache>=RefCell::new(HashMap::new());}
+// STIX Two Math supplies a fixed-height vertical bar here. Substitute rules
+// with the same horizontal advance, centered on the matrix's real axis.
+fn determinant_layout(b: &mut latex_rust::MathBox) {
+    use latex_rust::{BoxContent as C, Dim, MathBox};
+    fn bar(width: &Dim, height: &Dim, depth: &Dim, double: bool) -> MathBox {
+        let stroke = Dim::ratio(1, 20);
+        let ink = if double {
+            Dim::ratio(1, 5)
+        } else {
+            stroke.clone()
+        };
+        let pad = (width - &ink).clamp_nonneg() / Dim::from_i64(2);
+        let rule = || MathBox::rule(stroke.clone(), height.clone(), depth.clone());
+        let mut parts = vec![MathBox::kern(pad.clone()), rule()];
+        if double {
+            parts.extend([MathBox::kern(Dim::ratio(1, 10)), rule()]);
+        }
+        parts.push(MathBox::kern(pad));
+        MathBox::hpack(parts)
+    }
+    match &mut b.content {
+        C::HList(items) => {
+            for child in items.iter_mut() {
+                determinant_layout(child);
+            }
+            if let [left, stack, right] = items.as_mut_slice()
+                && let (C::Glyph { ch: l, .. }, C::Glyph { ch: r, .. }) =
+                    (&left.content, &right.content)
+                && l == r
+                && matches!(l, '|' | '‖')
+                && let C::VList(rows) = &mut stack.content
+            {
+                let double = *l == '‖';
+                let mut extra = Dim::zero();
+                // The backend's one-point inter-row glue makes successive
+                // denominators and numerators look like a single expression.
+                for gap in rows
+                    .iter_mut()
+                    .filter(|row| matches!(row.content, C::Empty))
+                {
+                    let depth = gap.depth.max(&Dim::ratio(1, 4));
+                    extra = &extra + &(&depth - &gap.depth);
+                    gap.depth = depth;
+                }
+                stack.depth = &stack.depth + &extra;
+                stack.shift = &stack.shift + &(&extra / &Dim::from_i64(2));
+                let height = &(&stack.height + &stack.shift) + &Dim::ratio(1, 16);
+                let depth = &(&stack.depth - &stack.shift) + &Dim::ratio(1, 16);
+                *left = bar(&left.width, &height, &depth, double);
+                *right = bar(&right.width, &height, &depth, double);
+            }
+            for child in items {
+                b.height = b.height.max(&(&child.height + &child.shift));
+                b.depth = b.depth.max(&(&child.depth - &child.shift));
+            }
+        }
+        C::VList(items) | C::Overlap(items) => {
+            for item in items {
+                determinant_layout(item);
+            }
+        }
+        C::Color(_, inner) | C::BackColor(_, inner) | C::Frame { inner, .. } => {
+            determinant_layout(inner)
+        }
+        _ => {}
+    }
+}
+
 pub fn formula(tex: &str, inline: bool) -> Option<Drawing> {
     let typst = tex.strip_prefix("%%").and_then(|s| s.strip_suffix("%%"));
     if typst.map_or_else(
@@ -154,8 +222,11 @@ pub fn formula(tex: &str, inline: bool) -> Option<Drawing> {
         } else {
             latex_rust::MathStyle::Display
         };
-        let layout =
+        let mut layout =
             latex_rust::layout_with_em_size_pt(&ast, font, style, &options.font_size_pt).ok()?;
+        if expanded.contains("vmatrix") || expanded.contains("Vmatrix") {
+            determinant_layout(&mut layout);
+        }
         let svg = latex_rust::render_svg(&layout, font, &options).ok()?;
         if svg.len() > 2_000_000 {
             return None;
@@ -227,7 +298,7 @@ pub(crate) fn typeset_spans<'a>(
     width: f32,
     face: Option<&crate::map_font::Metrics<'_>>,
 ) -> Option<LineBox> {
-    typeset_shaped(spans, font, width, face, None)
+    shape(spans, font, width, face, None, false)
 }
 
 pub(crate) fn typeset_shaped<'a>(
@@ -236,6 +307,17 @@ pub(crate) fn typeset_shaped<'a>(
     width: f32,
     face: Option<&crate::map_font::Metrics<'_>>,
     measure: Option<&TextWidth<'_>>,
+) -> Option<LineBox> {
+    shape(spans, font, width, face, measure, true)
+}
+// A rich table also needs baseline boxes for cells with only prose.
+fn shape<'a>(
+    spans: impl IntoIterator<Item = inline::Span<'a>>,
+    font: f32,
+    width: f32,
+    face: Option<&crate::map_font::Metrics<'_>>,
+    measure: Option<&TextWidth<'_>>,
+    require_math: bool,
 ) -> Option<LineBox> {
     let text_width = |text: &str, style: inline::Style| {
         if let Some(m) = measure {
@@ -368,7 +450,7 @@ pub(crate) fn typeset_shaped<'a>(
             }
         }
     }
-    if !found {
+    if !found && require_math {
         return None;
     }
     if start < runs.len() || !breaks_after_display {
@@ -475,6 +557,52 @@ mod tests {
         }
         assert!(typeset(r"`\Chi^2` is literal", 16., 200., None).is_none());
     }
+    #[test]
+    fn jacobian_bars_span_both_fraction_rows() {
+        let source = r"\[
+J=
+\begin{vmatrix}
+\frac{\partial x}{\partial u}&
+\frac{\partial x}{\partial v}\\
+\frac{\partial y}{\partial u}&
+\frac{\partial y}{\partial v}
+\end{vmatrix}
+\]";
+        let span = inline::spans(source)
+            .find(|s| s.math == Some(false))
+            .unwrap();
+        let drawing = formula(&span.text, false).unwrap();
+        let heights: Vec<f32> = drawing
+            .svg
+            .split("<rect ")
+            .skip(1)
+            .map(|rect| {
+                rect.split_once("height=\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(heights.len(), 6);
+        assert_eq!(heights[0], heights[5]);
+        assert!(heights[0] > 60. && heights[1..5].iter().all(|h| *h < 2.));
+    }
+
+    #[test]
+    fn escaped_percent_with_typst() {
+        for src in [r"\% %50\%%", r"\% %%50\%%%"] {
+            let spans: Vec<_> = inline::spans(src).collect();
+            assert_eq!(spans[0].text.as_ref(), "% ");
+            let math = spans.iter().find(|s| s.math.is_some()).unwrap();
+            assert_eq!(math.text.as_ref(), r"%%50\%%%");
+            assert!(formula(&math.text, true).is_some());
+        }
+    }
+
     #[test]
     fn ams_environments_and_nested_arrays_render_as_display_math() {
         let align = r"\begin{align*}

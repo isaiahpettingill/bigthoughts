@@ -4,6 +4,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Tag, TagEnd};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marker {
     Bullet,
+    Quote,
     Number(u64),
     Task { checked: bool, byte: usize },
 }
@@ -61,7 +62,7 @@ impl<'a> Rich<'a> {
 pub fn parse(source: &str) -> Option<Rich<'_>> {
     let candidate = source.lines().any(|s| {
         let s = s.trim_start();
-        s.starts_with(['#', '-', '*', '+', '='])
+        s.starts_with(['#', '-', '*', '+', '=', '>'])
             || s.contains('|')
             || s.starts_with(|c: char| c.is_ascii_digit())
     });
@@ -75,6 +76,7 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
     let mut table = None::<Table<'_>>;
     let mut inline = Inline::default();
     let mut rich = markup;
+    let mut quotes = 0usize;
     let mut drawing: Option<(crate::drawing::Kind, String)> = None;
     for (ev, range) in crate::markup::events(
         source,
@@ -108,9 +110,20 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
                 ));
                 rich = true;
             }
+            Event::Start(Tag::BlockQuote(_)) => {
+                blocks.line(&mut line);
+                quotes += 1;
+                rich = true;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                blocks.line(&mut line);
+                quotes = quotes.saturating_sub(1);
+            }
             Event::Start(Tag::Heading { level, .. }) => {
                 rich = true;
-                blocks.line(&mut line);
+                if !line.spans.is_empty() {
+                    blocks.line(&mut line);
+                }
                 line.heading = level as u8;
             }
             Event::Start(Tag::List(start)) => {
@@ -178,6 +191,10 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
                     if let Some(cell) = table.as_mut().and_then(|t| t.rows.last_mut()?.last_mut()) {
                         cell.push(span);
                     } else {
+                        if quotes > 0 && line.marker.is_none() {
+                            line.marker = Some(Marker::Quote);
+                            line.indent = quotes - 1;
+                        }
                         line.spans.push(span);
                     }
                 }
@@ -208,6 +225,18 @@ pub(crate) type DrawingMeasure<'a> =
     dyn Fn(crate::drawing::Kind, &str) -> Option<eframe::egui::Vec2> + 'a;
 
 impl Rich<'_> {
+    pub fn has_math(&self) -> bool {
+        self.0.iter().any(|block| match block {
+            Block::Line(line) => line.spans.iter().any(|s| s.math.is_some()),
+            Block::Table(table) => table
+                .rows
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|s| s.math.is_some()),
+            Block::Drawing(..) => false,
+        })
+    }
     pub fn has_table(&self) -> bool {
         self.0.iter().any(|b| matches!(b, Block::Table(_)))
     }
@@ -327,16 +356,17 @@ impl Rich<'_> {
                         + 0.25 * font
                 }
                 Block::Table(table) => {
-                    let cell_width =
-                        (width / table.align.len().max(1) as f32 - 0.65 * font).max(16.);
+                    let column = width / table.align.len().max(1) as f32;
+                    let pad = (font * 0.35).min(column * 0.12);
+                    let cell_width = (column - 2. * pad).max(1.);
                     table
                         .rows
                         .iter()
                         .map(|r| {
                             r.iter()
                                 .map(|cell| rows(cell, cell_width, font))
-                                .fold(font, f32::max)
-                                + 0.6 * font
+                                .fold(font * 1.15, f32::max)
+                                + 2. * pad
                         })
                         .sum::<f32>()
                         + 0.25 * font
@@ -349,6 +379,64 @@ impl Rich<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_markdown_equations() {
+        let src = r"# **\(x_1\)** and %sqrt(2)%
+
+| $|x|$ | %|y|% |
+|:---|---:|
+| \[z\] | %%alpha%% |
+
+- [ ] 50\% [ %x% ](https://example.org) `$z$`
+
+> $x$";
+        let rich = parse(src).unwrap();
+        assert!(rich.has_math());
+        let [
+            Block::Line(title),
+            Block::Table(table),
+            Block::Line(task),
+            Block::Line(quote),
+        ] = rich.0.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!(title.heading, 1);
+        assert!(title.spans[0].style.bold);
+        assert_eq!(title.spans.iter().filter(|s| s.math.is_some()).count(), 2);
+        let cells: Vec<_> = table
+            .rows
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|s| (s.text.as_ref(), s.math))
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                ("|x|", Some(true)),
+                ("%%|y|%%", Some(true)),
+                ("z", Some(false)),
+                ("%%alpha%%", Some(true))
+            ]
+        );
+        assert!(matches!(task.marker,Some(Marker::Task{byte,..}) if &src[byte..byte+1]==" "));
+        assert!(
+            task.spans
+                .iter()
+                .any(|s| s.link.is_some() && s.math.is_some())
+        );
+        assert!(task.spans.iter().any(|s| s.style.code && s.math.is_none()));
+        assert!(
+            task.spans
+                .iter()
+                .map(|s| s.text.as_ref())
+                .collect::<String>()
+                .starts_with("50%")
+        );
+        assert_eq!(quote.marker, Some(Marker::Quote));
+    }
+
     #[test]
     fn parses_headings_numbered_and_nested_bullets_tables_and_tracks_tasks() {
         let mut source = "# Heading\n\n3. First\n   - Nested\n   - [ ] Check α\n\n| Name | Value |\n| :--- | ---: |\n| a | **b** |".to_owned();

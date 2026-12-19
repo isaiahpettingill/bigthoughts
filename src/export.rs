@@ -367,9 +367,54 @@ fn svg(
         } else {
             topic_family.as_str()
         };
+        let paint_runs = |s: &mut String,
+                          lines: &crate::formula::LineBox,
+                          center: eframe::egui::Pos2,
+                          font: f32,
+                          bold: bool| {
+            for run in &lines.runs {
+                let pos = center + run.offset;
+                let color = run
+                    .style
+                    .color
+                    .map(canvas::hex)
+                    .unwrap_or_else(|| text_color.clone());
+                if let Some(inline) = run.math
+                    && let Some(drawing) = crate::formula::formula(&run.raw, inline)
+                {
+                    let tinted = drawing
+                        .svg
+                        .replace("#ffffff", &color)
+                        .replace("#FFFFFF", &color);
+                    let image = base64::engine::general_purpose::STANDARD.encode(tinted.as_bytes());
+                    let _ = write!(
+                        s,
+                        r#"<image x="{}" y="{}" width="{}" height="{}" xlink:href="data:image/svg+xml;base64,{image}"/>"#,
+                        pos.x - run.size.x / 2.,
+                        pos.y - run.size.y / 2.,
+                        run.size.x,
+                        run.size.y
+                    );
+                } else {
+                    let _ = write!(
+                        s,
+                        r#"<text xml:space="preserve" x="{}" y="{}" text-anchor="start" font-family="{family}" font-size="{font}" fill="{color}" font-weight="{}" font-style="{}">{}</text>"#,
+                        pos.x - run.size.x / 2.,
+                        pos.y + font * 0.33,
+                        if bold || run.style.bold {
+                            "bold"
+                        } else {
+                            "normal"
+                        },
+                        if run.style.italic { "italic" } else { "normal" },
+                        esc(&run.raw)
+                    );
+                }
+            }
+        };
         if n.rich_title
             && let Some(rich) = crate::topic_markdown::parse(&t.title)
-            && (rich.has_drawing() || crate::markup::has(&t.title))
+            && (rich.has_math() || rich.has_drawing() || crate::markup::has(&t.title))
         {
             use crate::topic_markdown::{Block, Rich};
             let body = n.drawing_width.map_or(body, |width| {
@@ -411,6 +456,41 @@ fn svg(
                     Block::Line(line) => {
                         let size = font * line.scale();
                         let x = body.left() + line.inset(font);
+                        if let Some(marker) = line.marker {
+                            use crate::topic_markdown::Marker;
+                            let mark = match marker {
+                                Marker::Bullet => "•".to_string(),
+                                Marker::Quote => "│".into(),
+                                Marker::Number(n) => format!("{n}."),
+                                Marker::Task { checked, .. } => {
+                                    if checked { "☑" } else { "☐" }.into()
+                                }
+                            };
+                            let _ = write!(
+                                s,
+                                r#"<text x="{}" y="{}" text-anchor="end" font-family="{family}" font-size="{size}" fill="{text_color}">{mark}</text>"#,
+                                x - 0.35 * font,
+                                top + size
+                            );
+                        }
+                        if line.spans.iter().any(|span| span.math.is_some())
+                            && let Some(lines) = crate::formula::typeset_spans(
+                                line.spans.iter().cloned(),
+                                size,
+                                (body.right() - x).max(20.),
+                                metrics.as_ref(),
+                            )
+                        {
+                            paint_runs(
+                                &mut s,
+                                &lines,
+                                eframe::egui::pos2(x + lines.size.x / 2., top + lines.size.y / 2.),
+                                size,
+                                line.heading != 0,
+                            );
+                            top += lines.size.y + font * 0.25;
+                            continue;
+                        }
                         let _ = write!(
                             s,
                             r#"<text xml:space="preserve" x="{x}" y="{}" font-family="{family}" font-size="{size}" fill="{text_color}">"#,
@@ -449,42 +529,64 @@ fn svg(
                         s.push_str("</text>");
                         top += height * 1.35 + font * 0.25;
                     }
-                    Block::Table(_) => (),
+                    Block::Table(table) => {
+                        use pulldown_cmark::Alignment;
+                        let column = body.width() / table.align.len().max(1) as f32;
+                        let pad = (font * 0.35).min(column * 0.12);
+                        let width = (column - 2. * pad).max(1.);
+                        for (index, row) in table.rows.into_iter().enumerate() {
+                            let cells: Vec<_> = row
+                                .into_iter()
+                                .map(|cell| {
+                                    crate::formula::typeset_spans(
+                                        cell,
+                                        font,
+                                        width,
+                                        metrics.as_ref(),
+                                    )
+                                })
+                                .collect();
+                            let height = cells
+                                .iter()
+                                .flatten()
+                                .map(|cell| cell.size.y)
+                                .fold(1.15 * font, f32::max)
+                                + 2. * pad;
+                            for (i, (align, cell)) in table.align.iter().zip(cells).enumerate() {
+                                let left = body.left() + i as f32 * column;
+                                let _ = write!(
+                                    s,
+                                    r#"<rect x="{left}" y="{top}" width="{column}" height="{height}" stroke="{text_color}" stroke-opacity="0.4" fill="none"/>"#
+                                );
+                                if let Some(lines) = cell {
+                                    let extra = width - lines.size.x;
+                                    let offset = match align {
+                                        Alignment::Right => extra,
+                                        Alignment::Center => extra / 2.,
+                                        _ => 0.,
+                                    };
+                                    paint_runs(
+                                        &mut s,
+                                        &lines,
+                                        eframe::egui::pos2(
+                                            left + pad + offset + lines.size.x / 2.,
+                                            top + pad + lines.size.y / 2.,
+                                        ),
+                                        font,
+                                        index == 0,
+                                    );
+                                }
+                            }
+                            top += height;
+                        }
+                        top += font * 0.25;
+                    }
                 }
             }
             continue;
         }
         if let Some(lines) = &n.formula {
-            for run in &lines.runs {
-                let pos = body.center() + run.offset;
-                if let Some(inline) = run.math
-                    && let Some(drawing) = crate::formula::formula(&run.raw, inline)
-                {
-                    let tinted = drawing
-                        .svg
-                        .replace("#ffffff", &text_color)
-                        .replace("#FFFFFF", &text_color);
-                    let image = base64::engine::general_purpose::STANDARD.encode(tinted.as_bytes());
-                    let _ = write!(
-                        s,
-                        r#"<image x="{}" y="{}" width="{}" height="{}" xlink:href="data:image/svg+xml;base64,{image}"/>"#,
-                        pos.x - run.size.x / 2.,
-                        pos.y - run.size.y / 2.,
-                        run.size.x,
-                        run.size.y
-                    );
-                } else {
-                    let _ = write!(
-                        s,
-                        r#"<text xml:space="preserve" x="{}" y="{}" text-anchor="start" font-family="{family}" font-size="{font}" fill="{text_color}" font-weight="{}" font-style="{}">{}</text>"#,
-                        pos.x - run.size.x / 2.,
-                        pos.y + font * 0.33,
-                        if run.style.bold { "bold" } else { "normal" },
-                        if run.style.italic { "italic" } else { "normal" },
-                        esc(&run.raw)
-                    );
-                }
-            }
+            paint_runs(&mut s, lines, body.center(), font, false);
             continue;
         }
         let (anchor, x) = match canvas::style(d, t, "align").and_then(Value::as_str) {

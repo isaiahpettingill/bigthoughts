@@ -8,16 +8,25 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 fn blocks(source: &str) -> Vec<String> {
     let mut starts = vec![0];
     let mut depth = 0usize;
-    for (ev, r) in Parser::new_ext(
+    let mut containers = Vec::new();
+    for (ev, r) in crate::markup::events(
         source,
         Options::ENABLE_GFM
             | Options::ENABLE_TABLES
             | Options::ENABLE_MATH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_STRIKETHROUGH,
-    )
-    .into_offset_iter()
-    {
+    ) {
+        if depth == 0
+            && matches!(
+                ev,
+                Event::Start(
+                    Tag::Table(_) | Tag::List(_) | Tag::Heading { .. } | Tag::BlockQuote(_)
+                )
+            )
+        {
+            containers.push(r.clone());
+        }
         if depth == 0 && r.start > 0 && source[..r.start].ends_with('\n') {
             starts.push(r.start);
         }
@@ -31,7 +40,10 @@ fn blocks(source: &str) -> Vec<String> {
         }
     }
     let (regions, open) = crate::math_source::regions(source);
-    for span in regions.iter().filter(|s| !s.inline) {
+    for span in regions
+        .iter()
+        .filter(|s| !s.inline && !containers.iter().any(|r| r.contains(&s.source.start)))
+    {
         let from = span.source.start;
         let to = span.source.end;
         starts.retain(|&at| at <= from || at >= to);
@@ -400,8 +412,8 @@ impl Writer {
     }
     fn render(&mut self, ui: &mut Ui, i: usize, drawings: &drawings::Cache) -> Option<String> {
         let source = &self.parts[i];
-        if crate::markup::has(source)
-            && let Some(rich) = crate::topic_markdown::parse(source)
+        if let Some(rich) = crate::topic_markdown::parse(source)
+            && (rich.has_math() || crate::markup::has(source))
         {
             let mut doc = Document::new();
             doc.topics[0]

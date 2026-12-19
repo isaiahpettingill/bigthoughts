@@ -469,13 +469,8 @@ impl Layout {
             } else {
                 crate::topic_markdown::parse(&t.title)
             };
-            let has_math_regions = || !crate::math_source::regions(title).0.is_empty();
-            let formula = if (rich.is_some()
-                && (!has_math_regions()
-                    || rich.as_ref().is_some_and(|rich| rich.has_drawing())
-                    || crate::markup::has(title)))
-                || draft.is_some_and(|(idx, _)| i == idx)
-            {
+            // Rich Markdown owns the block geometry and typesets each line/cell.
+            let formula = if rich.is_some() || editing {
                 None
             } else {
                 let width = style(doc, t, "textWidth")
@@ -494,7 +489,6 @@ impl Layout {
                     crate::formula::typeset(title, text_size(doc, t), width, face)
                 }
             };
-            let rich = rich.filter(|_| formula.is_none());
             let (size, drawing_width) = size(
                 doc,
                 t,

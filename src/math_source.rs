@@ -118,7 +118,8 @@ pub(crate) fn all(source: &str) -> Vec<Display> {
     let mut items = regions(source).0;
     if source.contains('$') {
         let mut spans: Vec<_> =
-            Parser::new_ext(source, Options::ENABLE_MATH | Options::ENABLE_TABLES)
+            // Recognize math before GFM interprets absolute values as cell separators.
+            Parser::new_ext(source, Options::ENABLE_MATH)
                 .into_offset_iter()
                 .filter_map(|(event, source)| {
                     let (inline, fence) = match event {
@@ -221,7 +222,7 @@ fn escaped(source: &str, at: usize) -> bool {
 fn pair(source: &str, at: usize, delimiter: u8) -> bool {
     let bytes = source.as_bytes();
     bytes.get(at..at + 2) == Some(&[delimiter; 2][..])
-        && (at == 0 || bytes[at - 1] != delimiter)
+        && (at == 0 || bytes[at - 1] != delimiter || escaped(source, at - 1))
         && bytes.get(at + 2) != Some(&delimiter)
         && !escaped(source, at)
 }
@@ -260,21 +261,29 @@ pub(crate) fn regions(source: &str) -> (Vec<Display>, Option<usize>) {
     {
         return (vec![], None);
     }
-    let mut protected: Vec<_> =
-        Parser::new_ext(source, Options::ENABLE_MATH | Options::ENABLE_TABLES)
-            .into_offset_iter()
-            .filter_map(|(e, range)| {
-                matches!(
-                    e,
-                    Event::Code(_)
-                        | Event::InlineMath(_)
-                        | Event::Html(_)
-                        | Event::InlineHtml(_)
-                        | Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. })
-                )
-                .then_some(range)
-            })
-            .collect();
+    let mut protected: Vec<_> = Parser::new_ext(source, Options::ENABLE_MATH)
+        .into_offset_iter()
+        .filter_map(|(e, range)| {
+            // A link's visible label can contain math; keep URLs opaque.
+            if matches!(e, Event::Start(Tag::Link { .. })) {
+                let raw = &source[range.clone()];
+                return Some(match raw.rfind("](").or_else(|| raw.rfind("][")) {
+                    Some(at) => range.start + at..range.end,
+                    None if raw.starts_with('[') => return None,
+                    None => range,
+                });
+            }
+            matches!(
+                e,
+                Event::Code(_)
+                    | Event::InlineMath(_)
+                    | Event::Html(_)
+                    | Event::InlineHtml(_)
+                    | Event::Start(Tag::CodeBlock(_) | Tag::Image { .. })
+            )
+            .then_some(range)
+        })
+        .collect();
     protected.sort_unstable_by_key(|r| (r.start, r.end));
     let mut shields: Vec<Range<usize>> = Vec::new();
     for range in protected {
@@ -300,8 +309,9 @@ pub(crate) fn regions(source: &str) -> (Vec<Display>, Option<usize>) {
         let limited = &source[..end_limit];
         let tail = &limited[at..];
         let block = if pair(source, at, b'%') {
+            // In `%%50\%%%` the escaped percent precedes the closing pair.
             tail[2..]
-                .match_indices("%%")
+                .match_indices('%')
                 .map(|(n, _)| at + 2 + n)
                 .find(|&n| pair(source, n, b'%'))
                 .map(|end| Display {

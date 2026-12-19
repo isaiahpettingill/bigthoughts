@@ -123,15 +123,32 @@ pub(crate) fn events(
 ) -> Vec<(pulldown_cmark::Event<'_>, Range<usize>)> {
     use pulldown_cmark::{Event, Parser};
     let mut input = normalized(source);
-    // Rich topics can mix headings, tables, fenced drawings and Typst math.
-    // Give CommonMark a same-length math placeholder so its byte offsets (in
-    // particular checkbox positions) still refer to the original document.
-    if options.contains(pulldown_cmark::Options::ENABLE_MATH) && source.contains('%') {
-        for region in crate::math_source::regions(source)
-            .0
-            .into_iter()
-            .filter(|r| r.typst)
-        {
+    // Shield math before Markdown splits table cells, headings and list items.
+    // Equal byte lengths keep task checkboxes and editor positions intact.
+    let mut equations = std::collections::HashMap::new();
+    if options.contains(pulldown_cmark::Options::ENABLE_MATH) && source.contains(['%', '\\', '$']) {
+        let regions =
+            if source.contains('|') && options.contains(pulldown_cmark::Options::ENABLE_TABLES) {
+                crate::math_source::all(source)
+            } else {
+                crate::math_source::regions(source).0
+            };
+        for region in regions {
+            if source[region.source.clone()].starts_with('$')
+                && !source[region.tex.clone()].contains('|')
+            {
+                continue;
+            }
+            let text = &source[region.tex.clone()];
+            if text.is_empty() {
+                continue;
+            }
+            let value = pulldown_cmark::CowStr::from(if region.typst {
+                format!("%%{text}%%")
+            } else {
+                text.to_owned()
+            });
+            equations.insert(region.source.clone(), value);
             let fence = if region.inline { "$" } else { "$$" };
             let placeholder = format!(
                 "{fence}{}{fence}",
@@ -157,17 +174,11 @@ pub(crate) fn events(
                     Event::Text(text) if text.as_ref() == &adapted[r.clone()] => {
                         Event::Text(source[r.clone()].into())
                     }
-                    Event::InlineMath(_) if source[r.clone()].starts_with('%') => {
-                        let raw = &source[r.clone()];
-                        // Canonical internal marker, with original Markdown byte ranges.
-                        Event::InlineMath(if raw.starts_with("%%") {
-                            raw.into()
-                        } else {
-                            format!("%{raw}%").into()
-                        })
+                    Event::InlineMath(_) if equations.contains_key(&r) => {
+                        Event::InlineMath(equations.remove(&r).unwrap())
                     }
-                    Event::DisplayMath(_) if source[r.clone()].starts_with("%%") => {
-                        Event::DisplayMath(source[r.clone()].into())
+                    Event::DisplayMath(_) if equations.contains_key(&r) => {
+                        Event::DisplayMath(equations.remove(&r).unwrap())
                     }
                     Event::InlineMath(text) => Event::InlineMath(recover_literal(
                         text,
