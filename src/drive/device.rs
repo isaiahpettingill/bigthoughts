@@ -141,6 +141,42 @@ impl Device {
         }
     }
 
+    // Called only by Drive workers. An empty account means an explicit sign-in;
+    // a named account can only obtain a token silently.
+    #[cfg(target_os = "android")]
+    pub fn drive_token(&self, email: &str) -> Result<String> {
+        use jni::{
+            JValue, JavaVM, jni_sig, jni_str,
+            objects::{JByteArray, JObject},
+        };
+        let app = self.activity.as_ref().ok_or("No Android activity")?;
+        // AndroidApp owns the activity global reference and VM for this call.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let bytes = vm
+            .attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+                let name = env.new_string(email)?;
+                let out = env
+                    .call_method(
+                        &activity,
+                        jni_str!("driveToken"),
+                        jni_sig!("(Ljava/lang/String;)[B"),
+                        &[JValue::Object(&name)],
+                    )?
+                    .l()?;
+                let out = JByteArray::cast_local(env, out)?;
+                env.convert_byte_array(&out)
+            })
+            .map_err(|_| "Google Play services unavailable")?;
+        let [token, error]: [String; 2] =
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid Google authorization response")?;
+        if error.is_empty() && !token.is_empty() {
+            Ok(token)
+        } else {
+            Err(error)
+        }
+    }
+
     #[cfg(target_os = "android")]
     pub fn crypt(&self, data: &[u8], seal: bool) -> Result<Vec<u8>> {
         use jni::{

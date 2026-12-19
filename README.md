@@ -84,7 +84,7 @@ Desktop downloads are size- and SHA-256-checked against GitHub metadata. Linux v
 
 ## Platforms
 
-The Android NativeActivity library can be checked with `cargo check --lib --target aarch64-linux-android`. The Android [NativeActivity bridge](android/src/main/java/app/bigthoughts/MapActivity.java) uses the system document picker for import and saving .bts packages. CI builds a signed ARM64 APK; physical-device validation is outstanding. Browser and Google Drive integration are on the backlog.
+The Android NativeActivity library can be checked with `cargo check --lib --target aarch64-linux-android`. The Android [NativeActivity bridge](android/src/main/java/app/bigthoughts/MapActivity.java) uses the system document picker for import and saving .bts packages. CI builds a signed ARM64 APK; physical-device validation is outstanding. On Android, **Google Drive → Sign in with Google** uses the system account picker and Google Play services. Native authorization is tied to the APK package and signing certificate. The browser flow remains available with a configured OAuth client.
 
 ## Design and formats
 

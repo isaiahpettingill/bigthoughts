@@ -115,6 +115,8 @@ impl Vault {
                 id: id.clone(),
                 email: v["email"].as_str().unwrap_or(id).to_owned(),
                 credentials: v.clone(),
+                #[cfg(target_os = "android")]
+                device: self.device.clone(),
                 access: Default::default(),
             })
             .collect()
@@ -155,6 +157,19 @@ impl Vault {
             .as_object_mut()
             .ok_or("Missing accounts")?
             .remove(id);
+        self.save()?;
+        Ok(self)
+    }
+    #[cfg(target_os = "android")]
+    pub fn android_login(mut self) -> Result<Self> {
+        let token = self.device.drive_token("")?;
+        let (id, email) = drive_identity(&token)?;
+        // Google Play services owns the grant. Never persist its bearer token.
+        // Keep the chosen account selected even when renewing an existing grant.
+        self.data["accounts"]
+            .as_object_mut()
+            .ok_or("Missing accounts")?
+            .shift_insert(0, id, json!({"android":true,"email":email}));
         self.save()?;
         Ok(self)
     }
@@ -224,17 +239,24 @@ impl Vault {
                 ("grant_type", "authorization_code"),
             ],
         )?;
-        let user = get_json(
-            "https://www.googleapis.com/drive/v3/about?fields=user",
-            field(&token, "access_token")?,
-        )?;
-        let user = &user["user"];
-        let key = field(user, "permissionId")?;
-        self.data["accounts"][key] = json!({"client":client,"email":field(user,"emailAddress")?,"refresh_token":field(&token,"refresh_token")?});
+        let (key, email) = drive_identity(field(&token, "access_token")?)?;
+        self.data["accounts"][key] =
+            json!({"client":client,"email":email,"refresh_token":field(&token,"refresh_token")?});
         self.data["client"] = client;
         self.save()?;
         Ok(self)
     }
+}
+fn drive_identity(token: &str) -> Result<(String, String)> {
+    let about = get_json(
+        "https://www.googleapis.com/drive/v3/about?fields=user",
+        token,
+    )?;
+    let user = &about["user"];
+    Ok((
+        field(user, "permissionId")?.into(),
+        field(user, "emailAddress")?.into(),
+    ))
 }
 fn callback(line: &str, state: &str) -> Option<Result<String>> {
     let query = line.strip_prefix("GET /?")?.split_once(" HTTP/1.")?.0;
@@ -264,6 +286,8 @@ pub struct Account {
     pub id: String,
     pub email: String,
     credentials: Value,
+    #[cfg(target_os = "android")]
+    device: Device,
     access: Arc<Mutex<Option<(String, Instant)>>>,
 }
 impl Account {
@@ -273,6 +297,17 @@ impl Account {
             && *until > Instant::now()
         {
             return Ok(token.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.credentials["android"] == true {
+            let email = field(&self.credentials, "email")?;
+            let token = self.device.drive_token(email)?;
+            // Never read or upload a map using another account's grant.
+            if drive_identity(&token)?.0 != self.id {
+                return Err("Google Drive account changed. Sign in again.".into());
+            }
+            *cached = Some((token.clone(), Instant::now() + Duration::from_secs(120)));
+            return Ok(token);
         }
         let v = exchange(
             &self.credentials["client"],

@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'app.bigthoughts'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.bigthoughts'
+        minSdk 28
+        targetSdk 35
+        versionCode providers.gradleProperty('versionCode').getOrElse('1').toInteger()
+        versionName providers.gradleProperty('versionName').getOrElse('dev')
+    }
+    sourceSets.main {
+        if (project.hasProperty('staging')) {
+            assets.srcDir "${project.staging}/assets"
+            jniLibs.srcDir "${project.staging}/jniLibs"
+        }
+    }
+    packaging.jniLibs {
+        useLegacyPackaging = false
+        keepDebugSymbols += '**/libbigthoughts.so' // already stripped with the release NDK
+    }
+    buildTypes.release {
+        // Signing remains a separate CI step. Preserve the names used by JNI.
+        minifyEnabled false
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.4.0'
+}

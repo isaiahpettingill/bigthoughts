@@ -133,7 +133,11 @@ public final class MapActivity extends NativeActivity {
             dialog.dismiss();
         });
     }
+    private final DriveAuthorization authorization = new DriveAuthorization(this);
+    public byte[] driveToken(String email) { return authorization.token(email); }
+
     @Override protected void onDestroy() {
+        authorization.close();
         if (clientDialog != null) clientDialog.dismiss();
         super.onDestroy();
     }
@@ -262,6 +266,7 @@ public final class MapActivity extends NativeActivity {
     }
     @Override protected void onActivityResult(int code, int status, Intent data) {
         super.onActivityResult(code, status, data);
+        if (authorization.onResult(code, status, data)) return;
         if (code != 6182 || staging == null) return;
         if (status != RESULT_OK || data == null || data.getData() == null) { finishTransfer("cancel"); return; }
         Uri uri = data.getData();

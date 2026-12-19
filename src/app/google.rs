@@ -97,6 +97,18 @@ impl Drive {
             ctx.request_repaint();
         });
     }
+    fn browser_login(&mut self, ctx: &egui::Context) {
+        let v = self.vault.clone().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        self.start(ctx, move |tx, ctx| {
+            v.login(cancel, |url| {
+                let _ = tx.send(Event::Browser(url));
+                ctx.request_repaint();
+            })
+            .map(Output::Vault)
+        });
+    }
     fn list(&mut self, ctx: &egui::Context, more: bool) {
         let page = if more {
             self.next.clone()
@@ -130,6 +142,7 @@ impl Drive {
             return false;
         };
         let Some(index) = self.accounts.iter().position(|a| a.id == *account) else {
+            self.form = Form::Login;
             self.error = Some("Sign in to the Google Drive account for this map.".into());
             return true;
         };
@@ -511,8 +524,7 @@ impl BigThoughts {
             }
             other => {
                 d.back();
-                d.open = !d.accounts.is_empty()
-                    && d.vault.as_ref().is_some_and(|v| !v.client_id().is_empty());
+                d.open = !d.accounts.is_empty();
                 if !d.open {
                     d.recent = None;
                 }
@@ -530,9 +542,7 @@ impl BigThoughts {
     }
     pub(super) fn drive_dialog(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "android")]
-        if self.drive.job.is_none()
-            && let Some(vault) = self.drive.vault.as_ref()
-            && (self.drive.form == Form::Client || vault.client_id().is_empty())
+        if self.drive.job.is_none() && self.drive.vault.is_some() && self.drive.form == Form::Client
         {
             self.android_client_form(ctx);
             return;
@@ -582,7 +592,7 @@ impl BigThoughts {
                 ui.weak("Session only · device storage unavailable");
             }
             let saved = vault.client_id().to_owned();
-            if d.form == Form::Client || saved.is_empty() {
+            if !cfg!(target_os = "android") && (d.form == Form::Client || saved.is_empty()) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Client ID");
                     pick_config = ui.button("Import JSON…").clicked();
@@ -627,22 +637,24 @@ impl BigThoughts {
                 return;
             }
             if d.form == Form::Login || d.accounts.is_empty() {
+                #[cfg(not(target_os = "android"))]
                 if ui.button("OAuth client…").clicked() {
                     d.client_id = saved;
                     d.form = Form::Client;
                 }
+                #[cfg(target_os = "android")]
+                if !saved.is_empty() && ui.button("Browser sign-in").clicked() {
+                    d.browser_login(ctx);
+                }
                 modal_actions(ui, |ui| {
                     if ui.button("Sign in with Google").clicked() {
-                        let v = d.vault.clone().unwrap();
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        d.cancel = Some(cancel.clone());
-                        d.start(ctx, move |tx, ctx| {
-                            v.login(cancel, |url| {
-                                let _ = tx.send(Event::Browser(url));
-                                ctx.request_repaint();
-                            })
-                            .map(Output::Vault)
-                        });
+                        #[cfg(target_os = "android")]
+                        {
+                            let v = d.vault.clone().unwrap();
+                            d.start(ctx, move |_, _| v.android_login().map(Output::Vault));
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        d.browser_login(ctx);
                     }
                     if ui.button("Cancel").clicked() {
                         d.back();

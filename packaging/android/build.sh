@@ -2,8 +2,6 @@
 set -euo pipefail
 
 sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}
-tools="$sdk/build-tools/35.0.1"
-platform="$sdk/platforms/android-35/android.jar"
 ndk="$sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
 version_name=${BIGTHOUGHTS_VERSION:-$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')}
 version_code=${1:?Pass an Android version code}
@@ -15,8 +13,7 @@ cargo build --locked --release --lib --target aarch64-linux-android
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-source_dir=android/src/main
-mkdir -p "$work/classes" "$work/dex/lib/arm64-v8a" "$work/assets" dist
+mkdir -p "$work/jniLibs/arm64-v8a" "$work/assets" dist
 cp LICENSE assets/{LUCIDE-LICENSE,STIX-OFL,LATEX-RUST-NOTICE,TYLAX-LICENSE}.txt "$work/assets/"
 cp vendor/vello/LICENSE-MIT "$work/assets/VELLO-LICENSE.txt"
 mkdir -p "$work/assets/typst"
@@ -24,20 +21,17 @@ cp assets/typst/README.md assets/typst/*.tar.gz "$work/assets/typst/"
 cp assets/openclipart/CC0.txt "$work/assets/OPENCLIPART-CC0.txt"
 cp assets/openclipart/catalog.tsv "$work/assets/OPENCLIPART-SOURCES.tsv"
 
-"$tools/aapt2" compile --dir "$source_dir/res" -o "$work/resources.zip"
-"$tools/aapt2" link -I "$platform" --manifest "$source_dir/AndroidManifest.xml" \
-    --version-code "$version_code" --version-name "$version_name" \
-    -A "$work/assets" -o "$work/unaligned.apk" "$work/resources.zip"
-
-javac --release 8 -classpath "$platform" -d "$work/classes" \
-    "$source_dir/java/app/bigthoughts/MapActivity.java"
-"$tools/d8" --release --min-api 28 --lib "$platform" --output "$work/dex" \
-    "$work/classes/app/bigthoughts/MapActivity.class"
-
 "$ndk/llvm-strip" --strip-unneeded target/aarch64-linux-android/release/libbigthoughts.so \
-    -o "$work/dex/lib/arm64-v8a/libbigthoughts.so"
-(
-    cd "$work/dex"
-    zip -q -0 "$work/unaligned.apk" classes.dex lib/arm64-v8a/libbigthoughts.so
-)
-"$tools/zipalign" -f -P 16 4 "$work/unaligned.apk" dist/BigThoughts-android-unsigned.apk
+    -o "$work/jniLibs/arm64-v8a/libbigthoughts.so"
+
+# Merge the Play Services AARs, manifests, resources and DEX with the Android plugin.
+if [[ -z ${GRADLE_BIN:-} ]]; then
+    curl --retry 3 -fsSL https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$work/gradle.zip"
+    echo "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531  $work/gradle.zip" | sha256sum -c -
+    unzip -q "$work/gradle.zip" -d "$work"
+    GRADLE_BIN="$work/gradle-8.14.3/bin/gradle"
+fi
+"$GRADLE_BIN" --no-daemon -p android -Pstaging="$work" -PversionName="$version_name" \
+    -PversionCode="$version_code" assembleRelease
+cp android/build/outputs/apk/release/*-release-unsigned.apk dist/BigThoughts-android-unsigned.apk
+"$sdk/build-tools/35.0.1/zipalign" -c -P 16 4 dist/BigThoughts-android-unsigned.apk

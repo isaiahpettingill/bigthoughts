@@ -1,6 +1,9 @@
 /target/
 /false/
 /dist/
+/android/.gradle/
+/android/build/
+/android/local.properties
 /.idea/
 /.vscode/
 .env
