@@ -10,6 +10,40 @@ import java.nio.charset.StandardCharsets;
 
 /** SAF grants are used for a single import/export. No broad storage permission. */
 public final class MapActivity extends NativeActivity {
+    static { System.loadLibrary("bigthoughts"); }
+    private static native void safeArea(int left, int top, int right, int bottom);
+
+    @Override protected void onCreate(android.os.Bundle state) {
+        super.onCreate(state);
+        // NativeActivity draws into the window surface, not a padded View.
+        // Publish physical insets whenever bars, keyboard or cutouts change.
+        android.view.Window window = getWindow();
+        android.view.View decor = window.getDecorView();
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            decor.setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        decor.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets area = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
+                safeArea(area.left, area.top, area.right, area.bottom);
+            } else {
+                android.view.DisplayCutout cut = insets.getDisplayCutout();
+                safeArea(Math.max(insets.getSystemWindowInsetLeft(), cut == null ? 0 : cut.getSafeInsetLeft()),
+                    Math.max(insets.getSystemWindowInsetTop(), cut == null ? 0 : cut.getSafeInsetTop()),
+                    Math.max(insets.getSystemWindowInsetRight(), cut == null ? 0 : cut.getSafeInsetRight()),
+                    Math.max(insets.getSystemWindowInsetBottom(), cut == null ? 0 : cut.getSafeInsetBottom()));
+            }
+            view.postInvalidateOnAnimation();
+            return view.onApplyWindowInsets(insets);
+        });
+        decor.requestApplyInsets();
+    }
+
     private File staging;
     private int operation;
     // Called on the Drive worker. The AES key never leaves Android Keystore.

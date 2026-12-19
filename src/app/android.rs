@@ -1,6 +1,40 @@
 use super::*;
 use jni::{JValue, JavaVM, jni_sig, jni_str, objects::JObject};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::TempDir;
+
+static INSETS: AtomicU64 = AtomicU64::new(0);
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_bigthoughts_MapActivity_safeArea(
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) {
+    let packed = [left, top, right, bottom]
+        .into_iter()
+        .fold(0u64, |bits, v| (bits << 16) | v.clamp(0, 65535) as u64);
+    INSETS.store(packed, Ordering::Relaxed);
+}
+
+pub(super) fn safe_area(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let bits = INSETS.load(Ordering::Relaxed);
+    let scale = raw
+        .viewports
+        .get(&raw.viewport_id)
+        .and_then(|v| v.native_pixels_per_point)
+        .map(|s| s * ctx.zoom_factor())
+        .unwrap_or_else(|| ctx.pixels_per_point());
+    let inset = |shift: u32| ((bits >> shift) & 0xffff) as f32 / scale;
+    let mut safe = egui::SafeAreaInsets::default();
+    safe.0.left = inset(48);
+    safe.0.top = inset(32);
+    safe.0.right = inset(16);
+    safe.0.bottom = inset(0);
+    raw.safe_area_insets = Some(safe);
+}
 #[derive(Default)]
 pub(super) struct Saf {
     request: Option<(i32, TempDir)>,

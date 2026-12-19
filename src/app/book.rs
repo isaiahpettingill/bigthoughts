@@ -313,12 +313,23 @@ impl BigThoughts {
         let mut add = false;
         let mut tab_focus = None;
         let can_delete = self.work.pages.items.len() > 1;
+        let touch = cfg!(target_os = "android");
         egui::Panel::bottom("map pages")
-            .exact_size(31.)
+            .exact_size(if touch { 56. } else { 31. })
             .resizable(false)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    add = tool(ui, &mut self.icons, "plus", "New page", false, 24.);
+                    if touch {
+                        ui.spacing_mut().interact_size.y = 48.;
+                    }
+                    add = tool(
+                        ui,
+                        &mut self.icons,
+                        "plus",
+                        "New page",
+                        false,
+                        if touch { 48. } else { 24. },
+                    );
                     egui::ScrollArea::horizontal()
                         .id_salt("page tabs")
                         .auto_shrink([false, true])

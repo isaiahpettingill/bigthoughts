@@ -10,9 +10,14 @@ fn tab_row(
     active: bool,
     icon: Option<egui::TextureId>,
 ) -> (egui::Response, egui::Response) {
-    let (row, _) = ui.allocate_exact_size(vec2(width, 32.), egui::Sense::hover());
+    let height = if cfg!(target_os = "android") {
+        48.
+    } else {
+        32.
+    };
+    let (row, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
     let mut close = row;
-    close.min.x = row.right() - 32.;
+    close.min.x = row.right() - height;
     let mut label = row;
     label.max.x = close.left() - 4.;
     let button = egui::Button::new((title.replace(['\r', '\n'], " "), egui::Atom::grow()))
@@ -444,13 +449,32 @@ impl BigThoughts {
         let mut close = None;
         let mut add = false;
         egui::Panel::left("vertical maps")
-            .exact_size((ui.available_width() * 0.36).clamp(135., 224.))
+            .exact_size(if cfg!(target_os = "android") {
+                (ui.available_width() * 0.72).min(294.)
+            } else {
+                (ui.available_width() * 0.36).clamp(135., 224.)
+            })
             .resizable(false)
             .show(ui, |ui| {
                 egui::Panel::bottom("maps new tab")
-                    .exact_size(37.)
+                    .exact_size(if cfg!(target_os = "android") {
+                        56.
+                    } else {
+                        37.
+                    })
                     .show(ui, |ui| {
-                        add = tool(ui, &mut self.icons, "plus", "New tab", false, 30.);
+                        add = tool(
+                            ui,
+                            &mut self.icons,
+                            "plus",
+                            "New tab",
+                            false,
+                            if cfg!(target_os = "android") {
+                                48.
+                            } else {
+                                30.
+                            },
+                        );
                     });
                 egui::ScrollArea::vertical()
                     .id_salt("open maps")
@@ -480,9 +504,15 @@ impl BigThoughts {
             self.action(Action::CloseTab, ui.ctx());
         } else if let Some(i) = choose {
             self.select_tab(i, ui.ctx());
+            if cfg!(target_os = "android") {
+                self.tabs.drawer = false;
+            }
         }
         if add {
             self.new_tab(ui.ctx());
+            if cfg!(target_os = "android") {
+                self.tabs.drawer = false;
+            }
         }
     }
     pub(super) fn landing(&mut self, ui: &mut Ui) {
@@ -494,16 +524,28 @@ impl BigThoughts {
         ui.painter().rect_filled(rect, 0., ui.visuals().panel_fill);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                ui.add_space((rect.height() * 0.30).min(180.));
+                let offset = (rect.height() * 0.30).min(180.);
+                ui.add_space(if cfg!(target_os = "android") {
+                    offset.min((rect.height() - 238.).max(0.))
+                } else {
+                    offset
+                });
                 ui.heading("BigThoughts");
                 ui.add_space(8.);
                 if self.tabs.loading() {
                     ui.spinner();
                     return;
                 }
-                new = ui.button("New map").clicked();
-                open = ui.button("Open map…").clicked();
-                if ui.button("Google Drive…").clicked() {
+                let target = if cfg!(target_os = "android") {
+                    ui.spacing_mut().item_spacing.y = 10.;
+                    vec2(ui.available_width().min(240.), 52.)
+                } else {
+                    Vec2::ZERO
+                };
+                let button = |text: &'static str| egui::Button::new(text).min_size(target);
+                new = ui.add(button("New map")).clicked();
+                open = ui.add(button("Open map…")).clicked();
+                if ui.add(button("Google Drive…")).clicked() {
                     self.browse_drive(ui.ctx());
                 }
                 #[cfg(not(target_os = "android"))]

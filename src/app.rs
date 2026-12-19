@@ -109,7 +109,16 @@ fn tool(ui: &mut Ui, icons: &mut Icons, name: &str, title: &str, active: bool, s
     let Some(t) = icons.texture(ui.ctx(), name, c) else {
         return ui.button(title).clicked();
     };
-    let img = egui::Image::from_texture((t.id(), Vec2::splat(if sz >= 40. { 21. } else { 18. })));
+    let img = egui::Image::from_texture((
+        t.id(),
+        Vec2::splat(if sz >= 48. {
+            24.
+        } else if sz >= 40. {
+            21.
+        } else {
+            18.
+        }),
+    ));
     ui.add_sized(
         [sz, sz],
         egui::Button::image(img)
@@ -503,6 +512,7 @@ mod tabs;
 mod tasks;
 mod themes;
 mod tools;
+mod touch;
 #[cfg(not(target_os = "android"))]
 mod update;
 #[cfg(target_os = "linux")]
@@ -528,6 +538,7 @@ pub struct BigThoughts {
     #[cfg(not(target_os = "android"))]
     recent: recent::Recent,
     tools: tools::Tools,
+    touch_menu: Option<touch::Menu>,
     packages: tools::Packages,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
@@ -661,6 +672,7 @@ impl BigThoughts {
             #[cfg(not(target_os = "android"))]
             recent,
             tools: Default::default(),
+            touch_menu: None,
             packages: tools::Packages::load(cc.egui_ctx.clone()),
             overlay: None,
             show: None,
@@ -697,7 +709,13 @@ impl BigThoughts {
             app.notice = Some(n);
         }
         cc.egui_ctx.set_fonts(crate::map_font::base_definitions());
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            if cfg!(target_os = "android") {
+                o.input_options.max_click_duration = 0.5;
+                o.input_options.max_click_dist = 10.;
+            }
+        });
         app.restore_view(&cc.egui_ctx);
         if new_map_window {
             app.new_map(&cc.egui_ctx);
@@ -752,6 +770,10 @@ impl BigThoughts {
             s.text_styles
                 .insert(egui::TextStyle::Heading, FontId::proportional(17.));
             s.spacing.button_padding = vec2(7., 4.);
+            if cfg!(target_os = "android") {
+                s.spacing.interact_size.y = 40.;
+                s.spacing.button_padding = vec2(8., 6.);
+            }
             s.spacing.item_spacing = vec2(7., 5.);
         });
     }
@@ -1226,6 +1248,7 @@ impl BigThoughts {
             || self.page_delete.is_some()
             || self.preferences.open
             || self.drive.open
+            || self.touch_menu.is_some()
             || self.markup_help
         {
             return;
@@ -1597,6 +1620,9 @@ impl BigThoughts {
         }
     }
     fn top(&mut self, ui: &mut Ui, compact: bool) {
+        if cfg!(target_os = "android") {
+            return self.touch_top(ui);
+        }
         let ctx = ui.ctx().clone();
         let h = if compact { 50. } else { 76. };
         egui::Panel::top("tools")
@@ -2088,6 +2114,9 @@ impl BigThoughts {
             ("Sibling after", false, false),
             ("Sibling before", false, true),
         ] {
+            if cfg!(target_os = "android") && self.touch_menu.is_some() && !before {
+                continue;
+            }
             if ui
                 .add(egui::Button::new(label).shortcut_text(self.keys.label(label)))
                 .clicked()
@@ -2230,7 +2259,29 @@ impl BigThoughts {
             self.mark_dirty();
         }
     }
+    fn save_status(&self) -> &'static str {
+        if let Some(d) = &self.work.drive {
+            if d.conflict {
+                "Conflict"
+            } else if d.error.is_some() {
+                "Sync error"
+            } else if d.uploading {
+                "Syncing…"
+            } else if self.work.dirty {
+                "Pending"
+            } else {
+                "Drive ✓"
+            }
+        } else if self.work.dirty || self.work.unsaved {
+            "Unsaved"
+        } else {
+            "Saved"
+        }
+    }
     fn bottom(&mut self, ui: &mut Ui, compact: bool) {
+        if cfg!(target_os = "android") {
+            return self.touch_bottom(ui);
+        }
         if self
             .summary
             .as_ref()
@@ -2276,23 +2327,7 @@ impl BigThoughts {
                     )
                     .on_hover_text(&summary);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let s = if let Some(d) = &self.work.drive {
-                            if d.conflict {
-                                "Conflict"
-                            } else if d.error.is_some() {
-                                "Sync error"
-                            } else if d.uploading {
-                                "Syncing…"
-                            } else if self.work.dirty {
-                                "Pending"
-                            } else {
-                                "Drive ✓"
-                            }
-                        } else if self.work.dirty || self.work.unsaved {
-                            "Unsaved"
-                        } else {
-                            "Saved"
-                        };
+                        let s = self.save_status();
                         ui.label(
                             egui::RichText::new(s)
                                 .size(13.)
@@ -3146,9 +3181,13 @@ impl BigThoughts {
         if !touch && !ctx.input(|i| i.pointer.any_down()) {
             self.pinching = false;
         }
-        let pointer = response
-            .interact_pointer_pos()
-            .or_else(|| response.hover_pos());
+        let pointer = if response.long_touched() {
+            ctx.input(|i| i.pointer.press_origin())
+        } else {
+            None
+        }
+        .or_else(|| response.interact_pointer_pos())
+        .or_else(|| response.hover_pos());
         let hover = response.hovered();
         if hover
             && !is_touch
@@ -4017,7 +4056,10 @@ impl BigThoughts {
                 }
             }
         }
-        let open_context = !presenting && (response.secondary_clicked() || response.long_touched());
+        let open_context = !presenting
+            && !self.pinching
+            && self.jump_source.is_none()
+            && response.secondary_clicked();
         let context_topic = response.id.with("context topic");
         let topic_menu = egui::Popup::context_menu(&response);
         let topic_menu = if open_context {
@@ -4032,11 +4074,16 @@ impl BigThoughts {
                     self.select_more(i, true);
                 }
             }
+            if cfg!(target_os = "android")
+                && let Some(i) = hit
+            {
+                self.touch_menu = Some(touch::Menu::Topic(i));
+            }
             topic_menu.open_memory(egui::SetOpenCommand::Bool(hit.is_some()))
         } else {
             topic_menu
         };
-        if !presenting {
+        if !presenting && !cfg!(target_os = "android") {
             topic_menu.show(|ui| {
                 let id = ctx.data(|d| d.get_temp::<String>(context_topic));
                 if let Some(i) =
@@ -4150,6 +4197,8 @@ impl BigThoughts {
 }
 impl eframe::App for BigThoughts {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
+        android::safe_area(_ctx, raw);
         prefer_unicode_input(&mut raw.events);
         #[cfg(not(target_os = "android"))]
         self.clipboard_shortcuts(_ctx, raw);
@@ -4157,6 +4206,16 @@ impl eframe::App for BigThoughts {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // egui's root UI spans the entire viewport, including Android system bars.
+        let mut safe_ui;
+        let ui = if cfg!(target_os = "android") {
+            let safe = ctx.content_rect();
+            safe_ui = ui.new_child(egui::UiBuilder::new().max_rect(safe));
+            safe_ui.shrink_clip_rect(safe);
+            &mut safe_ui
+        } else {
+            ui
+        };
         if self.packages.poll() {
             self.drawings.release_textures();
             self.math.borrow_mut().clear();
@@ -4270,10 +4329,17 @@ impl eframe::App for BigThoughts {
                 ctx.input_mut(|i| i.raw.dropped_files.clear());
             }
         }
-        self.top(ui, compact);
+        // When the landscape keyboard is up, prioritize the editor and its thumb row.
+        let short_editor =
+            cfg!(target_os = "android") && self.draft.is_some() && ui.available_height() < 280.;
+        if !short_editor {
+            self.top(ui, compact);
+        }
         if self.tabs.editing() {
             self.bottom(ui, compact);
-            self.pages_bar(ui);
+            if !short_editor {
+                self.pages_bar(ui);
+            }
         }
         self.tabs_drawer(ui);
         crate::preamble::activate(&self.work);
@@ -4326,7 +4392,12 @@ impl eframe::App for BigThoughts {
             self.overlay = None;
             self.cancel_font_dialog();
         }
-        if self.drive.open && self.pending.is_none() && self.notice.is_none() {
+        if let Some(menu) = self.touch_menu
+            && self.pending.is_none()
+            && self.notice.is_none()
+        {
+            self.touch_actions(&ctx, menu);
+        } else if self.drive.open && self.pending.is_none() && self.notice.is_none() {
             self.drive_dialog(&ctx);
         } else if self.markup_help && self.pending.is_none() && self.notice.is_none() {
             self.markup_reference(&ctx);

@@ -265,7 +265,8 @@ impl BigThoughts {
                 }
             }
         }
-        let idle = self.draft.is_none()
+        let idle = self.touch_menu.is_none()
+            && self.draft.is_none()
             && self.writer.is_none()
             && self.drag.is_none()
             && self.tools.open.is_none()
