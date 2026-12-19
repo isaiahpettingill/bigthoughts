@@ -1,4 +1,67 @@
 use super::*;
+use crate::drawing::packages;
+use std::sync::mpsc;
+
+pub(super) struct Packages {
+    task: Option<mpsc::Receiver<Result<String, String>>>,
+    result: Option<Result<String, String>>,
+}
+impl Packages {
+    pub fn load(ctx: egui::Context) -> Self {
+        let mut state = Self {
+            task: None,
+            result: None,
+        };
+        state.start(ctx, None);
+        state
+    }
+    fn start(&mut self, ctx: egui::Context, header: Option<String>) {
+        let (tx, rx) = mpsc::channel();
+        self.task = Some(rx);
+        self.result = None;
+        std::thread::spawn(move || {
+            let result = match header {
+                Some(text) => packages::install(&text),
+                None => {
+                    packages::restore();
+                    Ok(String::new())
+                }
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.task else { return false };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => Err("Package worker stopped".into()),
+        };
+        self.task = None;
+        let refresh = result.is_ok();
+        self.result = Some(result);
+        refresh
+    }
+    fn ui(&mut self, ui: &mut Ui, header: &str) {
+        if self.task.is_some() {
+            ui.spinner();
+            return;
+        }
+        if ui.button("Install packages").clicked() {
+            self.start(ui.ctx().clone(), Some(header.to_owned()));
+        }
+        match &self.result {
+            Some(Ok(s)) if !s.is_empty() => {
+                ui.label(s);
+            }
+            Some(Err(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            _ => {}
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Tools {
     pub open: Option<&'static str>,
@@ -140,6 +203,7 @@ impl BigThoughts {
         self.tools.b = String::new();
         self.tools.data = match kind {
             "Document settings" => {
+                self.packages.result = None;
                 let (latex, typst) = crate::preamble::sources(&self.work);
                 self.tools.a = latex.to_owned();
                 self.tools.b = typst.to_owned();
@@ -365,13 +429,19 @@ impl BigThoughts {
                                 .char_limit(crate::preamble::LIMIT),
                         );
                         ui.label("Typst preamble");
-                        ui.add(
-                            egui::TextEdit::multiline(b)
-                                .code_editor()
-                                .desired_rows(5)
-                                .desired_width(f32::INFINITY)
-                                .char_limit(crate::preamble::LIMIT),
-                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::multiline(b)
+                                    .code_editor()
+                                    .desired_rows(5)
+                                    .desired_width(f32::INFINITY)
+                                    .char_limit(crate::preamble::LIMIT),
+                            )
+                            .changed()
+                        {
+                            self.packages.result = None;
+                        }
+                        self.packages.ui(ui, b);
                     }
                     "Hyperlink" => {
                         let field = modal_field(

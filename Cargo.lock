@@ -380,6 +380,7 @@ dependencies = [
  "svg2pdf",
  "tar",
  "tempfile",
+ "toml 0.8.23",
  "ttf-parser",
  "ttf2woff2",
  "tylax",

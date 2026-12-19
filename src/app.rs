@@ -528,6 +528,7 @@ pub struct BigThoughts {
     #[cfg(not(target_os = "android"))]
     recent: recent::Recent,
     tools: tools::Tools,
+    packages: tools::Packages,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
     extra: HashSet<String>,
@@ -660,6 +661,7 @@ impl BigThoughts {
             #[cfg(not(target_os = "android"))]
             recent,
             tools: Default::default(),
+            packages: tools::Packages::load(cc.egui_ctx.clone()),
             overlay: None,
             show: None,
             extra: HashSet::new(),
@@ -4155,6 +4157,12 @@ impl eframe::App for BigThoughts {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.packages.poll() {
+            self.drawings.release_textures();
+            self.math.borrow_mut().clear();
+            self.layout_cache = None;
+            self.scene_cache = None;
+        }
         if self.drawings.poll(&ctx) {
             self.layout_cache = None;
             self.scene_cache = None;

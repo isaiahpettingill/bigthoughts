@@ -1,4 +1,5 @@
-//! Local, bounded diagram rendering. Typst can see only its source and embedded packages.
+//! Local, bounded diagram rendering. Typst can see only its source and installed packages.
+pub(crate) mod packages;
 use std::{
     collections::{HashMap, VecDeque},
     io::Read,
@@ -105,6 +106,45 @@ static FILES: LazyLock<Vec<Files>> = LazyLock::new(|| {
         })
         .collect()
 });
+// Only package code can load a WASM file from its own installed archive.
+// Do not expose the unrestricted plugin loader, which accepts arbitrary bytes.
+static PACKAGE_PLUGIN: LazyLock<typst::foundations::NativeFuncData> = LazyLock::new(|| {
+    use typst::{
+        foundations::{IntoValue, NativeFunc, NativeFuncData, NativeFuncPtr, plugin},
+        loading::DataSource,
+        syntax::Spanned,
+    };
+    NativeFuncData {
+        name: "plugin",
+        title: "Installed package plugin",
+        docs: "",
+        keywords: &[],
+        contextual: false,
+        scope: LazyLock::new(&Scope::new),
+        params: LazyLock::new(&|| plugin::data().params.clone()),
+        returns: LazyLock::new(&|| plugin::data().returns.clone()),
+        function: NativeFuncPtr(&|engine, _, args| {
+            let source: Spanned<DataSource> = args.expect("source")?;
+            args.take().finish()?;
+            if let DataSource::Path(path) = &source.v
+                && let Ok(id) = source.span.resolve_path(path)
+                && id.package().is_some_and(|pkg| pkg.namespace == "preview")
+                && id
+                    .vpath()
+                    .as_rootless_path()
+                    .extension()
+                    .is_some_and(|ext| ext == "wasm")
+            {
+                return plugin(engine, source).map(IntoValue::into_value);
+            }
+            Err(std::iter::once(typst::diag::SourceDiagnostic::error(
+                source.span,
+                "Only installed package plugins are available",
+            ))
+            .collect())
+        }),
+    }
+});
 static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| {
     let mut library = Library::default();
     let mut safe = Scope::new();
@@ -113,6 +153,7 @@ static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| {
             safe.bind(name.clone(), binding.clone());
         }
     }
+    safe.define("plugin", &*PACKAGE_PLUGIN);
     library.global = Module::new("std", safe);
     library.std = Binding::detached(library.global.clone());
     LazyHash::new(library)
@@ -163,6 +204,9 @@ impl World for DrawWorld {
         let pkg = id
             .package()
             .ok_or_else(|| FileError::NotFound(path.into()))?;
+        if let Some(bytes) = packages::file(pkg, path) {
+            return Ok(bytes);
+        }
         let files = (pkg.namespace == "preview")
             .then(|| {
                 PACKAGES.iter().position(|(name, version, _)| {
@@ -507,6 +551,16 @@ mod tests {
     }
     #[test]
     fn typst_world_cannot_open_local_files_or_fetch_other_packages() {
+        for src in [
+            "#plugin(bytes((0, 1)))",
+            "#std.plugin(\"/cetz-core/cetz_core.wasm\")",
+        ] {
+            assert!(
+                typst(Kind::Typst, src)
+                    .unwrap_err()
+                    .contains("Only installed package")
+            );
+        }
         assert!(render(Kind::Typst, "#read(\"/etc/passwd\")").is_err());
         assert!(render(Kind::Typst, "#import \"@preview/unknown:1.0.0\": *").is_err());
         assert!(render(Kind::Typst, "#std.eval(\"1+1\")").is_err());
