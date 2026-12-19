@@ -44,6 +44,100 @@ public final class MapActivity extends NativeActivity {
         decor.requestApplyInsets();
     }
 
+    // One dialog owns both input connections. Neither an IME resize nor a
+    // switch to another app should rebuild the fields or clear their values.
+    private android.app.AlertDialog clientDialog;
+    private volatile byte[] clientResult;
+
+    // Called by the render thread. Only explicit form actions return data.
+    public byte[] driveClient(String request) {
+        if (!request.isEmpty()) {
+            clientResult = null;
+            runOnUiThread(() -> {
+                try {
+                    if (isFinishing() || isDestroyed()) { finishClient("cancel", "", ""); return; }
+                    showClient(new org.json.JSONObject(request));
+                } catch (org.json.JSONException | RuntimeException e) {
+                    finishClient("error", "", "");
+                }
+            });
+            return new byte[0];
+        }
+        byte[] result = clientResult;
+        if (result == null) return new byte[0];
+        clientResult = null;
+        return result;
+    }
+    private void finishClient(String action, String id, String secret) {
+        clientResult = new org.json.JSONArray().put(action).put(id).put(secret)
+            .toString().getBytes(StandardCharsets.UTF_8);
+    }
+    private void showClient(org.json.JSONObject request) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        android.widget.LinearLayout fields = new android.widget.LinearLayout(this);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        fields.setPadding(pad, pad / 2, pad, 0);
+        scroll.addView(fields);
+        android.widget.EditText id = new android.widget.EditText(this);
+        android.widget.EditText secret = new android.widget.EditText(this);
+        for (android.widget.EditText field : new android.widget.EditText[]{id, secret}) {
+            field.setSingleLine(true);
+            field.setSaveEnabled(false);
+            field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (field == id
+                ? android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                | (field == id ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                               : android.view.inputmethod.EditorInfo.IME_ACTION_DONE));
+            field.setHint(field == id ? "Client ID" : "Client secret");
+            fields.addView(field);
+        }
+        String saved = request.optString("saved");
+        id.setText(request.optString("id"));
+        secret.setText(request.optString("secret"));
+        if (!saved.isEmpty() && saved.equals(id.getText().toString())) secret.setHint("Client secret (saved)");
+        android.widget.TextView redirect = new android.widget.TextView(this);
+        redirect.setText("Redirect URI\nhttp://127.0.0.1:43782/");
+        redirect.setTextIsSelectable(true);
+        fields.addView(redirect);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+            .setTitle("Google Drive OAuth client").setView(scroll)
+            .setNeutralButton("Import JSON…", (d, which) -> finishClient("import", id.getText().toString(), secret.getText().toString()))
+            .setNegativeButton("Cancel", (d, which) -> finishClient("cancel", "", ""))
+            .setPositiveButton("Save", null)
+            .setOnCancelListener(d -> finishClient("cancel", "", "")).create();
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnDismissListener(d -> { if (clientDialog == d) clientDialog = null; });
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        String error = request.optString("error");
+        if (!error.isEmpty()) dialog.setMessage(error);
+        clientDialog = dialog;
+        id.requestFocus();
+        id.selectAll();
+        dialog.show();
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String client = id.getText().toString().trim();
+            String key = secret.getText().toString().trim();
+            if (!client.endsWith(".apps.googleusercontent.com")) {
+                id.setError("Invalid Google client ID"); id.requestFocus(); return;
+            }
+            if (key.isEmpty() && !client.equals(saved)) {
+                secret.setError("Enter the client secret"); secret.requestFocus(); return;
+            }
+            finishClient("save", client, key);
+            dialog.dismiss();
+        });
+    }
+    @Override protected void onDestroy() {
+        if (clientDialog != null) clientDialog.dismiss();
+        super.onDestroy();
+    }
+
     private File staging;
     private int operation;
     // Called on the Drive worker. The AES key never leaves Android Keystore.

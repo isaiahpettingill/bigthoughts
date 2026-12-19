@@ -41,6 +41,36 @@ pub(super) struct Saf {
     opened: Vec<TempDir>,
 }
 impl BigThoughts {
+    pub(super) fn android_drive_client(
+        &self,
+        request: &str,
+    ) -> Result<Option<[String; 3]>, String> {
+        let app = self.activity.as_ref().ok_or("No active Android window")?;
+        // AndroidApp keeps the activity global reference and VM alive.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let bytes = vm
+            .attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+                let input = env.new_string(request)?;
+                let out = env
+                    .call_method(
+                        &activity,
+                        jni_str!("driveClient"),
+                        jni_sig!("(Ljava/lang/String;)[B"),
+                        &[JValue::Object(&input)],
+                    )?
+                    .l()?;
+                let result = jni::objects::JByteArray::cast_local(env, out)?;
+                env.convert_byte_array(&result)
+            })
+            .map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| "Invalid Android dialog result".into())
+    }
     pub(super) fn android_url(&mut self, url: &str) {
         let Some(app) = self.activity.as_ref() else {
             return;

@@ -47,6 +47,8 @@ pub(super) struct Drive {
     password: String,
     client_id: String,
     client_secret: String,
+    #[cfg(target_os = "android")]
+    client_dialog: bool,
     query: String,
     copy_name: String,
     files: Vec<File>,
@@ -467,7 +469,74 @@ impl BigThoughts {
         // Last scratch-directory owner: releasing it can remove large media trees.
         std::thread::spawn(move || drop(old));
     }
+    #[cfg(target_os = "android")]
+    fn android_client_form(&mut self, ctx: &egui::Context) {
+        let Some(vault) = self.drive.vault.as_ref() else {
+            return;
+        };
+        let request = if self.drive.client_dialog {
+            String::new()
+        } else {
+            self.drive.client_dialog = true;
+            json!({
+                "id": self.drive.client_id,
+                "secret": self.drive.client_secret,
+                "saved": vault.client_id(),
+                "error": self.drive.error.take().unwrap_or_default()
+            })
+            .to_string()
+        };
+        let result = self.android_drive_client(&request);
+        let d = &mut self.drive;
+        match result {
+            Ok(None) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+                return;
+            }
+            Ok(Some([action, id, secret])) if action == "save" => {
+                let vault = d.vault.clone().unwrap();
+                d.client_id = id.clone();
+                d.client_secret.clear();
+                d.start(ctx, move |_, _| {
+                    vault.configure(id, secret).map(Output::Vault)
+                });
+            }
+            Ok(Some([action, id, secret])) if action == "import" => {
+                d.client_id = id;
+                d.client_secret = secret;
+                d.client_dialog = false;
+                self.request_document(9);
+                ctx.request_repaint();
+                return;
+            }
+            other => {
+                d.back();
+                d.open = !d.accounts.is_empty()
+                    && d.vault.as_ref().is_some_and(|v| !v.client_id().is_empty());
+                if !d.open {
+                    d.recent = None;
+                }
+                match other {
+                    Err(message) => self.notice = Some(message),
+                    Ok(Some([action, ..])) if action != "cancel" => {
+                        self.notice = Some("Cannot open Android OAuth dialog".into())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        d.client_dialog = false;
+        ctx.request_repaint();
+    }
     pub(super) fn drive_dialog(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "android")]
+        if self.drive.job.is_none()
+            && let Some(vault) = self.drive.vault.as_ref()
+            && (self.drive.form == Form::Client || vault.client_id().is_empty())
+        {
+            self.android_client_form(ctx);
+            return;
+        }
         let mut chosen = None;
         let mut forget = None;
         let mut pick_config = false;
@@ -694,12 +763,15 @@ impl BigThoughts {
                 return;
             }
             ui.horizontal(|ui| {
-                let field = modal_field(
-                    ui,
-                    egui::TextEdit::singleline(&mut d.query)
-                        .hint_text("Name prefix")
-                        .desired_width((ui.available_width() - 86.).max(120.)),
-                );
+                let search = egui::TextEdit::singleline(&mut d.query)
+                    .hint_text("Name prefix")
+                    .desired_width((ui.available_width() - 86.).max(120.));
+                // Returning from a listing job must not reopen the soft keyboard.
+                let field = if cfg!(target_os = "android") {
+                    ui.add(search)
+                } else {
+                    modal_field(ui, search)
+                };
                 if ui.button("Search").clicked()
                     || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
                 {
