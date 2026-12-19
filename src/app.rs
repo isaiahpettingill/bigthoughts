@@ -1876,7 +1876,7 @@ impl BigThoughts {
                 ] { ui.monospace(line); }
                 ui.separator();
                 ui.strong("Math");
-                for line in [r"$\frac{1}{2}$  inline LaTeX", r"$$x^2$$  display LaTeX", r"\begin{align*} x &= y \\ z &= w \end{align*}", "%% frac(1, 2) %%  Typst (multiline becomes a block)"] {ui.monospace(line);}
+                for line in [r"$\frac{1}{2}$  inline LaTeX", r"$$x^2$$  display LaTeX", r"\begin{align*} x &= y \\ z &= w \end{align*}", "% frac(1, 2) %  inline Typst", "%% frac(1, 2) %%  Typst (multiline becomes a block)"] {ui.monospace(line);}
                 ui.separator();
                 ui.strong("Drawings");
                 for example in [

@@ -126,7 +126,7 @@ pub(crate) fn events(
     // Rich topics can mix headings, tables, fenced drawings and Typst math.
     // Give CommonMark a same-length math placeholder so its byte offsets (in
     // particular checkbox positions) still refer to the original document.
-    if options.contains(pulldown_cmark::Options::ENABLE_MATH) && source.contains("%%") {
+    if options.contains(pulldown_cmark::Options::ENABLE_MATH) && source.contains('%') {
         for region in crate::math_source::regions(source)
             .0
             .into_iter()
@@ -157,8 +157,14 @@ pub(crate) fn events(
                     Event::Text(text) if text.as_ref() == &adapted[r.clone()] => {
                         Event::Text(source[r.clone()].into())
                     }
-                    Event::InlineMath(_) if source[r.clone()].starts_with("%%") => {
-                        Event::InlineMath(source[r.clone()].into())
+                    Event::InlineMath(_) if source[r.clone()].starts_with('%') => {
+                        let raw = &source[r.clone()];
+                        // Canonical internal marker, with original Markdown byte ranges.
+                        Event::InlineMath(if raw.starts_with("%%") {
+                            raw.into()
+                        } else {
+                            format!("%{raw}%").into()
+                        })
                     }
                     Event::DisplayMath(_) if source[r.clone()].starts_with("%%") => {
                         Event::DisplayMath(source[r.clone()].into())
@@ -285,6 +291,12 @@ mod tests {
     fn a_size_tag_can_wrap_several_lines() {
         let rich = crate::topic_markdown::parse("<size 48>\nLarge text\n</size>").unwrap();
         assert!(rich.0.iter().any(|block| matches!(block,crate::topic_markdown::Block::Line(line) if line.spans.iter().any(|s|s.style.size==Some(48) && s.text.contains("Large text")))));
+    }
+    #[test]
+    fn inline_typst_keeps_original_offsets_in_rich_text() {
+        let s = "**µ** % #calc.sqrt(9) % and 50%";
+        let parsed = events(s, pulldown_cmark::Options::ENABLE_MATH);
+        assert!(parsed.iter().any(|(e,r)| matches!(e,pulldown_cmark::Event::InlineMath(t) if t.as_ref()=="%% #calc.sqrt(9) %%") && &s[r.clone()]=="% #calc.sqrt(9) %"));
     }
     #[test]
     fn markup_leaves_code_and_math_spelling_unchanged() {

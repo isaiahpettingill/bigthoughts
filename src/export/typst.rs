@@ -54,7 +54,8 @@ fn markdown(s: &mut String, source: &str) {
         adjacent_markdown(s, &source[end..region.source.start]);
         let tex = source[region.tex.clone()].trim();
         if region.typst {
-            if crate::math_source::valid_typst_math(tex) {
+            // The exported document may run outside our sandbox.
+            if crate::math_source::valid_typst_math(tex) && !tex.contains('#') {
                 let gap = if region.inline { "" } else { " " };
                 let _ = write!(s, "${gap}{tex}{gap}$");
             } else {

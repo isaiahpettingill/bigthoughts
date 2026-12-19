@@ -63,7 +63,7 @@ impl Display {
 type ConversionCache = HashMap<(String, bool), Option<String>>;
 thread_local! { static CONVERSIONS: RefCell<ConversionCache> = RefCell::new(HashMap::new()); }
 pub(crate) fn valid_typst_math(text: &str) -> bool {
-    !text.is_empty() && text.len() <= MAX_TEX_BYTES && !text.contains(['#', '$'])
+    !text.is_empty() && text.len() <= MAX_TEX_BYTES && !text.contains('$')
 }
 fn typst_to_latex(text: &str, inline: bool) -> Option<String> {
     if !valid_typst_math(text) {
@@ -152,9 +152,16 @@ pub(crate) fn open_at(prefix: &str) -> Option<Display> {
     let (_, open) = regions(prefix);
     if let Some(start) = open {
         let text = &prefix[start..];
-        let typst = text.starts_with("%%");
+        let typst = text.starts_with('%');
         let inline = text.starts_with(r"\(") || (typst && !text.contains(['\n', '\r']));
-        let from = start + if text.starts_with(r"\begin") { 0 } else { 2 };
+        let from = start
+            + if text.starts_with(r"\begin") {
+                0
+            } else if typst && !text.starts_with("%%") {
+                1
+            } else {
+                2
+            };
         return Some(Display {
             source: start..anchor,
             tex: from..anchor,
@@ -249,7 +256,7 @@ pub(crate) fn regions(source: &str) -> (Vec<Display>, Option<usize>) {
         && !source.contains(r"\[")
         && !source.contains(r"\(")
         && !source.contains(r"\begin")
-        && !source.contains("%%")
+        && !source.contains('%')
     {
         return (vec![], None);
     }
@@ -303,6 +310,46 @@ pub(crate) fn regions(source: &str) -> (Vec<Display>, Option<usize>) {
                     typst: true,
                     inline: !source[at + 2..end].contains(['\n', '\r']),
                 })
+        } else if tail.starts_with('%')
+            && !tail.starts_with("%%")
+            && !escaped(source, at)
+            && !source[..at].ends_with(|c: char| c == '%' || c.is_alphanumeric())
+        {
+            // Single-percent math is line-local. Never take the percent sign
+            // after a number as an opener, or consume another math delimiter.
+            let body = &tail[1..];
+            let mut quoted = false;
+            let mut end = None;
+            let mut incomplete = end_limit == source.len();
+            for (offset, c) in body.char_indices() {
+                let pos = at + 1 + offset;
+                if matches!(c, '\n' | '\r' | '$') || protected(pos) {
+                    incomplete = false;
+                    break;
+                }
+                if c == '"' && !escaped(source, pos) {
+                    quoted = !quoted;
+                }
+                if c == '%' && !quoted && !escaped(source, pos) {
+                    incomplete = false;
+                    if !source[pos..].starts_with("%%")
+                        && !body[..offset].trim().is_empty()
+                        && !source[pos + 1..].starts_with(|c: char| c.is_ascii_digit())
+                    {
+                        end = Some(pos);
+                    }
+                    break;
+                }
+            }
+            if end.is_none() && !incomplete {
+                continue;
+            }
+            end.map(|end| Display {
+                source: at..end + 1,
+                tex: at + 1..end,
+                typst: true,
+                inline: true,
+            })
         } else if pair(source, at, b'$') {
             tail[2..]
                 .match_indices("$$")
@@ -363,6 +410,32 @@ pub(crate) fn regions(source: &str) -> (Vec<Display>, Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_percent_is_inline_and_preserves_percentages_and_code() {
+        let s = "25% to 50% and % #calc.sqrt(9) % + %x^2% and %% beta %%";
+        let spans = all(s);
+        assert_eq!(spans.len(), 3);
+        assert!(spans.iter().all(|m| m.inline && m.typst));
+        assert_eq!(
+            spans[0].render_source(s).as_deref(),
+            Some("%%#calc.sqrt(9)%%")
+        );
+        let partial = "a % #calc.sqrt(4)";
+        assert_eq!(
+            open_at(partial).unwrap().render_source(partial).as_deref(),
+            Some("%%#calc.sqrt(4)%%")
+        );
+        for literal in [
+            "10% and 90%",
+            "`%x%`",
+            "```typst\n#let x = 50%\n%x%\n```",
+            r"\%x\%",
+            "% x\ny %",
+            "[a](https://example.org/a%20b%20c)",
+        ] {
+            assert!(all(literal).is_empty(), "{literal}");
+        }
+    }
     #[test]
     fn display_offsets_protect_literals_and_accept_nested_environments() {
         let s = "`\\begin{align*}a\\end{align*}`\n\n```tex\n\\[x\\]\n```\n\\begin{align*}\r\nf &= \\begin{cases}1 & x>0 \\\\ 0 & x=0\\end{cases} \\\\ \r\ng &= 0\r\n\\end{align*}\n\n\\[y=2\\]";
