@@ -105,6 +105,23 @@ fn paint_icon(icons: &mut Icons, p: &egui::Painter, name: &str, rect: Rect, c: C
         p.image(tex.id(), rect, UV, Color32::WHITE);
     }
 }
+fn icon_button(
+    ui: &Ui,
+    icons: &mut Icons,
+    name: &str,
+    label: &'static str,
+    fallback: &'static str,
+) -> egui::Button<'static> {
+    let Some(tex) = icons.texture(ui.ctx(), name, ui.visuals().text_color()) else {
+        return egui::Button::new(fallback);
+    };
+    let image = egui::Image::from_texture((tex.id(), Vec2::splat(16.)));
+    if label.is_empty() {
+        egui::Button::image(image)
+    } else {
+        egui::Button::image_and_text(image, label)
+    }
+}
 fn tool(ui: &mut Ui, icons: &mut Icons, name: &str, title: &str, active: bool, sz: f32) -> bool {
     let c = ui.visuals().text_color();
     let Some(t) = icons.texture(ui.ctx(), name, c) else {
@@ -1693,7 +1710,8 @@ impl BigThoughts {
                     };
                     ui.spacing_mut().item_spacing.x = if compact { 0. } else { 4. };
                     if compact {
-                        ui.menu_button("☰", |ui| {
+                        let menu = icon_button(ui, &mut self.icons, "menu", "", "Menu");
+                        egui::containers::menu::MenuButton::from_button(menu).ui(ui, |ui| {
                             self.file_menu(ui);
                             #[cfg(not(target_os = "android"))]
                             ui.menu_button("Git", |ui| self.git_menu(ui));
@@ -1839,7 +1857,7 @@ impl BigThoughts {
             .icons
             .texture(ui.ctx(), "align-start-vertical", ui.visuals().text_color())
             .map(|tex| egui::Button::image(egui::Image::from_texture((tex.id(), Vec2::splat(18.)))))
-            .unwrap_or_else(|| egui::Button::new("≡"));
+            .unwrap_or_else(|| egui::Button::new("Align"));
         let response = ui
             .add_sized([size, size], button.frame_when_inactive(false))
             .on_hover_text("Alignment");
@@ -2262,8 +2280,8 @@ impl BigThoughts {
             self.mark_dirty();
         }
     }
-    fn save_status(&self) -> &'static str {
-        if let Some(d) = &self.work.drive {
+    fn save_status(&mut self, ui: &mut Ui, prefix: &str, color: Color32) {
+        let status = if let Some(d) = &self.work.drive {
             if d.conflict {
                 "Conflict"
             } else if d.error.is_some() {
@@ -2273,13 +2291,31 @@ impl BigThoughts {
             } else if self.work.dirty {
                 "Pending"
             } else {
+                if let Some(tex) = self.icons.texture(ui.ctx(), "check", color) {
+                    let image = egui::Image::from_texture((tex.id(), Vec2::splat(16.)));
+                    let text = egui::RichText::new(format!("{prefix}Drive"))
+                        .size(13.)
+                        .color(color);
+                    ui.add(
+                        egui::Button::new((text, image))
+                            .sense(Sense::hover())
+                            .frame_when_inactive(false),
+                    )
+                    .on_hover_text("Drive synced");
+                    return;
+                }
                 "Drive synced"
             }
         } else if self.work.dirty || self.work.unsaved {
             "Unsaved"
         } else {
             "Saved"
-        }
+        };
+        ui.label(
+            egui::RichText::new(format!("{prefix}{status}"))
+                .size(13.)
+                .color(color),
+        );
     }
     fn bottom(&mut self, ui: &mut Ui, compact: bool) {
         if cfg!(target_os = "android") {
@@ -2330,12 +2366,7 @@ impl BigThoughts {
                     )
                     .on_hover_text(&summary);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let s = self.save_status();
-                        ui.label(
-                            egui::RichText::new(s)
-                                .size(13.)
-                                .color(self.appearance_color("accent", accent)),
-                        );
+                        self.save_status(ui, "", self.appearance_color("accent", accent));
                         #[cfg(not(target_os = "android"))]
                         if !compact
                             && !self.work.dirty

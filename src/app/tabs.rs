@@ -25,7 +25,7 @@ fn tab_row(
         .truncate();
     let x = match icon {
         Some(id) => egui::Button::image(egui::Image::from_texture((id, Vec2::splat(18.)))),
-        None => egui::Button::new("×"),
+        None => egui::Button::new("Close").truncate(),
     };
     (
         ui.place(label, button).on_hover_text(title),

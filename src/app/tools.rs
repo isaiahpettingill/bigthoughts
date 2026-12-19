@@ -95,14 +95,14 @@ fn choose(ui: &mut Ui, data: &mut Value, key: &str, label: &str, choices: &[(&st
         }
     }
 }
-fn color(ui: &mut Ui, data: &mut Value, key: &str, label: &str) {
+fn color(ui: &mut Ui, icons: &mut Icons, data: &mut Value, key: &str, label: &str) {
     ui.horizontal(|ui| {
         let mut c = canvas::color(&data[key], Color32::from_rgb(100, 137, 121));
         if ui.color_edit_button_srgba(&mut c).changed() {
             data[key] = json!(canvas::hex(c));
         }
         ui.label(label);
-        if !data[key].is_null() && ui.button("×").clicked() {
+        if !data[key].is_null() && tool(ui, icons, "x", "Clear color", false, 22.) {
             data.as_object_mut().unwrap().remove(key);
         }
     });
@@ -130,7 +130,7 @@ fn number(
         v[key] = json!(x);
     }
 }
-fn rule(ui: &mut Ui, v: &mut Value, d: &Document) {
+fn rule(ui: &mut Ui, icons: &mut Icons, v: &mut Value, d: &Document) {
     string(ui, v, "when", "Query");
     let count = d
         .topics
@@ -143,8 +143,8 @@ fn rule(ui: &mut Ui, v: &mut Value, d: &Document) {
         *set = json!({});
     }
     choose(ui, set, "shape", "Shape", levels::SHAPES);
-    color(ui, set, "fill", "Fill");
-    color(ui, set, "textColor", "Text");
+    color(ui, icons, set, "fill", "Fill");
+    color(ui, icons, set, "textColor", "Text");
     number(ui, set, "fontScale", "Font scale", 1., 0.5..=3.);
     ui.horizontal_wrapped(|ui| {
         for (k, l) in [
@@ -157,7 +157,7 @@ fn rule(ui: &mut Ui, v: &mut Value, d: &Document) {
         }
     });
 }
-fn edge(ui: &mut Ui, v: &mut Value) {
+fn edge(ui: &mut Ui, icons: &mut Icons, v: &mut Value) {
     string(ui, v, "label", "Connector note");
     choose(
         ui,
@@ -180,7 +180,7 @@ fn edge(ui: &mut Ui, v: &mut Value) {
         );
     }
     flag(ui, v, "dashed", "Dashed");
-    color(ui, v, "color", "Line");
+    color(ui, icons, v, "color", "Line");
     number(ui, v, "width", "Width", 1.5, 0.5..=8.);
     ui.horizontal(|ui| {
         if ui.button("Reverse").clicked() {
@@ -452,7 +452,7 @@ impl BigThoughts {
                         pick_link = ui.button("Internal link").clicked();
                     }
                     "Relationship" => {
-                        edge(ui, v);
+                        edge(ui, &mut self.icons, v);
                         if ui.button("Delete relationship").clicked() {
                             remove = true;
                             apply = true;
@@ -491,13 +491,17 @@ impl BigThoughts {
                             }
                             .unwrap_or("—");
                             ui.horizontal(|ui| {
-                                if ui.small_button("↑").clicked() && i > 0 {
+                                if tool(ui, &mut self.icons, "arrow-up", "Move up", false, 22.)
+                                    && i > 0
+                                {
                                     swap = Some((i, i - 1));
                                 }
-                                if ui.small_button("↓").clicked() && i + 1 < entries.len() {
+                                if tool(ui, &mut self.icons, "arrow-down", "Move down", false, 22.)
+                                    && i + 1 < entries.len()
+                                {
                                     swap = Some((i, i + 1));
                                 }
-                                if ui.small_button("×").clicked() {
+                                if tool(ui, &mut self.icons, "x", "Remove", false, 22.) {
                                     delete = Some(i);
                                 }
                                 ui.selectable_value(index, i, format!("{}. {name}", i + 1));
@@ -531,7 +535,7 @@ impl BigThoughts {
                                     *item = json!({});
                                 }
                                 ui.separator();
-                                rule(ui, item, d);
+                                rule(ui, &mut self.icons, item, d);
                             }
                         } else if !entries.is_empty() && ui.button("Present").clicked() {
                             play = true;

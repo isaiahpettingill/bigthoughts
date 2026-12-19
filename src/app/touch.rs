@@ -95,7 +95,10 @@ impl BigThoughts {
     fn add_buttons(&mut self, ui: &mut Ui, width: f32) {
         let sibling = self.selected != 0 && self.selected != self.focus;
         if ui
-            .add_sized([width, TAP], egui::Button::new("+ Child"))
+            .add_sized(
+                [width, TAP],
+                icon_button(ui, &mut self.icons, "plus", "Child", "Add child"),
+            )
             .clicked()
         {
             self.add(true, false);
@@ -104,7 +107,8 @@ impl BigThoughts {
         if ui
             .add_enabled(
                 sibling,
-                egui::Button::new("+ Sibling").min_size(vec2(width, TAP)),
+                icon_button(ui, &mut self.icons, "plus", "Sibling", "Add sibling")
+                    .min_size(vec2(width, TAP)),
             )
             .clicked()
         {
@@ -144,7 +148,7 @@ impl BigThoughts {
                         self.save(false);
                     }
                     if ui.available_width() > 64. {
-                        ui.label(self.save_status());
+                        self.save_status(ui, "", ui.visuals().text_color());
                     }
                 });
             });
@@ -179,7 +183,11 @@ impl BigThoughts {
                     ui.vertical_centered_justified(|ui| match menu {
                         Menu::Main => {
                             if editing {
-                                ui.label(format!("{} · {}", self.work.label(), self.save_status()));
+                                self.save_status(
+                                    ui,
+                                    &format!("{} · ", self.work.label()),
+                                    ui.visuals().text_color(),
+                                );
                                 if ui.button("Save").clicked() {
                                     ui.close();
                                     self.save(false);
@@ -219,12 +227,32 @@ impl BigThoughts {
                                 self.edit();
                                 return;
                             }
-                            if ui.button("+ Child").clicked() {
+                            if ui
+                                .add(icon_button(
+                                    ui,
+                                    &mut self.icons,
+                                    "plus",
+                                    "Child",
+                                    "Add child",
+                                ))
+                                .clicked()
+                            {
                                 ui.close();
                                 self.add(true, false);
                                 return;
                             }
-                            if i != 0 && i != self.focus && ui.button("+ Sibling").clicked() {
+                            if i != 0
+                                && i != self.focus
+                                && ui
+                                    .add(icon_button(
+                                        ui,
+                                        &mut self.icons,
+                                        "plus",
+                                        "Sibling",
+                                        "Add sibling",
+                                    ))
+                                    .clicked()
+                            {
                                 ui.close();
                                 self.add(false, false);
                                 return;

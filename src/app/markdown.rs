@@ -132,10 +132,10 @@ impl TopicStyle<'_> {
                             );
                             items.push(Paint::Check(rect, checked, byte));
                         }
+                        Some(Marker::Quote) => {}
                         Some(marker) => {
                             let text = match marker {
                                 Marker::Bullet => "•".into(),
-                                Marker::Quote => "│".into(),
                                 Marker::Number(n) => format!("{n}."),
                                 _ => unreachable!(),
                             };
@@ -165,6 +165,10 @@ impl TopicStyle<'_> {
                             &mut items,
                         )
                         .max(size * 1.1);
+                    if line.marker == Some(Marker::Quote) {
+                        let x = (inset - font * 0.5).max(0.);
+                        items.push(Paint::Line([pos2(x, y), pos2(x, y + h)]));
+                    }
                     y += h + gap;
                 }
                 Block::Drawing(kind, source) => {

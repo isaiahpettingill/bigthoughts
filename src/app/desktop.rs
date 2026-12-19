@@ -228,19 +228,37 @@ impl BigThoughts {
                         .show(ui, |ui| {
                             let mut now: std::collections::BTreeMap<_, _> =
                                 current.topics.iter().map(|t| (t.id(), t)).collect();
+                            let mut change =
+                                |ui: &mut Ui, icon: &str, before: Option<&str>, after: &str| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if let Some(text) = before {
+                                            ui.label(text);
+                                        }
+                                        let (rect, _) = ui
+                                            .allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                                        paint_icon(
+                                            &mut self.icons,
+                                            ui.painter(),
+                                            icon,
+                                            rect,
+                                            ui.visuals().text_color(),
+                                        );
+                                        ui.label(after);
+                                    });
+                                };
                             for t in &old.topics {
                                 match now.remove(t.id()) {
                                     Some(n) if n == t => {}
                                     Some(n) => {
-                                        ui.label(format!("{}  →  {}", t.title, n.title));
+                                        change(ui, "arrow-right", Some(&t.title), &n.title);
                                     }
                                     None => {
-                                        ui.label(format!("−  {}", t.title));
+                                        change(ui, "minus", None, &t.title);
                                     }
                                 }
                             }
                             for n in now.values() {
-                                ui.label(format!("+  {}", n.title));
+                                change(ui, "plus", None, &n.title);
                             }
                             if current.notes != old.notes {
                                 ui.label("Notes changed");

@@ -143,7 +143,13 @@ impl Sheet {
         self.focus = true;
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, source: &mut String, math: &writer::MathCache) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        source: &mut String,
+        math: &writer::MathCache,
+        icons: &mut Icons,
+    ) {
         let ctx = ui.ctx().clone();
         let session = *self
             .session
@@ -187,7 +193,7 @@ impl Sheet {
             if ui
                 .add_enabled(
                     (self.rows.len() + 1) * cols <= MAX_CELLS,
-                    egui::Button::new("+ Row"),
+                    icon_button(ui, icons, "plus", "Row", "Add row"),
                 )
                 .clicked()
             {
@@ -197,7 +203,7 @@ impl Sheet {
             if ui
                 .add_enabled(
                     (cols + 1) * self.rows.len() <= MAX_CELLS,
-                    egui::Button::new("+ Column"),
+                    icon_button(ui, icons, "plus", "Column", "Add column"),
                 )
                 .clicked()
             {
@@ -210,7 +216,10 @@ impl Sheet {
                 self.focus = true;
             }
             if ui
-                .add_enabled(self.current.0 > 0, egui::Button::new("− Row"))
+                .add_enabled(
+                    self.current.0 > 0,
+                    icon_button(ui, icons, "minus", "Row", "Remove row"),
+                )
                 .clicked()
             {
                 self.rows.remove(self.current.0);
@@ -219,7 +228,10 @@ impl Sheet {
                 self.focus = true;
             }
             if ui
-                .add_enabled(self.align.len() > 1, egui::Button::new("− Column"))
+                .add_enabled(
+                    self.align.len() > 1,
+                    icon_button(ui, icons, "minus", "Column", "Remove column"),
+                )
                 .clicked()
             {
                 self.align.remove(self.current.1);
@@ -351,6 +363,7 @@ mod tests {
         assert!(Sheet::typed(&format!("{text} |"), text.len() + 1, false).is_some());
         let mut sheet = Sheet::typed(&text, text.len(), true).unwrap();
         let math = Default::default();
+        let mut icons = Icons::new();
         for (key, position) in [
             (None, (1, 0)),
             (Some(Key::Tab), (1, 1)),
@@ -366,13 +379,13 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            ctx.run_ui(raw, |ui| sheet.show(ui, &mut text, &math))
+            ctx.run_ui(raw, |ui| sheet.show(ui, &mut text, &math, &mut icons))
                 .textures_delta
                 .clear();
             assert_eq!(sheet.current, position);
             let mut input = egui::RawInput::default();
             input.events.push(egui::Event::Text("x".into()));
-            ctx.run_ui(input, |ui| sheet.show(ui, &mut text, &math))
+            ctx.run_ui(input, |ui| sheet.show(ui, &mut text, &math, &mut icons))
                 .textures_delta
                 .clear();
             assert_eq!(sheet.rows[position.0][position.1], "x");
@@ -414,7 +427,7 @@ impl BigThoughts {
                 180.,
                 (sheet.align.len() as f32 * 240. + 40.).clamp(360., 880.),
             ));
-            sheet.show(ui, &mut d.text, &self.math);
+            sheet.show(ui, &mut d.text, &self.math, &mut self.icons);
             ui.separator();
             modal_actions(ui, |ui| {
                 done = ui.button("Done").clicked();

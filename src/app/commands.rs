@@ -377,9 +377,9 @@ impl BigThoughts {
         });
         egui::Panel::bottom("slides").show(ui, |ui| {
             ui.horizontal(|ui| {
-                prev |= ui.button("←").clicked();
+                prev |= tool(ui, &mut self.icons, "arrow-left", "Previous", false, 30.);
                 ui.label(format!("{} / {}", s.page + 1, s.steps.len()));
-                next |= ui.button("→").clicked();
+                next |= tool(ui, &mut self.icons, "arrow-right", "Next", false, 30.);
                 stop |= ui.button("End").clicked();
             });
         });

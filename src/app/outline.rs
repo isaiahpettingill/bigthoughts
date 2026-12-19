@@ -109,13 +109,15 @@ impl BigThoughts {
                         .get(i + 1)
                         .is_some_and(|n| n.depth > t.depth);
                     if has {
-                        if ui
-                            .small_button(
-                                egui::RichText::new(if t.folded() { "+" } else { "−" })
-                                    .color(color),
-                            )
-                            .clicked()
-                        {
+                        let (icon, label) = if t.folded() {
+                            ("plus", "Expand")
+                        } else {
+                            ("minus", "Collapse")
+                        };
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(18.), Sense::click());
+                        paint_icon(&mut self.icons, ui.painter(), icon, rect, color);
+                        if response.on_hover_text(label).clicked() {
                             fold = Some(i);
                         }
                     } else {

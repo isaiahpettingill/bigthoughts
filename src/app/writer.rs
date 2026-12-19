@@ -736,7 +736,9 @@ impl Writer {
                         if self.active == Some(i)
                             && let Some(sheet) = &mut self.table
                         {
-                            ui.push_id(i, |ui| sheet.show(ui, &mut self.parts[i], &self.math));
+                            ui.push_id(i, |ui| {
+                                sheet.show(ui, &mut self.parts[i], &self.math, icons)
+                            });
                         } else if self.active == Some(i) {
                             let id = self.field(i);
                             let before = self.parts[i].len();
