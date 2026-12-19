@@ -10,6 +10,7 @@ mod formula;
 mod git;
 mod import;
 mod inline;
+mod interactive;
 mod itmz;
 mod map_font;
 mod markup;

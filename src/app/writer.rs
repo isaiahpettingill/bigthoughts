@@ -221,6 +221,115 @@ pub(super) fn styled_job(
     job
 }
 
+// A standalone, completed fence owns its controls. Do not install a click-to-edit
+// handler over its sliders, and do not execute an unfinished fence.
+fn interactive_body(source: &str) -> Option<String> {
+    let source = source.trim();
+    let first = source.lines().next()?;
+    let ch = first.chars().next()?;
+    if !matches!(ch, '`' | '~') {
+        return None;
+    }
+    let n = first.chars().take_while(|c| *c == ch).count();
+    if n < 3 || first[n..].trim() != "interactive-typst" {
+        return None;
+    }
+    let last = source.lines().last()?.trim();
+    if last.len() < n || !last.chars().all(|c| c == ch) {
+        return None;
+    }
+    let mut fences = crate::drawing::fenced(source);
+    if fences.len() != 1 {
+        return None;
+    }
+    let (range, kind, body) = fences.pop()?;
+    (kind == crate::drawing::Kind::InteractiveTypst
+        && source[..range.start].trim().is_empty()
+        && source[range.end..].trim().is_empty())
+        .then_some(body)
+}
+
+#[derive(Clone)]
+struct InteractiveState {
+    values: Vec<f64>,
+    submitted: Option<Vec<f64>>,
+    displayed: Option<Vec<f64>>,
+}
+
+fn interactive_preview(ui: &mut Ui, drawings: &drawings::Cache, body: &str, id: egui::Id) {
+    use crate::drawing::Kind;
+    let block = match crate::interactive::Block::parse(body) {
+        Ok(block) => block,
+        Err(error) => {
+            ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
+            return;
+        }
+    };
+    let mut state = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<InteractiveState>(id))
+        .unwrap_or_else(|| InteractiveState {
+            values: block.defaults(),
+            submitted: None,
+            displayed: None,
+        });
+    ui.push_id(id, |ui| {
+        for (slider, value) in block.sliders.iter().zip(&mut state.values) {
+            ui.add(
+                egui::Slider::new(value, slider.min..=slider.max)
+                    .step_by(slider.step)
+                    .text(&slider.name),
+            );
+        }
+        if ui.small_button("Reset parameters").clicked() {
+            state.values = block.defaults();
+        }
+    });
+
+    // Submit at most one outstanding value set per block. Slider movements
+    // during compilation coalesce into the next request, not a queue of frames.
+    let submitted = state.submitted.clone().unwrap_or_else(|| state.values.clone());
+    state.submitted = Some(submitted.clone());
+    let input = |values: &[f64]| block.typst_source(values);
+    let preview = match input(&submitted) {
+        Ok(source) => drawings.get(ui.ctx(), Kind::Typst, &source),
+        Err(error) => drawings::Preview::Error(error),
+    };
+    let mut display = preview.clone();
+    let pending = matches!(&preview, drawings::Preview::Pending);
+    if pending {
+        if let Some(values) = &state.displayed
+            && let Ok(source) = input(values)
+        {
+            display = drawings.get(ui.ctx(), Kind::Typst, &source);
+        }
+    } else {
+        if matches!(&preview, drawings::Preview::Ready(..)) {
+            state.displayed = Some(submitted.clone());
+        }
+        if submitted != state.values {
+            state.submitted = Some(state.values.clone());
+            ui.ctx().request_repaint();
+        }
+    }
+    match display {
+        drawings::Preview::Ready(texture, natural) => {
+            let size = crate::drawing::fit(natural, vec2(ui.available_width().min(640.), 380.));
+            ui.add(egui::Image::new((texture.id(), size)));
+        }
+        drawings::Preview::Pending => {
+            ui.spinner();
+        }
+        drawings::Preview::Error(error) => {
+            ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
+        }
+    }
+    if pending || submitted != state.values {
+        ui.weak("Updating preview…");
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(id, state));
+}
+
 pub(super) struct Writer {
     table: Option<table::Sheet>,
     id: String,
@@ -418,6 +527,22 @@ impl Writer {
     }
     fn render(&mut self, ui: &mut Ui, i: usize, drawings: &drawings::Cache) -> Option<String> {
         let source = &self.parts[i];
+        if let Some(body) = interactive_body(source) {
+            // Include the editor session, block position and source hash so
+            // identical blocks are independent and source edits reset controls.
+            let id = egui::Id::unique((
+                "interactive-typst",
+                self.session,
+                i,
+                crate::media::digest(body.as_bytes()),
+            ));
+            interactive_preview(ui, drawings, &body, id);
+            if ui.small_button("Edit visualization").clicked() {
+                let end = end_of_text(source);
+                self.caret(ui.ctx(), i, end);
+            }
+            return None;
+        }
         if let Some(rich) = crate::topic_markdown::parse(source)
             && (rich.has_math() || crate::markup::has(source))
         {
@@ -529,12 +654,14 @@ impl Writer {
                 let pikchr = handler(Kind::Pikchr);
                 let cetz = handler(Kind::CeTz);
                 let typst = handler(Kind::Typst);
+                let interactive_static = handler(Kind::InteractiveTypst);
                 let viewer = CommonMarkViewer::new()
                     .render_math_fn(Some(&render))
                     .render_codeblock_fn("mermaid", Some(&mermaid))
                     .render_codeblock_fn("pikchr", Some(&pikchr))
                     .render_codeblock_fn("cetz", Some(&cetz))
-                    .render_codeblock_fn("typst", Some(&typst));
+                    .render_codeblock_fn("typst", Some(&typst))
+                    .render_codeblock_fn("interactive-typst", Some(&interactive_static));
                 if regions.is_empty() {
                     viewer
                         .show_mut(ui, &mut self.cache, &mut self.parts[i])
@@ -968,6 +1095,16 @@ mod tests {
         assert_eq!(parts.concat(), s);
         assert!(parts.iter().any(|s| s.contains("[ ] a\n- [x] b")));
     }
+    #[test]
+    fn interactive_fence_is_a_single_standalone_editor_region() {
+        let source = "```interactive-typst\n// slider x 0 1 0 0.1\n#x\n```";
+        assert_eq!(blocks(source), vec![source.to_owned()]);
+        assert!(interactive_body(source).unwrap().contains("// slider x"));
+        assert!(interactive_body(&source[..source.len() - 3]).is_none());
+        assert!(interactive_body(&format!("{source}\n\nText")).is_none());
+        assert!(interactive_body(&source.replace("```", "~~~~")).is_some());
+    }
+
     #[test]
     fn pasted_image_becomes_a_portable_markdown_block() {
         let ctx = egui::Context::default();

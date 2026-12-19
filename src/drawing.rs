@@ -22,6 +22,7 @@ pub(crate) enum Kind {
     Pikchr,
     CeTz,
     Typst,
+    InteractiveTypst,
 }
 impl Kind {
     pub fn from_info(info: &str) -> Option<Self> {
@@ -30,6 +31,7 @@ impl Kind {
             "pikchr" => Some(Self::Pikchr),
             "cetz" => Some(Self::CeTz),
             "typst" => Some(Self::Typst),
+            "interactive-typst" => Some(Self::InteractiveTypst),
             _ => None,
         }
     }
@@ -397,7 +399,7 @@ static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|
 // Keep map content in memory only, including drawings from locked documents.
 pub(crate) type Key = (Kind, String, u64);
 pub(crate) fn key(kind: Kind, source: &str) -> Key {
-    let scope = if matches!(kind, Kind::Typst | Kind::CeTz) {
+    let scope = if matches!(kind, Kind::Typst | Kind::CeTz | Kind::InteractiveTypst) {
         crate::preamble::key()
     } else {
         0
@@ -478,6 +480,10 @@ fn render(kind: Kind, source: &str) -> Result<Drawing, String> {
         .rendered()
         .to_owned(),
         Kind::Typst | Kind::CeTz => typst(kind, source)?,
+        Kind::InteractiveTypst => {
+            let block = crate::interactive::Block::parse(source)?;
+            typst(Kind::Typst, &block.typst_source(&block.defaults())?)?
+        }
     };
     if rendered.len() > 4 * 1024 * 1024 {
         return Err("Drawing is too large".into());
@@ -544,6 +550,18 @@ mod tests {
             assert!(image.size[0] > 20.);
         }
     }
+    #[test]
+    fn interactive_typst_has_a_static_default_and_reactive_output() {
+        let source = "// slider a 1 4 2 1\n#rect(width: a * 10pt, height: 10pt)";
+        let default = render(Kind::InteractiveTypst, source).unwrap();
+        let block = crate::interactive::Block::parse(source).unwrap();
+        let changed = render(Kind::Typst, &block.typst_source(&[4.]).unwrap()).unwrap();
+        assert!(changed.size[0] > default.size[0]);
+        let fenced = fenced(&format!("```interactive-typst\n{source}\n```"));
+        assert_eq!(fenced.len(), 1);
+        assert_eq!(fenced[0].1, Kind::InteractiveTypst);
+    }
+
     #[test]
     fn cetz_chart_package_works_offline() {
         let chart = render(Kind::CeTz, "chart.piechart((3, 2, 1))").unwrap();

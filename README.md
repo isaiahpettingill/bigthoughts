@@ -38,6 +38,9 @@ for a canvas body (drawing functions and the `plot` and `chart` modules are
 available), or `typst` for a document snippet with explicit imports. The
 [bundled CeTZ and CeTZ-Plot packages](assets/typst/README.md) work offline.
 
+A prototype `interactive-typst` fence adds numeric slider controls to a Typst
+block in the topic document editor. [Syntax and examples](docs/interactive-typst.md).
+
 ## Editing
 
 **Ctrl+Enter** opens the [topic document editor](docs/screens/document.png). The heading is the topic title and the body is its existing Markdown note. A blank topic shows the first nonempty line of its document, and the document icon opens the full text. Click a line to edit it; Enter renders the completed line. Lists, fenced code, tables and display math stay together. The editor supports headings, emphasis, strikethrough, code, quotes, task lists, tables, links, and inline `$…$` and display `$$…$$` TeX. Source edits the whole note. Done or Escape applies the edits as one map change. Ctrl+S saves without closing the editor. Math is typeset locally with STIX Two Math, without a browser or JavaScript.
