@@ -222,6 +222,7 @@ pub(super) fn styled_job(
 }
 
 pub(super) struct Writer {
+    table: Option<table::Sheet>,
     id: String,
     title: String,
     parts: Vec<String>,
@@ -247,6 +248,11 @@ impl Writer {
             self.separator =
                 self.parts[i].len() - self.parts[i].trim_end_matches(['\n', '\r']).len();
         }
+        self.table = if self.source {
+            None
+        } else {
+            table::Sheet::parse(&self.parts[i])
+        };
         self.active = Some(i);
         self.last_edit = Some(i);
         self.focus = true;
@@ -266,7 +272,7 @@ impl Writer {
     }
     fn navigate(&mut self, ctx: &egui::Context) {
         let Some(i) = self.active else { return };
-        if self.source || !ctx.memory(|m| m.has_focus(self.field(i))) {
+        if self.source || self.table.is_some() || !ctx.memory(|m| m.has_focus(self.field(i))) {
             return;
         }
         let Some(range) = egui::text_edit::TextEditState::load(ctx, self.field(i))
@@ -639,6 +645,7 @@ impl Writer {
                 }
                 ui.separator();
                 if ui.selectable_label(self.source, "Source").clicked() {
+                    self.table = None;
                     self.source = !self.source;
                     let body = self.body();
                     self.parts = if self.source {
@@ -726,8 +733,13 @@ impl Writer {
                     ui.add_space(8.);
                     let mut split = None;
                     for i in 0..self.parts.len() {
-                        if self.active == Some(i) {
+                        if self.active == Some(i)
+                            && let Some(sheet) = &mut self.table
+                        {
+                            ui.push_id(i, |ui| sheet.show(ui, &mut self.parts[i], &self.math));
+                        } else if self.active == Some(i) {
                             let id = self.field(i);
+                            let before = self.parts[i].len();
                             markdown::paste_link(ctx, id, &mut self.parts[i]);
                             let base = egui::TextFormat::simple(
                                 FontId::proportional(16.),
@@ -791,10 +803,21 @@ impl Writer {
                                 self.focus = ctx.cumulative_frame_nr() == self.session;
                                 ctx.request_repaint();
                             }
-                            if entered_line {
+                            if !self.source
+                                && out.response.changed()
+                                && let Some(sheet) = table::Sheet::typed(
+                                    &self.parts[i],
+                                    before,
+                                    ctx.input(|input| input.key_pressed(Key::Enter)),
+                                )
+                            {
+                                self.table = Some(sheet);
+                                ctx.request_repaint();
+                            } else if entered_line {
                                 split = Some((i, suffix));
                             }
                             if out.response.lost_focus()
+                                && self.table.is_none()
                                 && !entering
                                 && !self.source
                                 && !self.parts[i].is_empty()
@@ -844,6 +867,7 @@ impl BigThoughts {
             .map(|n| n.body.as_str())
             .unwrap_or_default();
         self.writer = Some(Writer {
+            table: None,
             id: t.id().into(),
             title: t.title.clone(),
             parts: blocks(body),
@@ -948,6 +972,7 @@ mod tests {
     fn pasted_image_becomes_a_portable_markdown_block() {
         let ctx = egui::Context::default();
         let mut writer = Writer {
+            table: None,
             id: "root".into(),
             title: "Map".into(),
             parts: vec!["Fish text".into()],

@@ -67,15 +67,16 @@ pub struct File {
     etag: String,
 }
 impl File {
+    fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
     fn parse(v: &Value) -> Result<Self> {
         let id = field(v, "id")?;
         let etag = field(v, "etag")?;
-        if etag.trim() == "*"
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || v["labels"]["trashed"] == true
-        {
+        if etag.trim() == "*" || !Self::valid_id(id) || v["labels"]["trashed"] == true {
             return Err("Drive file unavailable".into());
         }
         Ok(Self {
@@ -188,9 +189,12 @@ impl Account {
             token,
         )?)
     }
-    pub fn open(&self, file: &File, password: String) -> Result<Workspace> {
+    pub fn open(&self, id: &str, password: String) -> Result<Workspace> {
+        if !File::valid_id(id) {
+            return Err("Invalid Drive file ID".into());
+        }
         let token = self.token()?;
-        let latest = self.metadata(&file.id, &token)?;
+        let latest = self.metadata(id, &token)?;
         self.download(latest, password, &token)
     }
     fn download(&self, file: File, password: String, token: &str) -> Result<Workspace> {

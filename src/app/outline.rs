@@ -123,7 +123,10 @@ impl BigThoughts {
                         ui.painter().circle_filled(r.center(), 3., color);
                     }
                     if self.outline_active
-                        && let Some(d) = self.draft.as_mut().filter(|d| d.index == i)
+                        && let Some(d) = self
+                            .draft
+                            .as_mut()
+                            .filter(|d| d.index == i && d.table.is_none())
                     {
                         let id = ui.make_persistent_id(("outline", t.id()));
                         let formatted = markdown::prepare_edit(ui.ctx(), id, &mut d.text);

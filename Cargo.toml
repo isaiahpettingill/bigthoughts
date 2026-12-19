@@ -23,6 +23,7 @@ age = { version = "0.11", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 # Vello 0.12.1 with scene-sized geometry buffers (vendor/vello/src/render.rs).
 vello = { path = "vendor/vello", features = ["bump_estimate"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 roxmltree = "0.21"

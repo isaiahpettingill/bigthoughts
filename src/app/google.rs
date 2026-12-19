@@ -51,7 +51,8 @@ pub(super) struct Drive {
     copy_name: String,
     files: Vec<File>,
     next: String,
-    chosen: Option<File>,
+    chosen: Option<String>,
+    recent: Option<(String, String)>,
     error: Option<String>,
     job: Option<mpsc::Receiver<Event>>,
     cancel: Option<Arc<AtomicBool>>,
@@ -122,7 +123,21 @@ impl Drive {
         self.chosen = None;
         self.reload_source = None;
     }
-    fn open_file(&mut self, ctx: &egui::Context, account: Account, file: File, reload: bool) {
+    fn resume_recent(&mut self, ctx: &egui::Context) -> bool {
+        let Some((account, id)) = self.recent.as_ref() else {
+            return false;
+        };
+        let Some(index) = self.accounts.iter().position(|a| a.id == *account) else {
+            self.error = Some("Sign in to the Google Drive account for this map.".into());
+            return true;
+        };
+        self.selected = index;
+        let id = id.clone();
+        self.recent = None;
+        self.open_file(ctx, self.accounts[index].clone(), id, false);
+        true
+    }
+    fn open_file(&mut self, ctx: &egui::Context, account: Account, file: String, reload: bool) {
         let pass = std::mem::take(&mut self.password);
         self.chosen = Some(file.clone());
         self.start(ctx, move |_, _| {
@@ -137,6 +152,16 @@ impl Drive {
     }
 }
 impl BigThoughts {
+    pub(super) fn open_drive_recent(&mut self, account: String, id: String, ctx: &egui::Context) {
+        if self.focus_drive(&account, &id, ctx) {
+            return;
+        }
+        self.drive.back();
+        self.drive.files.clear();
+        self.drive.next.clear();
+        self.drive.recent = Some((account, id));
+        self.browse_drive(ctx);
+    }
     pub(super) fn configure_drive(&mut self, ctx: &egui::Context) {
         self.drive.form = Form::Client;
         self.browse_drive(ctx);
@@ -157,6 +182,9 @@ impl BigThoughts {
         }
         if self.drive.form == Form::Client {
             self.drive.client_id = self.drive.vault.as_ref().unwrap().client_id().into();
+            return;
+        }
+        if self.drive.job.is_none() && self.drive.resume_recent(ctx) {
             return;
         }
         if self.drive.job.is_none() && !self.drive.accounts.is_empty() {
@@ -229,7 +257,9 @@ impl BigThoughts {
                             }
                             self.drive.back();
                             self.drive.query.clear();
-                            self.drive.list(ctx, false);
+                            if !self.drive.resume_recent(ctx) {
+                                self.drive.list(ctx, false);
+                            }
                         }
                         Ok(Output::Files(files, next)) => {
                             self.drive.files.extend(files);
@@ -610,7 +640,7 @@ impl BigThoughts {
                                     d.accounts.iter().find(|a| a.id == b.account).cloned()
                             {
                                 d.reload_source = Some((self.work.path.clone(), b.generation));
-                                d.open_file(ctx, a, b.file.clone(), true);
+                                d.open_file(ctx, a, b.file.id.clone(), true);
                             }
                         }
                         _ => {}
@@ -710,6 +740,9 @@ impl BigThoughts {
             d.open = false;
             d.back();
         }
+        if !d.open {
+            d.recent = None;
+        }
         if pick_config {
             #[cfg(target_os = "android")]
             self.request_document(9);
@@ -728,7 +761,8 @@ impl BigThoughts {
             if self.focus_drive(&account.id, &file.id, ctx) {
                 self.drive.open = false;
             } else {
-                self.drive.open_file(ctx, account, file, false);
+                self.drive.recent = None;
+                self.drive.open_file(ctx, account, file.id, false);
             }
         }
         if let Some(id) = forget {

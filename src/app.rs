@@ -60,6 +60,7 @@ enum Action {
     Quit,
 }
 struct Draft {
+    table: Option<table::Sheet>,
     index: usize,
     text: String,
     begin: bool,
@@ -504,10 +505,10 @@ mod google;
 mod keys;
 mod levels;
 mod outline;
-#[cfg(not(target_os = "android"))]
 mod recent;
 mod settings;
 mod structure;
+mod table;
 mod tabs;
 mod tasks;
 mod themes;
@@ -535,7 +536,6 @@ pub struct BigThoughts {
     updater: update::Updater,
     #[cfg(not(target_os = "android"))]
     autosave: autosave::Autosave,
-    #[cfg(not(target_os = "android"))]
     recent: recent::Recent,
     tools: tools::Tools,
     touch_menu: Option<touch::Menu>,
@@ -611,7 +611,6 @@ impl BigThoughts {
         let startup = std::env::args_os().nth(1).map(PathBuf::from);
         let new_map_window = startup.as_deref() == Some(Path::new("--new-map-window"));
         let new_window = new_map_window || startup.as_deref() == Some(Path::new("--new-window"));
-        #[cfg(not(target_os = "android"))]
         let recent = recent::Recent::load();
         let work = Workspace::fresh(Document::new()).expect("working folder");
         #[cfg(not(target_os = "android"))]
@@ -669,7 +668,6 @@ impl BigThoughts {
             updater: Default::default(),
             #[cfg(not(target_os = "android"))]
             autosave: autosave::Autosave::load(),
-            #[cfg(not(target_os = "android"))]
             recent,
             tools: Default::default(),
             touch_menu: None,
@@ -922,6 +920,9 @@ impl BigThoughts {
                 if !self.mark_tab_active(ctx) {
                     return;
                 }
+                if let Some(binding) = &work.drive {
+                    self.recent.drive(binding);
+                }
                 self.notice = work.notice.take().filter(|s| !s.is_empty());
                 self.work = work;
                 self.refresh_tab_path();
@@ -969,6 +970,7 @@ impl BigThoughts {
         self.reveal = true;
         self.draft = Some(Draft {
             index: self.selected,
+            table: table::Sheet::parse(&self.work.doc.topics[self.selected].title),
             text: self.work.doc.topics[self.selected].title.clone(),
             begin: true,
             created: false,
@@ -993,6 +995,7 @@ impl BigThoughts {
         self.selected = self.work.doc.insert(at, depth, "");
         self.new_branch_side(i, at);
         self.draft = Some(Draft {
+            table: None,
             index: at,
             text: String::new(),
             begin: true,
@@ -1370,6 +1373,7 @@ impl BigThoughts {
             {
                 self.edit();
                 if let Some(d) = &mut self.draft {
+                    d.table = table::Sheet::parse(&text);
                     d.text = text;
                     self.layout_cache = None;
                 }
@@ -1939,7 +1943,6 @@ impl BigThoughts {
             ui.close();
             self.pick(&ctx, true);
         }
-        #[cfg(not(target_os = "android"))]
         self.recent_menu(ui);
         ui.separator();
         if ui
@@ -2270,7 +2273,7 @@ impl BigThoughts {
             } else if self.work.dirty {
                 "Pending"
             } else {
-                "Drive ✓"
+                "Drive synced"
             }
         } else if self.work.dirty || self.work.unsaved {
             "Unsaved"
@@ -3097,7 +3100,10 @@ impl BigThoughts {
                 std::sync::Arc::new(Layout::with_measurements(
                     &self.work.doc,
                     self.focus,
-                    self.draft.as_ref().map(|d| (d.index, d.text.as_str())),
+                    self.draft
+                        .as_ref()
+                        .filter(|d| d.table.is_none())
+                        .map(|d| (d.index, d.text.as_str())),
                     None,
                     self.fonts.current.as_ref(),
                     Some(&|topic, text, font, style| {
@@ -3481,7 +3487,10 @@ impl BigThoughts {
                 continue;
             }
             let t = self.work.doc.topics[n.i].clone();
-            let editing = self.draft.as_ref().is_some_and(|d| d.index == n.i)
+            let editing = self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.index == n.i && d.table.is_none())
                 && (!self.outline_active || self.dock != Some(Dock::Outline));
             let c = if let Some(ink) = canvas::themed_color(&self.work.doc, "ink") {
                 ink
@@ -4096,7 +4105,7 @@ impl BigThoughts {
             });
         }
         if (!self.outline_active || self.dock != Some(Dock::Outline))
-            && let Some(d) = &mut self.draft
+            && let Some(d) = self.draft.as_mut().filter(|d| d.table.is_none())
             && let Some(n) = layout.nodes.iter().find(|n| n.i == d.index)
         {
             let node = self.view.rect(r, n.rect);
@@ -4127,6 +4136,7 @@ impl BigThoughts {
                 egui::text_edit::TextEditState::default().store(&ctx, id);
             }
             let family = topic_font(&self.work.doc, &self.work.doc.topics[d.index], &font_family);
+            let before = d.text.len();
             let formatted = markdown::prepare_edit(&ctx, id, &mut d.text);
             let base = egui::TextFormat::simple(FontId::new(font, family), ink);
             let cursor = math_edit::cursor(&ctx, id);
@@ -4178,7 +4188,13 @@ impl BigThoughts {
                 self.layout_cache = None;
                 ctx.request_repaint();
             }
-            if d.begin {
+            if (edit.changed() || enter && !d.begin)
+                && let Some(sheet) =
+                    table::Sheet::typed(&d.text, before, ctx.input(|i| i.key_pressed(Key::Enter)))
+            {
+                d.table = Some(sheet);
+                edit.surrender_focus();
+            } else if d.begin {
                 edit.request_focus();
                 d.begin = false;
             } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -4302,10 +4318,11 @@ impl eframe::App for BigThoughts {
         let updating = self.updater.prompt();
         #[cfg(target_os = "android")]
         let updating = false;
-        if !updating && !self.fonts.open && !self.drive.open {
+        if !updating && !self.fonts.open && !self.drive.open && !self.editing_table() {
             self.shortcuts(&ctx);
         }
         if !self.fonts.open
+            && !self.editing_table()
             && self.writer.is_none()
             && self.tools.open.is_none()
             && !updating
@@ -4415,6 +4432,8 @@ impl eframe::App for BigThoughts {
             self.overlay_ui(&ctx);
         } else if self.writer.is_some() {
             self.writer_dialog(&ctx);
+        } else if self.editing_table() && self.pending.is_none() && self.notice.is_none() {
+            self.table_dialog(&ctx);
         } else if self.keys.open {
             self.keys.dialog(&ctx);
         } else if let Some(msg) = self.notice.clone() {

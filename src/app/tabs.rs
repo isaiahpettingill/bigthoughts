@@ -205,6 +205,9 @@ impl BigThoughts {
         });
         if let Some(i) = index {
             self.select_tab(i, ctx);
+            if let Some(binding) = &self.work.drive {
+                self.recent.drive(binding);
+            }
             true
         } else {
             false
@@ -518,8 +521,7 @@ impl BigThoughts {
     pub(super) fn landing(&mut self, ui: &mut Ui) {
         let mut new = false;
         let mut open = false;
-        #[allow(unused_mut)]
-        let mut selected: Option<PathBuf> = None;
+        let mut selected = None;
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0., ui.visuals().panel_fill);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -548,19 +550,18 @@ impl BigThoughts {
                 if ui.add(button("Google Drive…")).clicked() {
                     self.browse_drive(ui.ctx());
                 }
-                #[cfg(not(target_os = "android"))]
-                if !self.recent.paths().is_empty() {
+                if !self.recent.entries().is_empty() {
                     ui.add_space(12.);
                     ui.strong("Recent maps");
-                    for path in self.recent.paths().iter().take(5) {
-                        if ui
-                            .add(egui::Button::new(path_label(path)).truncate())
-                            .on_hover_text(path.to_string_lossy())
-                            .clicked()
-                        {
-                            selected = Some(path.clone());
-                        }
-                    }
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for entry in self.recent.entries().iter().take(5) {
+                                if entry.button(ui) {
+                                    selected = Some(entry.clone());
+                                }
+                            }
+                        });
                 }
             });
         });
@@ -568,8 +569,8 @@ impl BigThoughts {
             self.new_map(ui.ctx());
         } else if open {
             self.pick(ui.ctx(), false);
-        } else if let Some(path) = selected {
-            self.open_map_tab(path, ui.ctx());
+        } else if let Some(entry) = selected {
+            self.open_recent(entry, ui.ctx());
         }
     }
     #[cfg(not(target_os = "android"))]

@@ -218,6 +218,7 @@ impl BigThoughts {
             "Insert parent" => {
                 insert_parent(d, i);
                 self.draft = Some(Draft {
+                    table: None,
                     index: i,
                     text: String::new(),
                     begin: true,
@@ -254,6 +255,7 @@ impl BigThoughts {
                     t.fields.insert("style".into(), json!({"shape":"rounded"}));
                     self.selected = at;
                     self.draft = Some(Draft {
+                        table: None,
                         index: at,
                         text: String::new(),
                         begin: true,
