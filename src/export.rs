@@ -456,29 +456,49 @@ fn svg(
                     Block::Line(line) => {
                         let size = font * line.scale();
                         let x = body.left() + line.inset(font);
-                        if let Some(marker) = line.marker {
-                            use crate::topic_markdown::Marker;
-                            let mark = match marker {
-                                Marker::Bullet => "•".to_string(),
-                                Marker::Quote => "│".into(),
-                                Marker::Number(n) => format!("{n}."),
-                                Marker::Task { checked, .. } => {
-                                    if checked { "☑" } else { "☐" }.into()
-                                }
-                            };
-                            let _ = write!(
-                                s,
-                                r#"<text x="{}" y="{}" text-anchor="end" font-family="{family}" font-size="{size}" fill="{text_color}">{mark}</text>"#,
-                                x - 0.35 * font,
-                                top + size
-                            );
+                        use crate::topic_markdown::Marker;
+                        let cx = x - 0.7 * font;
+                        let cy = top + 0.62 * size;
+                        match line.marker {
+                            Some(Marker::Bullet) => {
+                                let _ = write!(
+                                    s,
+                                    r#"<circle cx="{cx}" cy="{cy}" r="{}" fill="{text_color}"/>"#,
+                                    size * 0.14
+                                );
+                            }
+                            Some(Marker::Quote) => {
+                                let _ = write!(
+                                    s,
+                                    r#"<path d="M{cx} {top}v{size}" stroke="{text_color}"/>"#
+                                );
+                            }
+                            Some(Marker::Number(n)) => {
+                                let _ = write!(
+                                    s,
+                                    r#"<text x="{}" y="{}" text-anchor="end" font-family="{family}" font-size="{size}" fill="{text_color}">{n}.</text>"#,
+                                    x - 0.35 * font,
+                                    top + size
+                                );
+                            }
+                            Some(Marker::Task { checked, .. }) => {
+                                let tick = if checked { "M-3 0 L-1 2 L3 -2" } else { "" };
+                                let _ = write!(
+                                    s,
+                                    r#"<path transform="translate({cx} {cy}) scale({})" d="M-5 -5h10v10h-10z {tick}" stroke="{text_color}" fill="none"/>"#,
+                                    size * 0.082
+                                );
+                            }
+                            None => {}
                         }
                         if line.spans.iter().any(|span| span.math.is_some())
-                            && let Some(lines) = crate::formula::typeset_spans(
+                            && let Some(lines) = crate::formula::typeset_shaped(
                                 line.spans.iter().cloned(),
                                 size,
                                 (body.right() - x).max(20.),
                                 metrics.as_ref(),
+                                None,
+                                eframe::egui::Align::LEFT,
                             )
                         {
                             paint_runs(
@@ -537,12 +557,20 @@ fn svg(
                         for (index, row) in table.rows.into_iter().enumerate() {
                             let cells: Vec<_> = row
                                 .into_iter()
-                                .map(|cell| {
-                                    crate::formula::typeset_spans(
+                                .zip(&table.align)
+                                .map(|(cell, align)| {
+                                    use eframe::egui::Align;
+                                    crate::formula::typeset_shaped(
                                         cell,
                                         font,
                                         width,
                                         metrics.as_ref(),
+                                        None,
+                                        match align {
+                                            Alignment::Right => Align::RIGHT,
+                                            Alignment::Center => Align::Center,
+                                            _ => Align::LEFT,
+                                        },
                                     )
                                 })
                                 .collect();

@@ -180,6 +180,7 @@ fn size(
     rich: Option<&crate::topic_markdown::Rich<'_>>,
     face: Option<&crate::map_font::Metrics<'_>>,
     drawing: Option<&crate::topic_markdown::DrawingMeasure<'_>>,
+    text_width: Option<&crate::formula::TextWidth<'_>>,
 ) -> (Vec2, Option<f32>) {
     let image = image_size(t);
     let root = t.depth == 0;
@@ -244,7 +245,7 @@ fn size(
         .sum::<f32>()
         .min(256.);
     let height = if let Some(rich) = rich {
-        (height as f32).max(rich.height(tw, font, face, drawing) + 22.)
+        (height as f32).max(rich.height_measured(tw, font, face, drawing, text_width) + 22.)
     } else if let Some(l) = formula {
         (height as f32).max(l.size.y + 16.)
     } else {
@@ -469,6 +470,10 @@ impl Layout {
             } else {
                 crate::topic_markdown::parse(&t.title)
             };
+            let measure = text_width.map(|width| move |s: &str, f, st| width(t, s, f, st));
+            let measure = measure
+                .as_ref()
+                .map(|m| m as &crate::formula::TextWidth<'_>);
             // Rich Markdown owns the block geometry and typesets each line/cell.
             let formula = if rich.is_some() || editing {
                 None
@@ -477,14 +482,8 @@ impl Layout {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(220.)
                     .clamp(48., 1200.) as f32;
-                if let Some(text_width) = text_width {
-                    crate::formula::typeset_measured(
-                        title,
-                        text_size(doc, t),
-                        width,
-                        face,
-                        Some(&|s, f, st| text_width(t, s, f, st)),
-                    )
+                if measure.is_some() {
+                    crate::formula::typeset_measured(title, text_size(doc, t), width, face, measure)
                 } else {
                     crate::formula::typeset(title, text_size(doc, t), width, face)
                 }
@@ -497,6 +496,7 @@ impl Layout {
                 rich.as_ref(),
                 face,
                 drawing,
+                measure,
             );
             let size = geometry::outer(size, shape(doc, t));
             let rect = Rect::from_center_size(Pos2::ZERO, size);

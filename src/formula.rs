@@ -1,5 +1,5 @@
 use crate::inline;
-use eframe::egui::{Vec2, vec2};
+use eframe::egui::{Align, Vec2, vec2};
 use latex_rust::{MathFont, SvgOptions};
 use std::{
     cell::RefCell,
@@ -289,16 +289,15 @@ pub(crate) fn typeset_measured(
     if !source.contains(['$', '\\', '%']) {
         return None;
     }
-    typeset_shaped(inline::spans(source), font, width, face, measure)
-}
-
-pub(crate) fn typeset_spans<'a>(
-    spans: impl IntoIterator<Item = inline::Span<'a>>,
-    font: f32,
-    width: f32,
-    face: Option<&crate::map_font::Metrics<'_>>,
-) -> Option<LineBox> {
-    shape(spans, font, width, face, None, false)
+    shape(
+        inline::spans(source),
+        font,
+        width,
+        face,
+        measure,
+        Align::Center,
+        true,
+    )
 }
 
 pub(crate) fn typeset_shaped<'a>(
@@ -307,8 +306,9 @@ pub(crate) fn typeset_shaped<'a>(
     width: f32,
     face: Option<&crate::map_font::Metrics<'_>>,
     measure: Option<&TextWidth<'_>>,
+    align: Align,
 ) -> Option<LineBox> {
-    shape(spans, font, width, face, measure, true)
+    shape(spans, font, width, face, measure, align, false)
 }
 // A rich table also needs baseline boxes for cells with only prose.
 fn shape<'a>(
@@ -317,6 +317,7 @@ fn shape<'a>(
     width: f32,
     face: Option<&crate::map_font::Metrics<'_>>,
     measure: Option<&TextWidth<'_>>,
+    align: Align,
     require_math: bool,
 ) -> Option<LineBox> {
     let text_width = |text: &str, style: inline::Style| {
@@ -457,13 +458,23 @@ fn shape<'a>(
         rows.push((start, runs.len(), x, h));
     }
     let mut y = 0.;
-    let mut widest = 0_f32;
+    let widest = rows.iter().map(|row| row.2).fold(0_f32, f32::max);
     for (first, last, w, height) in rows {
-        widest = widest.max(w);
         let line = &mut runs[first..last];
+        // Run offsets are relative to the block center. Align each wrapped
+        // row, not just the outer box, so list items keep a hanging indent.
+        let left = if line.len() == 1 && line[0].math == Some(false) {
+            -w / 2.
+        } else {
+            match align {
+                Align::LEFT => -widest / 2.,
+                Align::Center => -w / 2.,
+                Align::RIGHT => widest / 2. - w,
+            }
+        };
         if line.len() <= 1 {
             for run in line {
-                run.offset += vec2((run.size.x - w) / 2., y + height / 2.);
+                run.offset += vec2(left + run.size.x / 2., y + height / 2.);
             }
             y += height;
             continue;
@@ -483,7 +494,7 @@ fn shape<'a>(
         let baseline = y + (height - above - below) / 2. + above;
         for run in line {
             run.offset += vec2(
-                (run.size.x - w) / 2.,
+                left + run.size.x / 2.,
                 baseline - ascent(run) + run.size.y / 2.,
             );
         }

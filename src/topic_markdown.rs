@@ -295,10 +295,26 @@ impl Rich<'_> {
         metrics: Option<&crate::map_font::Metrics<'_>>,
         drawing: Option<&DrawingMeasure<'_>>,
     ) -> f32 {
+        self.height_measured(width, font, metrics, drawing, None)
+    }
+    pub fn height_measured(
+        &self,
+        width: f32,
+        font: f32,
+        metrics: Option<&crate::map_font::Metrics<'_>>,
+        drawing: Option<&DrawingMeasure<'_>>,
+        measure: Option<&crate::formula::TextWidth<'_>>,
+    ) -> f32 {
         let rows = |spans: &[Span<'_>], width: f32, font: f32| {
             if spans.iter().any(|s| s.math.is_some())
-                && let Some(box_) =
-                    crate::formula::typeset_spans(spans.iter().cloned(), font, width, metrics)
+                && let Some(box_) = crate::formula::typeset_shaped(
+                    spans.iter().cloned(),
+                    font,
+                    width,
+                    metrics,
+                    measure,
+                    eframe::egui::Align::LEFT,
+                )
             {
                 return box_.size.y;
             }

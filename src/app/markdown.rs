@@ -12,6 +12,7 @@ enum Paint {
     Line([Pos2; 2]),
     Fill(Rect),
     Check(Rect, bool, usize),
+    Bullet(Pos2, f32),
     Formula(Rect, egui::TextureHandle, Option<Arc<str>>),
     Drawing(Rect, drawings::Preview),
 }
@@ -57,6 +58,7 @@ impl TopicStyle<'_> {
                 width,
                 None,
                 Some(&|s, _, st| p.layout_job(math_text_job(s, format(st, false))).size().x),
+                align,
             )
         {
             let left = match align {
@@ -133,14 +135,16 @@ impl TopicStyle<'_> {
                             items.push(Paint::Check(rect, checked, byte));
                         }
                         Some(Marker::Quote) => {}
-                        Some(marker) => {
-                            let text = match marker {
-                                Marker::Bullet => "•".into(),
-                                Marker::Number(n) => format!("{n}."),
-                                _ => unreachable!(),
-                            };
+                        Some(Marker::Bullet) => {
+                            // List markers are geometry, independent of the topic font.
+                            items.push(Paint::Bullet(
+                                pos2((inset - 0.7 * font).max(size * 0.15), y + size * 0.62),
+                                size * 0.14,
+                            ));
+                        }
+                        Some(Marker::Number(n)) => {
                             let gal = p.layout_no_wrap(
-                                text,
+                                format!("{n}."),
                                 FontId::new(size, self.family.clone()),
                                 self.color,
                             );
@@ -301,6 +305,9 @@ impl TopicStyle<'_> {
                 }
                 Paint::Fill(rect) => {
                     p.rect_filled(rect.translate(origin), 0., self.color.gamma_multiply(0.09));
+                }
+                Paint::Bullet(center, radius) => {
+                    p.circle_filled(center + origin, radius, self.color);
                 }
                 Paint::Check(rect, checked, byte) => {
                     let rect = rect.translate(origin);
@@ -491,6 +498,85 @@ pub(super) fn format_edit(ctx: &egui::Context, id: egui::Id, text: &mut String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn statistics_list_paints_four_bullets_and_equations() {
+        let source = r"An important distinction in mathematical statistics:
+- \(X_i\): a random variable.
+- \(x_i\): an observed value of that random variable.
+- \(\bar X\): a random variable that represents the sample mean.
+- \(\bar x\): the calculated sample mean from a particular sample.
+The capitalized sample mean has a probability distribution. The observed sample mean is a number.";
+        let mut doc = Document::new();
+        doc.topics[0].title = source.into();
+        let ctx = egui::Context::default();
+        let math = writer::MathCache::default();
+        let mut body = Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let style = TopicStyle {
+                doc: &doc,
+                topic: &doc.topics[0],
+                family: &egui::FontFamily::Proportional,
+                bold_weight: None,
+                color: Color32::BLACK,
+            };
+            let rich = crate::topic_markdown::parse(&doc.topics[0].title).unwrap();
+            let height = rich.height_measured(
+                270.,
+                16.,
+                None,
+                None,
+                Some(&|s, f, _| {
+                    ui.painter()
+                        .layout_job(math_text_job(
+                            s,
+                            egui::TextFormat::simple(FontId::proportional(f), Color32::BLACK),
+                        ))
+                        .size()
+                        .x
+                }),
+            );
+            body = Rect::from_min_size(pos2(10., 10.), vec2(270., height));
+            style.paint(
+                ui.painter(),
+                rich,
+                body,
+                16.,
+                None,
+                &math,
+                &drawings::Cache::default(),
+            );
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Circle(_)))
+                .count(),
+            4
+        );
+        let images: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images.len(), 4);
+        assert!(
+            images
+                .iter()
+                .all(|r| (r.left() - body.left() - 1.4 * 16.).abs() < 1.)
+        );
+        for item in &output.shapes {
+            let bounds = item.shape.visual_bounding_rect();
+            assert!(
+                body.expand(4.).contains_rect(bounds),
+                "{bounds:?} outside {body:?}"
+            );
+        }
+    }
     #[test]
     fn formatting_toggles_around_a_unicode_selection() {
         let mut text = "A café".to_owned();
