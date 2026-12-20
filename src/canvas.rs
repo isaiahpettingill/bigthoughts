@@ -412,12 +412,13 @@ impl Layout {
             if filter.as_ref().is_some_and(|v| !v[i]) || hidden.is_some_and(|depth| d > depth) {
                 continue;
             }
-            hidden = if reveal.is_none()
-                && t.folded()
-                && !doc
-                    .style
-                    .get("filter")
-                    .is_some_and(|v| v["query"].as_str().is_some_and(|q| !q.trim().is_empty()))
+            hidden = if t.embedded()
+                || (reveal.is_none()
+                    && t.folded()
+                    && !doc
+                        .style
+                        .get("filter")
+                        .is_some_and(|v| v["query"].as_str().is_some_and(|q| !q.trim().is_empty())))
             {
                 Some(d)
             } else {
@@ -498,7 +499,11 @@ impl Layout {
                 drawing,
                 measure,
             );
-            let size = geometry::outer(size, shape(doc, t));
+            let size = if t.embedded() {
+                vec2(690., 335.)
+            } else {
+                geometry::outer(size, shape(doc, t))
+            };
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
             nodes.push(Node {
@@ -507,7 +512,7 @@ impl Layout {
                 rect,
                 side,
                 color,
-                children: has,
+                children: has || t.collection(),
                 preview,
                 formula,
                 rich_title: rich.is_some(),

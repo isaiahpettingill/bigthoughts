@@ -147,7 +147,20 @@ fn svg(
     topic_family: &str,
     web: bool,
 ) -> Result<String> {
-    let d = &w.doc;
+    // Static exports have no scroll viewport. Include every cell using the
+    // collection's map projection rather than exporting only the title.
+    let mut projected;
+    let d = if w.doc.topics.iter().any(|t| t.embedded()) {
+        projected = w.doc.clone();
+        for topic in &mut projected.topics {
+            if topic.embedded() {
+                topic.fields.get_mut("collection").unwrap()["view"] = serde_json::json!("Map");
+            }
+        }
+        &projected
+    } else {
+        &w.doc
+    };
     let face = embedded.map(|f| &f.face);
     let metrics = face.and_then(|f| f.metrics());
     let drawings = std::cell::RefCell::new(HashMap::new());

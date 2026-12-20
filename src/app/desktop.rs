@@ -62,37 +62,39 @@ impl BigThoughts {
         }
     }
     pub(super) fn git_menu(&mut self, ui: &mut Ui) {
-        if ui
-            .add_enabled(!self.autosave_busy(), egui::Button::new("Create Git map…"))
-            .clicked()
-        {
-            ui.close();
-            self.commit();
-            if let Some(dir) = self
-                .picker
-                .dialog("New Git map · empty folder")
-                .pick_folder()
+        ui.menu_button("Git maps", |ui| {
+            if ui
+                .add_enabled(!self.autosave_busy(), egui::Button::new("Create Git map…"))
+                .clicked()
             {
-                self.store_view();
-                match git::init(&dir).and_then(|_| {
-                    self.work.create_git_map(&dir)?;
-                    self.recent.remember(self.work.destination());
-                    git::commit(&dir)
-                }) {
-                    Ok(()) => {
-                        self.autosave.rearm();
-                        self.sync.status = "Committed".into();
+                ui.close();
+                self.commit();
+                if let Some(dir) = self
+                    .picker
+                    .dialog("New Git map · empty folder")
+                    .pick_folder()
+                {
+                    self.store_view();
+                    match git::init(&dir).and_then(|_| {
+                        self.work.create_git_map(&dir)?;
+                        self.recent.remember(self.work.destination());
+                        git::commit(&dir)
+                    }) {
+                        Ok(()) => {
+                            self.autosave.rearm();
+                            self.sync.status = "Committed".into();
+                        }
+                        Err(e) => self.notice = Some(e),
                     }
-                    Err(e) => self.notice = Some(e),
                 }
             }
-        }
-        if ui.button("Open Git map…").clicked() {
-            ui.close();
-            if let Some(dir) = self.picker.dialog("Open Git map").pick_folder() {
-                self.action(Action::Open(dir.join(crate::project::RECORDS)), ui.ctx());
+            if ui.button("Open Git map…").clicked() {
+                ui.close();
+                if let Some(dir) = self.picker.dialog("Open Git map").pick_folder() {
+                    self.action(Action::Open(dir.join(crate::project::RECORDS)), ui.ctx());
+                }
             }
-        }
+        });
         let in_repo = self.work.drive.is_none()
             && !self.work.unsaved
             && git::in_worktree(self.work.destination());
@@ -135,21 +137,23 @@ impl BigThoughts {
                 .is_some_and(|p| p.join(".git").is_dir());
         ui.separator();
         ui.add_enabled_ui(enabled, |ui| {
-            if ui.button("Connect origin…").clicked() {
-                ui.close();
-                self.sync.remote = Some(String::new());
-            }
-            if ui.button("History…").clicked() {
-                ui.close();
-                self.commit();
-                match git::history(self.work.path.parent().unwrap()) {
-                    Ok(rows) => {
-                        self.sync.versions = Some(rows);
-                        self.sync.preview = None;
-                    }
-                    Err(e) => self.notice = Some(e),
+            ui.menu_button("Repository", |ui| {
+                if ui.button("Connect origin…").clicked() {
+                    ui.close();
+                    self.sync.remote = Some(String::new());
                 }
-            }
+                if ui.button("History…").clicked() {
+                    ui.close();
+                    self.commit();
+                    match git::history(self.work.path.parent().unwrap()) {
+                        Ok(rows) => {
+                            self.sync.versions = Some(rows);
+                            self.sync.preview = None;
+                        }
+                        Err(e) => self.notice = Some(e),
+                    }
+                }
+            });
             if ui
                 .add_enabled(
                     !self.autosave_busy() && !self.sync.busy(),

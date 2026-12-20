@@ -2,6 +2,9 @@ use super::*;
 use vello::kurbo::{Ellipse, Shape};
 
 pub fn shape<'a>(doc: &'a Document, t: &'a Topic) -> &'a str {
+    if t.embedded() {
+        return "rounded";
+    }
     style(doc, t, "shape")
         .and_then(|v| v.as_str())
         .unwrap_or("rounded")

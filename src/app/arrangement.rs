@@ -263,18 +263,20 @@ impl BigThoughts {
             });
             self.view.fit = true;
         }
-        let mut compact = cfg["compact"] == true;
-        if ui.checkbox(&mut compact, "Compact spacing").changed() {
-            self.set_map_style("layout", "compact", json!(compact));
-            self.view.fit = true;
-        }
-        let mut curve = cfg["curve"].as_f64().unwrap_or_default();
-        if ui
-            .add(egui::Slider::new(&mut curve, -1.0..=1.0).text("Curvature"))
-            .changed()
-        {
-            self.set_map_style("layout", "curve", json!(curve));
-        }
+        ui.menu_button("Spacing and curves", |ui| {
+            let mut compact = cfg["compact"] == true;
+            if ui.checkbox(&mut compact, "Compact spacing").changed() {
+                self.set_map_style("layout", "compact", json!(compact));
+                self.view.fit = true;
+            }
+            let mut curve = cfg["curve"].as_f64().unwrap_or_default();
+            if ui
+                .add(egui::Slider::new(&mut curve, -1.0..=1.0).text("Curvature"))
+                .changed()
+            {
+                self.set_map_style("layout", "curve", json!(curve));
+            }
+        });
         ui.menu_button("Reflow", |ui| {
             for (mode, label) in [
                 ("full", "Full"),
@@ -289,8 +291,7 @@ impl BigThoughts {
         });
         if self.has_branch() {
             ui.separator();
-            ui.strong("Branch side");
-            ui.horizontal(|ui| self.branch_side(ui));
+            ui.menu_button("Branch side", |ui| self.branch_side(ui));
         }
     }
     fn reflow(&mut self, mode: &str) {

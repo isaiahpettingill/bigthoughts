@@ -296,6 +296,7 @@ impl BigThoughts {
     }
 
     pub(super) fn reset_active_page(&mut self, ctx: &egui::Context) {
+        self.collection = Default::default();
         self.outline_active = false;
         self.extra.clear();
         self.layout_cache = None;
@@ -422,6 +423,7 @@ impl BigThoughts {
     }
     pub(super) fn start_jump_link(&mut self, hyperlink: bool) {
         self.commit();
+        self.collection.leave_fullscreen();
         self.link_from = None;
         self.tools.bend = None;
         self.drag = None;

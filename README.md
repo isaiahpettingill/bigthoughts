@@ -51,11 +51,12 @@ available), or `typst` for a document snippet with explicit imports. The
 | Copy, cut, paste, duplicate, select all | Ctrl+C/X/V/D/A |
 | Delete, fold | Delete or Backspace, Space |
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
-| Commands, find, export, inspector | Ctrl+K/F/E/I |
+| Child table, sibling table | Ctrl+K, Ctrl+Shift+K |
+| Commands, find, export, inspector | Ctrl+Shift+P, Ctrl+F, Ctrl+E, Ctrl+Alt+I |
 | Fit, actual size, zoom | Ctrl+0, Ctrl+1, Ctrl++/− |
 | Insert parent, delete topic but keep children | Shift+Insert, Ctrl+Delete |
 | Group siblings, summarize sibling range | Ctrl+G, Ctrl+Shift+G |
-| Hyperlink, back, forward | Ctrl+Shift+K, Ctrl+[, Ctrl+] |
+| Hyperlink, back, forward | Ctrl+Alt+K, Ctrl+[, Ctrl+] |
 | Find and replace, fit selection | Ctrl+Alt+F, Ctrl+Shift+0 |
 | Focus, outline, callout, notes pane | Ctrl+., Ctrl+Shift+O, Ctrl+T, Ctrl+Shift+T |
 | Present by topic or branch | F5, Shift+F5; arrows or Space to step, F for full screen, Esc to end |

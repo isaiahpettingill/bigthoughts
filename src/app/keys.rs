@@ -62,7 +62,9 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Move up", Key::ArrowUp, 0),
     ("Move down", Key::ArrowDown, 0),
     ("Shortcuts", Key::F1, 0),
-    ("Command palette", Key::K, 1),
+    ("Child table", Key::K, 1),
+    ("Sibling table", Key::K, 3),
+    ("Command palette", Key::P, 3),
     ("Find", Key::F, 1),
     ("Select all", Key::A, 1),
     ("Duplicate", Key::D, 1),
@@ -102,7 +104,7 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Group", Key::G, 1),
     ("Summary", Key::G, 3),
     ("Find and replace", Key::F, 5),
-    ("Hyperlink", Key::K, 3),
+    ("Hyperlink", Key::K, 5),
     ("Fit selection", Key::Num0, 3),
     ("Back", Key::OpenBracket, 1),
     ("Forward", Key::CloseBracket, 1),
@@ -135,6 +137,12 @@ impl Keys {
             let old_redo =
                 data["Redo"] == json!(["Z", 3]) && data["Redo alternate"] == json!(["Y", 1]);
             for (i, (name, _, _)) in DEFAULTS.iter().enumerate() {
+                if data.get("Child table").is_none()
+                    && ((*name == "Command palette" && data[*name] == json!(["K", 1]))
+                        || (*name == "Hyperlink" && data[*name] == json!(["K", 3])))
+                {
+                    continue;
+                }
                 if *name == "Sibling before"
                     && data.get("Edit document").is_none()
                     && (data[*name] == json!(["Enter", 1]) || data[*name] == json!(["Enter", 2]))

@@ -27,6 +27,16 @@ impl Topic {
     pub fn folded(&self) -> bool {
         self.fields.get("folded") == Some(&Value::Bool(true))
     }
+    pub fn collection(&self) -> bool {
+        self.fields.get("collection").is_some_and(|v| {
+            v["columns"]
+                .as_array()
+                .is_some_and(|cols| (1..=128).contains(&cols.len()))
+        })
+    }
+    pub fn embedded(&self) -> bool {
+        self.collection() && !self.folded() && self.fields["collection"]["view"] != "Map"
+    }
     pub fn attachments(&self) -> impl Iterator<Item = &str> {
         self.fields
             .get("attachments")
@@ -441,11 +451,12 @@ impl Document {
             .unwrap_or(self.topics.len())
     }
     pub fn insert(&mut self, at: usize, depth: usize, title: &str) -> usize {
-        let ids = self.topics.iter().map(|t| t.id().into()).collect();
         // New ideas on two devices must not both become `topic-2`.
         let id = getrandom::u64()
             .map(|n| format!("n{n:016x}"))
-            .unwrap_or_else(|_| unique_id(&ids, title));
+            .unwrap_or_else(|_| {
+                unique_id(&self.topics.iter().map(|t| t.id().into()).collect(), title)
+            });
         let fields = json!({"id":id}).as_object().unwrap().clone();
         self.topics.insert(
             at,

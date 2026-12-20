@@ -70,6 +70,14 @@ pub fn parse(source: &str) -> Option<Rich<'_>> {
     if !candidate && !markup && !source.contains("```") && !source.contains("~~~") {
         return None;
     }
+    parse_blocks(source, markup)
+}
+
+// Table cells use the same block painter even for a single unstyled line.
+pub(crate) fn cell(source: &str) -> Rich<'_> {
+    parse_blocks(source, true).unwrap_or_default()
+}
+fn parse_blocks(source: &str, markup: bool) -> Option<Rich<'_>> {
     let mut blocks = Rich::default();
     let mut line = Line::default();
     let mut list = Vec::<Option<u64>>::new();

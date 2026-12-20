@@ -226,6 +226,7 @@ impl BigThoughts {
         self.persist_tabs();
     }
     fn park_tab(&mut self) {
+        self.collection = Default::default();
         if self.tabs.editing() {
             self.finish_writer();
             self.commit();
