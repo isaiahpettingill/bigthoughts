@@ -53,7 +53,21 @@ pub(super) fn initialize(doc: &mut Document, root: usize) {
     doc.topics[root]
         .fields
         .insert("collection".into(), json!({"columns":columns}));
-    add_row(doc, root, &columns);
+    doc.topics[root].fields.remove("folded");
+    let end = doc.branch_end(root);
+    if end == root + 1 {
+        add_row(doc, root, &columns);
+    } else {
+        // Existing direct children become records, not copies. Persist the row
+        // key so duplicating the branch can remap topic IDs independently.
+        let depth = doc.topics[root].depth + 1;
+        for t in &mut doc.topics[root + 1..end] {
+            if t.depth == depth {
+                t.fields
+                    .insert("cell".into(), json!({"row":key(),"column":columns[0].id}));
+            }
+        }
+    }
 }
 pub(super) fn add_cell(doc: &mut Document, root: usize, row: u64, col: u64) -> usize {
     insert_cell(
@@ -228,6 +242,27 @@ mod tests {
         assert_eq!(grid.rows[0].cells[4], Some(10));
         assert_eq!(d.topics[d.branch_end(root)].title, "Outside");
         assert_eq!(d.topics[2].title, "First");
+    }
+    #[test]
+    fn convert_in_place_preserves_title_identity_and_descendants() {
+        let mut d = Document::new();
+        let root = d.insert(1, 1, "Word List");
+        let id = d.topics[root].id().to_owned();
+        d.topics[root].fields.insert("folded".into(), json!(true));
+        d.insert(2, 2, "Tener");
+        d.insert(3, 3, "Tengo");
+        d.insert(4, 2, "Hablar");
+        d.insert(5, 1, "Outside");
+        initialize(&mut d, root);
+        assert_eq!(d.topics[root].title, "Word List");
+        assert_eq!(d.topics[root].id(), id);
+        assert!(d.topics[root].embedded());
+        let grid = Grid::read(&d, root);
+        assert_eq!(grid.rows.len(), 2);
+        assert_eq!(grid.locate(2), Some((0, 0)));
+        assert_eq!(grid.locate(4), Some((1, 0)));
+        assert_eq!(d.branch_end(2), 4);
+        assert_eq!(d.branch_end(root), 5);
     }
     #[test]
     fn insert_below_keeps_cell_children_and_later_rows_intact() {

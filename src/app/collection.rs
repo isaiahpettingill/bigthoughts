@@ -50,21 +50,35 @@ impl BigThoughts {
     pub(super) fn add_collection(&mut self, child: bool) {
         self.outline_active = false;
         self.add(child, false);
+        self.work.doc.topics[self.selected].title = "Table".into();
+        self.draft = None;
+        self.initialize_table();
+        self.edit();
+        if let Some(d) = &mut self.draft {
+            d.created = true;
+        }
+    }
+    pub(super) fn convert_to_table(&mut self) {
+        if self.work.doc.topics[self.selected].collection() {
+            return;
+        }
+        self.commit();
+        self.snapshot();
+        self.outline_active = false;
+        self.link_from = None;
+        self.initialize_table();
+    }
+    fn initialize_table(&mut self) {
         let root = self.selected;
         model::initialize(&mut self.work.doc, root);
-        self.work.doc.topics[root].title = "Table".into();
-        self.draft = None;
+        self.reveal = true;
         self.collection.full = None;
         self.view.fit = false;
         if self.view.zoom < 0.65 {
             self.view.zoom = 0.8;
         }
-        if owner(&self.work.doc, placement::parent(&self.work.doc, root)).is_some() {
+        if root != 0 && owner(&self.work.doc, placement::parent(&self.work.doc, root)).is_some() {
             self.collection.full = Some(self.work.doc.topics[root].id().into());
-        }
-        self.edit();
-        if let Some(d) = &mut self.draft {
-            d.created = true;
         }
     }
     fn show_collection(&mut self, root: usize, full: bool) {
@@ -374,7 +388,10 @@ impl BigThoughts {
             .remove(c);
     }
     pub(super) fn collection_menu(&mut self, ui: &mut Ui, i: usize) {
-        for name in ["Child table", "Sibling table"] {
+        for name in ["Child table", "Sibling table", "Convert to table"] {
+            if name == "Convert to table" && self.work.doc.topics[i].collection() {
+                continue;
+            }
             if ui
                 .add(egui::Button::new(name).shortcut_text(self.keys.label(name)))
                 .clicked()

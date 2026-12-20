@@ -64,6 +64,7 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Shortcuts", Key::F1, 0),
     ("Child table", Key::K, 1),
     ("Sibling table", Key::K, 3),
+    ("Convert to table", Key::K, 5),
     ("Command palette", Key::P, 3),
     ("Find", Key::F, 1),
     ("Select all", Key::A, 1),
@@ -104,7 +105,7 @@ const DEFAULTS: &[(&str, Key, u8)] = &[
     ("Group", Key::G, 1),
     ("Summary", Key::G, 3),
     ("Find and replace", Key::F, 5),
-    ("Hyperlink", Key::K, 5),
+    ("Hyperlink", Key::L, 3),
     ("Fit selection", Key::Num0, 3),
     ("Back", Key::OpenBracket, 1),
     ("Forward", Key::CloseBracket, 1),
@@ -137,6 +138,12 @@ impl Keys {
             let old_redo =
                 data["Redo"] == json!(["Z", 3]) && data["Redo alternate"] == json!(["Y", 1]);
             for (i, (name, _, _)) in DEFAULTS.iter().enumerate() {
+                if *name == "Hyperlink"
+                    && data.get("Convert to table").is_none()
+                    && data[*name] == json!(["K", 5])
+                {
+                    continue;
+                }
                 if data.get("Child table").is_none()
                     && ((*name == "Command palette" && data[*name] == json!(["K", 1]))
                         || (*name == "Hyperlink" && data[*name] == json!(["K", 3])))

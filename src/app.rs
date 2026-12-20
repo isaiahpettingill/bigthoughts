@@ -1471,6 +1471,7 @@ impl BigThoughts {
                         | "Callout"
                         | "Child table"
                         | "Sibling table"
+                        | "Convert to table"
                         | "Outline"
                         | "New"
                         | "New tab"
@@ -1609,6 +1610,7 @@ impl BigThoughts {
                 self.link_from = Some(self.selected);
                 return;
             }
+            "Convert to table" => return self.convert_to_table(),
             "Child table" | "Sibling table" => {
                 return self.add_collection(command == "Child table");
             }
