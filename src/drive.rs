@@ -60,6 +60,11 @@ fn get_json(url: &str, token: &str) -> Result<Value> {
     )
 }
 #[derive(Clone)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Clone)]
 pub struct File {
     pub id: String,
     pub name: String,
@@ -143,6 +148,34 @@ pub enum Change {
     Downloaded(Box<Workspace>),
 }
 impl Account {
+    pub fn folders(&self, parent: &str, page: &str) -> Result<(Vec<Folder>, String)> {
+        if !File::valid_id(parent) {
+            return Err("Invalid Drive folder".into());
+        }
+        let mut url = form_urlencoded::Serializer::new(String::new());
+        url.append_pair("q", &format!("'{parent}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'"))
+            .append_pair("fields", "nextPageToken,items(id,title)")
+            .append_pair("orderBy", "title")
+            .append_pair("maxResults", "200");
+        if !page.is_empty() {
+            url.append_pair("pageToken", page);
+        }
+        let data = get_json(&format!("{FILES}?{}", url.finish()), &self.token()?)?;
+        let mut folders = Vec::new();
+        for item in data["items"].as_array().into_iter().flatten() {
+            let id = field(item, "id")?;
+            if File::valid_id(id) {
+                folders.push(Folder {
+                    id: id.into(),
+                    name: field(item, "title")?.into(),
+                });
+            }
+        }
+        Ok((
+            folders,
+            data["nextPageToken"].as_str().unwrap_or_default().into(),
+        ))
+    }
     pub fn list(&self, search: &str, page: &str) -> Result<(Vec<File>, String)> {
         let token = self.token()?;
         let mut query =
@@ -275,7 +308,10 @@ impl Account {
             .map_err(http)?;
         Ok(Change::Uploaded(File::parse(&json_response(r)?)?))
     }
-    pub fn create(&self, w: Workspace, name: String) -> Result<Workspace> {
+    pub fn create(&self, w: Workspace, name: String, parent: &str) -> Result<Workspace> {
+        if !File::valid_id(parent) {
+            return Err("Invalid Drive folder".into());
+        }
         let token = self.token()?;
         let dir = crate::project::scratch().map_err(err)?;
         let path = dir.path().join("map.bts");
@@ -286,7 +322,8 @@ impl Account {
             format!("{name}.bts")
         };
         let boundary = format!("bt{}", getrandom::u64().map_err(err)?);
-        let meta = json!({"title":name,"mimeType":"application/octet-stream"});
+        let meta =
+            json!({"title":name,"mimeType":"application/octet-stream","parents":[{"id":parent}]});
         let prefix = format!(
             "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
         );

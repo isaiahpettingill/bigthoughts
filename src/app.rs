@@ -109,8 +109,8 @@ fn icon_button(
     ui: &Ui,
     icons: &mut Icons,
     name: &str,
-    label: &'static str,
-    fallback: &'static str,
+    label: &str,
+    fallback: &str,
 ) -> egui::Button<'static> {
     let Some(tex) = icons.texture(ui.ctx(), name, ui.visuals().text_color()) else {
         return egui::Button::new(fallback);

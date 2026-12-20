@@ -1,5 +1,5 @@
 use super::*;
-use crate::drive::{Account, CONFLICT, Change, File, Vault};
+use crate::drive::{Account, CONFLICT, Change, File, Folder, Vault};
 use age::secrecy::ExposeSecret;
 use std::{
     sync::{
@@ -14,6 +14,7 @@ enum Output {
     Config(String),
     Vault(Vault),
     Files(Vec<File>, String),
+    Folders(Vec<Folder>, String),
     Open(Box<Workspace>),
     Saved(PathBuf, Box<Workspace>),
     Reload(Box<Workspace>),
@@ -26,6 +27,7 @@ enum Event {
 enum Form {
     #[default]
     Browse,
+    Folder,
     Login,
     Client,
     Remove,
@@ -47,6 +49,26 @@ impl Create {
         }
     }
 }
+#[derive(Default)]
+struct Destination {
+    selected: Vec<Folder>,
+    path: Vec<Folder>,
+    children: Vec<Folder>,
+    next: String,
+}
+impl Destination {
+    fn parent(path: &[Folder]) -> &str {
+        path.last().map_or("root", |f| &f.id)
+    }
+    fn label(path: &[Folder]) -> String {
+        let mut label = String::from("My Drive");
+        for folder in path {
+            label.push_str(" / ");
+            label.push_str(&folder.name);
+        }
+        label
+    }
+}
 struct Sync {
     path: PathBuf,
     generation: u64,
@@ -66,6 +88,7 @@ pub(super) struct Drive {
     client_dialog: bool,
     query: String,
     create: Option<Create>,
+    destination: Destination,
     name: String,
     pub(super) edited_during_save: bool,
     files: Vec<File>,
@@ -116,6 +139,7 @@ impl Drive {
     }
     fn name_map(&mut self, work: &Workspace, new: bool) {
         self.error = None;
+        self.destination = Destination::default();
         self.create = Some(if new {
             Create::New
         } else if work.unsaved {
@@ -161,6 +185,85 @@ impl Drive {
                 .map(|(files, next)| Output::Files(files, next))
         });
         self.reading = true;
+    }
+    fn load_folders(&mut self, ctx: &egui::Context, more: bool) {
+        let account = self.accounts[self.selected].clone();
+        let dest = &mut self.destination;
+        if !more {
+            dest.children.clear();
+            dest.next.clear();
+        }
+        let page = dest.next.clone();
+        let parent = Destination::parent(&dest.path).to_owned();
+        self.start(ctx, move |_, _| {
+            account
+                .folders(&parent, &page)
+                .map(|(v, next)| Output::Folders(v, next))
+        });
+    }
+    fn folder_picker(&mut self, ui: &mut egui::Ui, icons: &mut crate::media::Icons) {
+        let busy = self.job.is_some();
+        let dest = &mut self.destination;
+        let mut load = None;
+        ui.horizontal(|ui| {
+            if !dest.path.is_empty()
+                && ui
+                    .add(icon_button(ui, icons, "arrow-up", "Up", "Up"))
+                    .clicked()
+            {
+                dest.path.pop();
+                load = Some(false);
+            }
+            ui.add(egui::Label::new(Destination::label(&dest.path)).truncate());
+        });
+        if busy {
+            ui.spinner();
+        } else {
+            if self.error.is_some() && ui.button("Retry").clicked() {
+                load = Some(true);
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(Destination::parent(&dest.path))
+                .max_height((ui.ctx().content_rect().height() - 200.).clamp(60., 360.))
+                .show(ui, |ui| {
+                    for folder in &dest.children {
+                        if ui
+                            .add(
+                                icon_button(ui, icons, "folder", &folder.name, &folder.name)
+                                    .truncate(),
+                            )
+                            .clicked()
+                        {
+                            dest.path.push(folder.clone());
+                            load = Some(false);
+                            break;
+                        }
+                    }
+                    if !dest.next.is_empty() && ui.button("More").clicked() {
+                        load = Some(true);
+                    }
+                });
+        }
+        let mut close = false;
+        modal_actions(ui, |ui| {
+            if ui
+                .add_enabled(
+                    !busy && self.error.is_none() && load.is_none(),
+                    egui::Button::new("Select folder"),
+                )
+                .clicked()
+            {
+                dest.selected = dest.path.clone();
+                close = true;
+            }
+            close |= ui.button("Cancel").clicked();
+        });
+        if close {
+            self.job = None;
+            self.back();
+        } else if let Some(more) = load {
+            self.load_folders(ui.ctx(), more);
+        }
     }
     fn back(&mut self) {
         self.form = Form::Browse;
@@ -333,6 +436,10 @@ impl BigThoughts {
                             if self.drive.create.is_none() && !self.drive.resume_recent(ctx) {
                                 self.drive.list(ctx, false);
                             }
+                        }
+                        Ok(Output::Folders(folders, next)) => {
+                            self.drive.destination.children.extend(folders);
+                            self.drive.destination.next = next;
                         }
                         Ok(Output::Files(files, next)) => {
                             self.drive.files.extend(files);
@@ -640,11 +747,18 @@ impl BigThoughts {
             d.form,
             d.create.is_some(),
             d.vault.is_some(),
-            d.job.is_some(),
+            d.job.is_some() && d.form != Form::Folder,
         )))
         .show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 54.).clamp(230., 490.));
             ui.heading("Google Drive");
+            if d.form == Form::Folder {
+                if let Some(e) = &d.error {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                d.folder_picker(ui, &mut self.icons);
+                return;
+            }
             if d.job.is_some() {
                 ui.spinner();
                 if (d.reading || d.cancel.is_some())
@@ -756,6 +870,7 @@ impl BigThoughts {
                     Create::Save => "Save to Google Drive",
                     Create::Copy => "Save a copy to Google Drive",
                 });
+                let previous = d.selected;
                 egui::ComboBox::from_id_salt("drive-destination")
                     .selected_text(&account.email)
                     .show_ui(ui, |ui| {
@@ -763,6 +878,29 @@ impl BigThoughts {
                             ui.selectable_value(&mut d.selected, i, &a.email);
                         }
                     });
+                if previous != d.selected {
+                    d.destination = Destination::default();
+                    d.error = None;
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(icon_button(
+                            ui,
+                            &mut self.icons,
+                            "folder",
+                            "Choose folder…",
+                            "Choose folder…",
+                        ))
+                        .clicked()
+                    {
+                        d.form = Form::Folder;
+                        d.destination.path = d.destination.selected.clone();
+                        d.load_folders(ctx, false);
+                    }
+                    let path = Destination::label(&d.destination.selected);
+                    ui.add(egui::Label::new(&path).truncate())
+                        .on_hover_text(path);
+                });
                 let field = modal_field(
                     ui,
                     egui::TextEdit::singleline(&mut d.name)
@@ -943,7 +1081,10 @@ impl BigThoughts {
                 }
             });
         });
-        if modal.should_close() && d.job.is_none() {
+        if modal.should_close() && d.form == Form::Folder {
+            d.job = None;
+            d.back();
+        } else if modal.should_close() && d.job.is_none() {
             d.open = false;
             d.back();
         }
@@ -998,6 +1139,7 @@ impl BigThoughts {
             d.edited_during_save = false;
             let a = d.accounts[d.selected].clone();
             let name = d.name.trim().to_owned();
+            let parent = Destination::parent(&d.destination.selected).to_owned();
             d.start(ctx, move |_, _| {
                 let work = if let Some(work) = work {
                     work
@@ -1015,7 +1157,7 @@ impl BigThoughts {
                     Workspace::fresh(doc)?
                 };
                 let path = work.path.clone();
-                let uploaded = Box::new(a.create(work, name)?);
+                let uploaded = Box::new(a.create(work, name, &parent)?);
                 Ok(if intent == Create::Save {
                     Output::Saved(path, uploaded)
                 } else {
