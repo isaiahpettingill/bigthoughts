@@ -428,8 +428,11 @@ impl BigThoughts {
         } else {
             self.appearance_color("ink", tone)
         };
-        let ink = canvas::style(doc, &doc.topics[parent], "textColor")
-            .map_or(base, |v| canvas::color(v, base));
+        let contrast = if dark { Color32::WHITE } else { Color32::BLACK };
+        let ink = canvas::style(doc, &doc.topics[parent], "textColor").map_or_else(
+            || canvas::mix(contrast, base, 0.25),
+            |v| canvas::color(v, base),
+        );
         let mut panel = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("collection", t.id(), full))
@@ -440,18 +443,19 @@ impl BigThoughts {
         let ui = &mut panel;
         let visuals = ui.visuals_mut();
         visuals.override_text_color = Some(ink);
-        visuals.faint_bg_color = canvas::mix(ink, fill, 0.035);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., canvas::mix(ink, fill, 0.15));
+        visuals.faint_bg_color = fill;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., canvas::mix(ink, fill, 0.27));
         for (style, strength) in [
-            (&mut visuals.widgets.inactive, 0.08),
-            (&mut visuals.widgets.hovered, 0.15),
-            (&mut visuals.widgets.active, 0.20),
+            (&mut visuals.widgets.inactive, 0.0),
+            (&mut visuals.widgets.hovered, 0.10),
+            (&mut visuals.widgets.active, 0.16),
         ] {
             style.weak_bg_fill = canvas::mix(ink, fill, strength);
             style.bg_fill = style.weak_bg_fill;
             style.fg_stroke.color = ink;
         }
-        ui.painter().rect_filled(rect, 7., fill);
+        ui.painter()
+            .rect_filled(rect, 7., canvas::table_background(fill));
         let z = if full {
             1.
         } else {

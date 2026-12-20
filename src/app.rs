@@ -3656,6 +3656,16 @@ impl BigThoughts {
                 );
             }
             let mut body = canvas::content(rc, canvas::shape(&self.work.doc, &t), z);
+            let table_icon = (t.collection() && t.folded()).then(|| {
+                let size = 18. * z;
+                let center = body.center() + vec2(n.side * (body.width() - size) * 0.5, 0.);
+                if n.side < 0. {
+                    body.min.x += canvas::TABLE_ICON_SPACE * z;
+                } else {
+                    body.max.x -= canvas::TABLE_ICON_SPACE * z;
+                }
+                Rect::from_center_size(center, Vec2::splat(size))
+            });
             if !picking && sel && n.i == self.selected && !editing && !t.title.is_empty() {
                 let point = rc.right_bottom() + vec2(3., 3.);
                 let handle =
@@ -4022,11 +4032,7 @@ impl BigThoughts {
                     p.galley(origin, gal, color);
                 }
             }
-            if t.collection() && t.folded() {
-                let center = self.view.pos(r, n.fold_center()) + vec2(n.side * 6., 0.);
-                let size = if is_touch { 26. } else { 19. };
-                let button = Rect::from_center_size(center, Vec2::splat(size));
-                p.rect_filled(button.expand(2.), 4., surface);
+            if let Some(button) = table_icon {
                 paint_icon(&mut self.icons, &p, "table-2", button, c);
                 if !presenting
                     && !picking

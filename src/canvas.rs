@@ -268,6 +268,7 @@ fn size(
     };
     (size, rich.filter(|rich| rich.has_drawing()).map(|_| tw))
 }
+pub(crate) const TABLE_ICON_SPACE: f32 = 26.;
 #[derive(Clone, Debug)]
 pub struct Node {
     pub i: usize,
@@ -507,6 +508,11 @@ impl Layout {
             );
             let size = if t.embedded() {
                 vec2(690., 335.)
+            } else if t.collection() {
+                geometry::outer(
+                    vec2(size.x + TABLE_ICON_SPACE, size.y.max(34.)),
+                    shape(doc, t),
+                )
             } else {
                 geometry::outer(size, shape(doc, t))
             };
@@ -900,7 +906,7 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         let fill = if t.embedded()
             && let Some(parent) = n.parent
         {
-            node_fill(doc, &layout.nodes[parent], dark)
+            table_background(node_fill(doc, &layout.nodes[parent], dark))
         } else {
             node_fill(doc, n, dark)
         };
@@ -916,6 +922,12 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         }
     }
     scene
+}
+/// Keep the parent color on the cells and recess the surrounding surface.
+pub(crate) fn table_background(fill: Color32) -> Color32 {
+    let luma = (54 * fill.r() as u16 + 183 * fill.g() as u16 + 19 * fill.b() as u16) / 256;
+    let gray = (luma as u8).saturating_sub(40).max(12);
+    mix(Color32::from_gray(gray), fill, 0.72)
 }
 pub fn node_fill(doc: &Document, n: &Node, dark: bool) -> Color32 {
     topic_fill(doc, &doc.topics[n.i], n.color, n.parent.is_none(), dark)
