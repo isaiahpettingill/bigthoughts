@@ -502,6 +502,7 @@ mod filetypes;
 mod fonts;
 mod images;
 mod markdown;
+mod markdown_keys;
 mod math_edit;
 mod placement;
 mod preferences;
@@ -794,6 +795,9 @@ impl BigThoughts {
     }
     fn mark_dirty(&mut self) {
         self.work.dirty = true;
+        if self.drive.open {
+            self.drive.edited_during_save = true;
+        }
         if let Some(d) = &mut self.work.drive {
             d.edited();
         }
@@ -1926,6 +1930,10 @@ impl BigThoughts {
             ui.close();
             self.action(Action::New, &ctx);
         }
+        if ui.button("New map in Google Drive…").clicked() {
+            ui.close();
+            self.create_drive_map(&ctx, true);
+        }
         for command in ["New tab", "Close tab", "Close all tabs"] {
             if ui
                 .add(egui::Button::new(command).shortcut_text(self.keys.label(command)))
@@ -1977,6 +1985,18 @@ impl BigThoughts {
             ui.close();
             self.save(true);
         }
+        if self.tabs.editing()
+            && ui
+                .button(if self.work.unsaved {
+                    "Save to Google Drive…"
+                } else {
+                    "Save a copy to Google Drive…"
+                })
+                .clicked()
+        {
+            ui.close();
+            self.create_drive_map(&ctx, false);
+        }
         #[cfg(not(target_os = "android"))]
         self.autosave_menu(ui);
         ui.separator();
@@ -1984,7 +2004,9 @@ impl BigThoughts {
             ui.close();
             self.tool_open("Document settings", 0);
         }
-        if (self.work.unsaved || crate::workspace::native(self.work.destination()))
+        if (self.work.unsaved
+            || self.work.drive.is_some()
+            || crate::workspace::native(self.work.destination()))
             && ui.button("Set password…").clicked()
         {
             ui.close();
@@ -2426,10 +2448,13 @@ impl BigThoughts {
                     }
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let field = ui.make_persistent_id(("notes", &id));
+                    markdown_keys::prepare(ui.ctx(), field, &text);
                     let response = ui.add(
                         egui::TextEdit::multiline(&mut text)
                             .desired_width(f32::INFINITY)
-                            .id_salt(("notes", &id))
+                            .id(field)
+                            .lock_focus(true)
                             .desired_rows(15),
                     );
                     if response.changed() {

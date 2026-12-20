@@ -230,6 +230,10 @@ impl Account {
         if w.unsaved {
             return Err("Expected a native BigThoughts archive".into());
         }
+        self.bind(&mut w, file);
+        Ok(w)
+    }
+    fn bind(&self, w: &mut Workspace, file: File) {
         w.drive = Some(Binding {
             account: self.id.clone(),
             file,
@@ -239,7 +243,6 @@ impl Account {
             error: None,
             uploading: false,
         });
-        Ok(w)
     }
     pub fn sync(&self, file: File, upload: Option<Workspace>, password: String) -> Result<Change> {
         let token = self.token()?;
@@ -273,11 +276,10 @@ impl Account {
         Ok(Change::Uploaded(File::parse(&json_response(r)?)?))
     }
     pub fn create(&self, w: Workspace, name: String) -> Result<Workspace> {
-        use age::secrecy::ExposeSecret;
         let token = self.token()?;
         let dir = crate::project::scratch().map_err(err)?;
         let path = dir.path().join("map.bts");
-        w.copy_as(&path)?;
+        let mut uploaded = w.copy_as(&path)?;
         let name = if crate::workspace::native(std::path::Path::new(&name)) {
             name
         } else {
@@ -303,14 +305,9 @@ impl Account {
             .send(ureq::SendBody::from_reader(&mut body))
             .map_err(http)?;
         let file = File::parse(&json_response(r)?)?;
-        self.download(
-            file,
-            w.password
-                .as_ref()
-                .map(|p| p.expose_secret().to_string())
-                .unwrap_or_default(),
-            &token,
-        )
-        .map_err(|e| format!("Copy created. Reopen from Drive: {e}"))
+        // The local snapshot already matches the uploaded bytes. A second
+        // download could fail after creation and cause duplicate retries.
+        self.bind(&mut uploaded, file);
+        Ok(uploaded)
     }
 }

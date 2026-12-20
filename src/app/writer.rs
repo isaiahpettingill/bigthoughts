@@ -286,6 +286,7 @@ impl Writer {
             self.parts = vec![body];
             self.session += 1;
             self.caret(ctx, 0, end);
+            self.table = None;
             self.separator = 0;
             let id = self.field(0);
             let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
@@ -322,6 +323,21 @@ impl Writer {
             prev.push_str(&text);
             self.session += 1;
             self.caret(ctx, i - 1, at);
+        } else if i + 1 < self.parts.len() && at == end && key(Key::Delete) {
+            let next = self.parts.remove(i + 1);
+            let current = &mut self.parts[i];
+            let visible = current.trim_end_matches(['\r', '\n']).len();
+            let separator = &current[visible..];
+            let remove = if separator.starts_with("\r\n") {
+                2
+            } else {
+                usize::from(!separator.is_empty())
+            };
+            current.replace_range(visible..visible + remove, "");
+            current.push_str(&next);
+            self.active = None;
+            self.session += 1;
+            self.caret(ctx, i, at);
         } else if i > 0
             && ((at == 0 && key(Key::ArrowLeft))
                 || (at <= s.lines().next().unwrap_or_default().chars().count()
@@ -769,8 +785,13 @@ impl Writer {
                                     .min(len - self.parts[i].trim_end_matches(['\n', '\r']).len());
                                 self.parts[i].split_off(len - hidden)
                             };
+                            let enter = ctx.input(|input| {
+                                input.key_pressed(Key::Enter) && input.modifiers.is_none()
+                            });
+                            markdown_keys::prepare(ctx, id, &self.parts[i]);
                             let mut editor = egui::TextEdit::multiline(&mut self.parts[i])
                                 .id(id)
+                                .lock_focus(true)
                                 .desired_rows(if self.source { 12 } else { 1 })
                                 .desired_width(f32::INFINITY)
                                 .frame(egui::Frame::NONE);
@@ -790,13 +811,23 @@ impl Writer {
                                     base.color,
                                 );
                             }
-                            let entered_line = out.response.changed()
-                                && !self.source
-                                && self.parts[i].ends_with('\n')
-                                && out.cursor_range.is_some_and(|r| {
-                                    r.primary.index.0 == self.parts[i].chars().count()
-                                })
-                                && can_split(&self.parts[i]);
+                            let split_at = out
+                                .cursor_range
+                                .filter(|_| enter && out.response.changed() && !self.source)
+                                .and_then(|range| {
+                                    let text = &self.parts[i];
+                                    let at = text
+                                        .char_indices()
+                                        .nth(range.primary.index.0)
+                                        .map_or(text.len(), |(n, _)| n);
+                                    let head = &text[..at];
+                                    (head.ends_with('\n')
+                                        && can_split(head)
+                                        && !crate::math_source::all(text)
+                                            .iter()
+                                            .any(|m| m.source.start < at && at < m.source.end))
+                                    .then_some(at)
+                                });
                             self.parts[i].push_str(&suffix);
                             let entering = self.focus;
                             if entering {
@@ -807,16 +838,13 @@ impl Writer {
                             }
                             if !self.source
                                 && out.response.changed()
-                                && let Some(sheet) = table::Sheet::typed(
-                                    &self.parts[i],
-                                    before,
-                                    ctx.input(|input| input.key_pressed(Key::Enter)),
-                                )
+                                && let Some(sheet) =
+                                    table::Sheet::typed(&self.parts[i], before, enter)
                             {
                                 self.table = Some(sheet);
                                 ctx.request_repaint();
-                            } else if entered_line {
-                                split = Some((i, suffix));
+                            } else if let Some(at) = split_at {
+                                split = Some((i, at));
                             }
                             if out.response.lost_focus()
                                 && self.table.is_none()
@@ -831,12 +859,12 @@ impl Writer {
                         }
                         ui.add_space(5.);
                     }
-                    if let Some((i, suffix)) = split {
+                    if let Some((i, end)) = split {
                         self.session += 1;
-                        let end = self.parts[i].len() - suffix.len();
-                        let mut completed = blocks(&self.parts[i][..end]);
+                        let tail = self.parts[i].split_off(end);
+                        let mut completed = blocks(&self.parts[i]);
                         let next = i + completed.len();
-                        completed.push(suffix);
+                        completed.push(tail);
                         self.parts.splice(i..=i, completed);
                         self.caret(ctx, next, 0);
                     }

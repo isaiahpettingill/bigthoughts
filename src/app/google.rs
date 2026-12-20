@@ -15,6 +15,7 @@ enum Output {
     Vault(Vault),
     Files(Vec<File>, String),
     Open(Box<Workspace>),
+    Saved(PathBuf, Box<Workspace>),
     Reload(Box<Workspace>),
 }
 enum Event {
@@ -27,10 +28,24 @@ enum Form {
     Browse,
     Login,
     Client,
-    Copy,
     Remove,
     Reload,
     Password,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Create {
+    New,
+    Save,
+    Copy,
+}
+impl Create {
+    fn action(self) -> &'static str {
+        match self {
+            Self::New => "Create",
+            Self::Save => "Save",
+            Self::Copy => "Create copy",
+        }
+    }
 }
 struct Sync {
     path: PathBuf,
@@ -50,7 +65,9 @@ pub(super) struct Drive {
     #[cfg(target_os = "android")]
     client_dialog: bool,
     query: String,
-    copy_name: String,
+    create: Option<Create>,
+    name: String,
+    pub(super) edited_during_save: bool,
     files: Vec<File>,
     next: String,
     chosen: Option<String>,
@@ -96,6 +113,23 @@ impl Drive {
             let _ = tx.send(Event::Done(result));
             ctx.request_repaint();
         });
+    }
+    fn name_map(&mut self, work: &Workspace, new: bool) {
+        self.error = None;
+        self.create = Some(if new {
+            Create::New
+        } else if work.unsaved {
+            Create::Save
+        } else {
+            Create::Copy
+        });
+        self.name = if new {
+            String::new()
+        } else {
+            crate::picker::suggested_name(work, "bts")
+                .trim_end_matches(".bts")
+                .to_owned()
+        };
     }
     fn browser_login(&mut self, ctx: &egui::Context) {
         let v = self.vault.clone().unwrap();
@@ -166,7 +200,29 @@ impl Drive {
         self.reading = true;
     }
 }
+#[cfg(test)]
+#[test]
+fn drive_destination_distinguishes_first_save_from_copy() {
+    let mut work = Workspace::fresh(Document::new()).unwrap();
+    work.doc.topics[0].title = "Statistics".into();
+    let mut drive = Drive::default();
+    drive.name_map(&work, false);
+    assert!(drive.create == Some(Create::Save));
+    assert_eq!(drive.name, "Statistics");
+    work.unsaved = false;
+    drive.name_map(&work, false);
+    assert!(drive.create == Some(Create::Copy));
+    drive.name_map(&work, true);
+    assert!(drive.create == Some(Create::New));
+    assert!(drive.name.is_empty());
+}
 impl BigThoughts {
+    pub(super) fn create_drive_map(&mut self, ctx: &egui::Context, new: bool) {
+        self.commit();
+        self.drive.back();
+        self.drive.name_map(&self.work, new);
+        self.browse_drive(ctx);
+    }
     pub(super) fn open_drive_recent(&mut self, account: String, id: String, ctx: &egui::Context) {
         if self.focus_drive(&account, &id, ctx) {
             return;
@@ -213,7 +269,9 @@ impl BigThoughts {
                 self.drive.selected = i;
             }
             self.drive.query.clear();
-            self.drive.list(ctx, false);
+            if self.drive.create.is_none() {
+                self.drive.list(ctx, false);
+            }
         }
     }
     pub(super) fn poll_drive(&mut self, ctx: &egui::Context) {
@@ -272,7 +330,7 @@ impl BigThoughts {
                             }
                             self.drive.back();
                             self.drive.query.clear();
-                            if !self.drive.resume_recent(ctx) {
+                            if self.drive.create.is_none() && !self.drive.resume_recent(ctx) {
                                 self.drive.list(ctx, false);
                             }
                         }
@@ -280,7 +338,29 @@ impl BigThoughts {
                             self.drive.files.extend(files);
                             self.drive.next = next;
                         }
-                        Ok(Output::Open(w)) => {
+                        Ok(Output::Saved(path, mut w))
+                            if self.tabs.editing()
+                                && self.work.unsaved
+                                && self.work.path == path =>
+                        {
+                            // First save binds this tab without replacing its undo history or view.
+                            self.work.drive = w.drive.take();
+                            self.work.unsaved = false;
+                            self.work.dirty = self.drive.edited_during_save;
+                            if let Some(binding) = &mut self.work.drive {
+                                if self.work.dirty {
+                                    binding.edited();
+                                }
+                                self.recent.drive(binding);
+                            }
+                            self.drive.back();
+                            self.drive.create = None;
+                            self.drive.open = false;
+                            self.persist_tabs();
+                            std::thread::spawn(move || drop(w));
+                        }
+                        Ok(Output::Open(w) | Output::Saved(_, w)) => {
+                            self.drive.create = None;
                             self.drive.back();
                             self.drive.open = false;
                             if self.landing_slot(ctx).is_some() {
@@ -526,6 +606,7 @@ impl BigThoughts {
                 d.back();
                 d.open = !d.accounts.is_empty();
                 if !d.open {
+                    d.create = None;
                     d.recent = None;
                 }
                 match other {
@@ -550,13 +631,14 @@ impl BigThoughts {
         let mut chosen = None;
         let mut forget = None;
         let mut pick_config = false;
-        let mut copy = false;
+        let mut create = None;
         let editing = self.tabs.editing();
         let binding = self.work.drive.clone();
         let d = &mut self.drive;
         let modal = egui::Modal::new(egui::Id::unique((
             "drive",
             d.form,
+            d.create.is_some(),
             d.vault.is_some(),
             d.job.is_some(),
         )))
@@ -666,18 +748,48 @@ impl BigThoughts {
                 return;
             }
             let account = d.accounts[d.selected].clone();
+            if let Some(intent) = d.create
+                && d.form == Form::Browse
+            {
+                ui.label(match intent {
+                    Create::New => "New map in Google Drive",
+                    Create::Save => "Save to Google Drive",
+                    Create::Copy => "Save a copy to Google Drive",
+                });
+                egui::ComboBox::from_id_salt("drive-destination")
+                    .selected_text(&account.email)
+                    .show_ui(ui, |ui| {
+                        for (i, a) in d.accounts.iter().enumerate() {
+                            ui.selectable_value(&mut d.selected, i, &a.email);
+                        }
+                    });
+                let field = modal_field(
+                    ui,
+                    egui::TextEdit::singleline(&mut d.name)
+                        .hint_text("Map name")
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                modal_actions(ui, |ui| {
+                    let valid = !d.name.trim().is_empty();
+                    if ui
+                        .add_enabled(valid, egui::Button::new(intent.action()))
+                        .clicked()
+                        || valid && enter
+                    {
+                        create = Some(intent);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        d.back();
+                        d.open = false;
+                    }
+                });
+                return;
+            }
             if d.form != Form::Browse {
                 match d.form {
                     Form::Remove => {
                         ui.label(&account.email);
-                    }
-                    Form::Copy => {
-                        ui.label("Copy name");
-                        modal_field(
-                            ui,
-                            egui::TextEdit::singleline(&mut d.copy_name)
-                                .desired_width(f32::INFINITY),
-                        );
                     }
                     Form::Reload | Form::Password => {
                         if d.form == Form::Reload {
@@ -696,17 +808,6 @@ impl BigThoughts {
                         Form::Remove => {
                             if ui.button("Remove account").clicked() {
                                 forget = Some(account.id);
-                            }
-                        }
-                        Form::Copy => {
-                            if ui
-                                .add_enabled(
-                                    !d.copy_name.trim().is_empty(),
-                                    egui::Button::new("Create copy"),
-                                )
-                                .clicked()
-                            {
-                                copy = true;
                             }
                         }
                         Form::Password => {
@@ -732,6 +833,32 @@ impl BigThoughts {
                 });
                 return;
             }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(icon_button(
+                        ui,
+                        &mut self.icons,
+                        "plus",
+                        "New map…",
+                        "New map…",
+                    ))
+                    .clicked()
+                {
+                    d.name_map(&self.work, true);
+                }
+                let label = if self.work.unsaved {
+                    "Save to Drive…"
+                } else {
+                    "Save a copy…"
+                };
+                if editing
+                    && ui
+                        .add(icon_button(ui, &mut self.icons, "save", label, label))
+                        .clicked()
+                {
+                    d.name_map(&self.work, false);
+                }
+            });
             if let Some(b) = &binding {
                 if let Some(e) = &b.error {
                     ui.colored_label(ui.visuals().error_fg_color, e);
@@ -810,10 +937,6 @@ impl BigThoughts {
                     }
                 });
             modal_actions(ui, |ui| {
-                if editing && ui.button("Save a copy…").clicked() {
-                    d.copy_name = crate::picker::suggested_name(&self.work, "bts");
-                    d.form = Form::Copy;
-                }
                 if ui.button("Close").clicked() {
                     d.back();
                     d.open = false;
@@ -825,6 +948,7 @@ impl BigThoughts {
             d.back();
         }
         if !d.open {
+            d.create = None;
             d.recent = None;
         }
         if pick_config {
@@ -862,15 +986,41 @@ impl BigThoughts {
                     .start(ctx, move |_, _| v.forget(&id).map(Output::Vault));
             }
         }
-        if copy {
-            self.commit();
-            self.store_view();
-            let work = self.work.clone();
+        if let Some(intent) = create.filter(|_| self.drive.open) {
+            let work = if intent == Create::New {
+                None
+            } else {
+                self.commit();
+                self.store_view();
+                Some(self.work.clone())
+            };
             let d = &mut self.drive;
+            d.edited_during_save = false;
             let a = d.accounts[d.selected].clone();
-            let name = d.copy_name.trim().to_owned();
+            let name = d.name.trim().to_owned();
             d.start(ctx, move |_, _| {
-                a.create(work, name).map(Box::new).map(Output::Open)
+                let work = if let Some(work) = work {
+                    work
+                } else {
+                    let mut doc = Document::new();
+                    doc.topics[0].title = if crate::workspace::native(Path::new(&name)) {
+                        Path::new(&name)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&name)
+                            .to_owned()
+                    } else {
+                        name.clone()
+                    };
+                    Workspace::fresh(doc)?
+                };
+                let path = work.path.clone();
+                let uploaded = Box::new(a.create(work, name)?);
+                Ok(if intent == Create::Save {
+                    Output::Saved(path, uploaded)
+                } else {
+                    Output::Open(uploaded)
+                })
             });
         }
     }
