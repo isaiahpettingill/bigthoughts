@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub(super) enum Hit {
     Link(Arc<str>),
     Task(usize),
+    Drawing(crate::drawing::Kind, String),
 }
 
 enum Paint {
@@ -14,7 +15,7 @@ enum Paint {
     Check(Rect, bool, usize),
     Bullet(Pos2, f32),
     Formula(Rect, egui::TextureHandle, Option<Arc<str>>),
-    Drawing(Rect, drawings::Preview),
+    Drawing(Rect, drawings::Preview, crate::drawing::Kind, String),
 }
 
 pub(super) struct TopicStyle<'a> {
@@ -190,6 +191,8 @@ impl TopicStyle<'_> {
                     items.push(Paint::Drawing(
                         Rect::from_min_size(pos2((width - size.x) / 2., y), size),
                         preview,
+                        kind,
+                        source,
                     ));
                     y += size.y + gap;
                 }
@@ -258,8 +261,11 @@ impl TopicStyle<'_> {
                     }
                     p.galley(at, gal, self.color);
                 }
-                Paint::Drawing(rect, result) => {
+                Paint::Drawing(rect, result, kind, source) => {
                     let rect = rect.translate(origin);
+                    if pointer.is_some_and(|p| rect.contains(p)) {
+                        hit = Some(Hit::Drawing(kind, source));
+                    }
                     match result {
                         drawings::Preview::Ready(texture, _) => {
                             p.image(texture.id(), rect, UV, Color32::WHITE);

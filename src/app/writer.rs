@@ -432,10 +432,17 @@ impl Writer {
         self.session += 1;
         self.caret(ctx, next, 0);
     }
-    fn render(&mut self, ui: &mut Ui, i: usize, drawings: &drawings::Cache) -> Option<String> {
+    fn render(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        drawings: &drawings::Cache,
+        icons: &mut Icons,
+        viewer: &mut Option<images::Viewer>,
+    ) -> Option<String> {
         let source = &self.parts[i];
         if let Some(rich) = crate::topic_markdown::parse(source)
-            && (rich.has_math() || crate::markup::has(source))
+            && (rich.has_math() || rich.has_drawing() || crate::markup::has(source))
         {
             let mut doc = Document::new();
             doc.topics[0]
@@ -471,6 +478,9 @@ impl Writer {
             if response.clicked() {
                 match hit {
                     Some(markdown::Hit::Link(url)) => return Some(url.to_string()),
+                    Some(markdown::Hit::Drawing(kind, source)) => {
+                        *viewer = Some(images::Viewer::new(images::Source::Drawing(kind, source)));
+                    }
                     Some(markdown::Hit::Task(byte)) => {
                         crate::topic_markdown::toggle_task(&mut self.parts[i], byte);
                     }
@@ -515,7 +525,9 @@ impl Writer {
                 }
                 _ => ui.add(egui::Label::new(self.parts[i].trim()).sense(Sense::click())),
             };
-            if response.clicked() {
+            if images::expand_button(ui, icons, response.rect) {
+                *viewer = Some(images::Viewer::new(images::Source::File(path.into())));
+            } else if response.clicked() {
                 self.caret(ui.ctx(), i, end_of_text(&self.parts[i]));
             }
             return None;
@@ -632,6 +644,7 @@ impl Writer {
         ctx: &egui::Context,
         icons: &mut Icons,
         drawings: &drawings::Cache,
+        viewer: &mut Option<images::Viewer>,
     ) -> (bool, bool, Option<String>) {
         self.images.begin();
         let mut done = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -854,7 +867,7 @@ impl Writer {
                             {
                                 self.active = None;
                             }
-                        } else if let Some(url) = self.render(ui, i, drawings) {
+                        } else if let Some(url) = self.render(ui, i, drawings, icons, viewer) {
                             link = Some(url);
                         }
                         ui.add_space(5.);
@@ -970,7 +983,7 @@ impl BigThoughts {
     pub(super) fn writer_dialog(&mut self, ctx: &egui::Context) {
         self.paste_editor_image(ctx);
         if let Some(w) = &mut self.writer {
-            let (done, save, link) = w.show(ctx, &mut self.icons, &self.drawings);
+            let (done, save, link) = w.show(ctx, &mut self.icons, &self.drawings, &mut self.viewer);
             if done || link.is_some() {
                 self.finish_writer();
                 ctx.request_repaint();

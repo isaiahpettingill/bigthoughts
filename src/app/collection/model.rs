@@ -50,10 +50,9 @@ pub(super) fn initialize(doc: &mut Document, root: usize) {
     let columns: Vec<_> = (1..=4)
         .map(|n| Column::new(format!("Column {n}")))
         .collect();
-    doc.topics[root].fields.insert(
-        "collection".into(),
-        json!({"columns":columns,"view":"Table"}),
-    );
+    doc.topics[root]
+        .fields
+        .insert("collection".into(), json!({"columns":columns}));
     add_row(doc, root, &columns);
 }
 pub(super) fn add_cell(doc: &mut Document, root: usize, row: u64, col: u64) -> usize {
@@ -88,13 +87,39 @@ pub(super) fn add_column(doc: &mut Document, root: usize, rows: &[Record], col: 
     }
     doc.topics[at..].rotate_right(rows.len());
 }
-pub(super) fn view(t: &Topic) -> &str {
-    t.fields
-        .get("collection")
-        .and_then(|v| v["view"].as_str())
-        .unwrap_or("Table")
-}
 impl Grid {
+    pub fn insert_after(&self, doc: &mut Document, root: usize, after: Option<usize>) -> usize {
+        let first = add_row(doc, root, &self.columns);
+        let at = after
+            .map_or(self.rows.len(), |r| r + 1)
+            .min(self.rows.len());
+        let t = &doc.topics[root];
+        if self.columns.iter().any(|c| c.sort != 0) || t.fields["collection"]["order"].is_array() {
+            // Materialize the visible order before manual insertion, so a blank
+            // record doesn't jump away from the row the user picked.
+            let mut order: Vec<_> = self.rows.iter().map(|row| row.id).collect();
+            order.insert(
+                at,
+                doc.topics[first].fields["cell"]["row"].as_u64().unwrap(),
+            );
+            let schema = doc.topics[root].fields.get_mut("collection").unwrap();
+            schema["order"] = json!(order);
+            for column in schema["columns"].as_array_mut().unwrap() {
+                if column.is_object() {
+                    column["sort"] = json!(0);
+                }
+            }
+        } else if let Some(next) = self
+            .rows
+            .get(at)
+            .and_then(|r| r.cells.iter().flatten().min())
+            .copied()
+        {
+            doc.topics[next..first + self.columns.len()].rotate_right(self.columns.len());
+            return next;
+        }
+        first
+    }
     pub fn read(doc: &Document, root: usize) -> Self {
         let t = &doc.topics[root];
         let mut columns: Vec<Column> =
@@ -137,6 +162,15 @@ impl Grid {
                 });
             rows[index].cells[col] = Some(i);
             i = doc.branch_end(i);
+        }
+        if let Some(order) = t.fields["collection"]["order"].as_array() {
+            let rank: HashMap<_, _> = order
+                .iter()
+                .filter_map(|v| v.as_u64())
+                .enumerate()
+                .map(|(i, id)| (id, i))
+                .collect();
+            rows.sort_by_key(|r| rank.get(&r.id).copied().unwrap_or(usize::MAX));
         }
         // Sort the projection only. Nodes and their children stay in tree order.
         if let Some((c, col)) = columns.iter().enumerate().find(|(_, c)| c.sort != 0) {
@@ -194,6 +228,24 @@ mod tests {
         assert_eq!(grid.rows[0].cells[4], Some(10));
         assert_eq!(d.topics[d.branch_end(root)].title, "Outside");
         assert_eq!(d.topics[2].title, "First");
+    }
+    #[test]
+    fn insert_below_keeps_cell_children_and_later_rows_intact() {
+        let mut d = Document::new();
+        let root = d.insert(1, 1, "Vocabulary");
+        initialize(&mut d, root);
+        d.insert(4, 3, "Conjugation");
+        let cols = Grid::read(&d, root).columns;
+        let second = add_row(&mut d, root, &cols);
+        d.topics[second].title = "Next".into();
+        d.insert(d.topics.len(), 1, "Outside");
+        let grid = Grid::read(&d, root);
+        let inserted = grid.insert_after(&mut d, root, Some(0));
+        let grid = Grid::read(&d, root);
+        assert_eq!(grid.locate(inserted), Some((1, 0)));
+        assert_eq!(d.topics[grid.rows[2].cells[0].unwrap()].title, "Next");
+        assert_eq!(d.topics[4].title, "Conjugation");
+        assert_eq!(d.topics[d.branch_end(root)].title, "Outside");
     }
     #[test]
     fn collection_roundtrip_with_nested_topics() {

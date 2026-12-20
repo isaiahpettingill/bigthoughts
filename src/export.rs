@@ -154,7 +154,7 @@ fn svg(
         projected = w.doc.clone();
         for topic in &mut projected.topics {
             if topic.embedded() {
-                topic.fields.get_mut("collection").unwrap()["view"] = serde_json::json!("Map");
+                topic.fields.remove("collection");
             }
         }
         &projected

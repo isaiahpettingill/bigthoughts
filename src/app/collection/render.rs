@@ -5,10 +5,10 @@ enum Action {
     Context(usize, Pos2),
     Fold(usize),
     Full(usize, bool),
-    Row,
+    Row(Option<usize>),
     Column(Option<Column>),
-    View(&'static str),
     Empty(usize, usize),
+    Preview(images::Source),
     Reference(usize),
     Link(usize, String),
     Jump(String, String),
@@ -119,7 +119,7 @@ impl BigThoughts {
             .map(|v| canvas::color(v, visuals.text_color()))
             .unwrap_or(visuals.text_color());
         let edge = if selected {
-            visuals.selection.stroke
+            Stroke::new(2., canvas::mix(ink, fill, 0.8))
         } else if hit.hovered() {
             visuals.widgets.hovered.bg_stroke
         } else {
@@ -191,9 +191,20 @@ impl BigThoughts {
             self.topic_editor(ui, body, z, ink, true);
             return;
         }
-        if t.string("graphic").is_some() {
+        if let Some(file) = t.string("graphic") {
             let image = Rect::from_min_size(body.min, vec2(body.width(), 82. * z));
             self.graphic(&p, &t, image, hit.hovered(), false, ui.input(|i| i.time));
+            if self.jump_source.is_none()
+                && self.link_from.is_none()
+                && ((hit.double_clicked()
+                    && hit
+                        .interact_pointer_pos()
+                        .is_some_and(|p| image.contains(p)))
+                    || ((selected || ui.rect_contains_pointer(image))
+                        && images::expand_button(ui, &mut self.icons, image)))
+            {
+                *action = Some(Action::Preview(images::Source::File(file.to_owned())));
+            }
             body.min.y = image.bottom() + 4. * z;
         }
         let family = topic_font(&self.work.doc, &t, &self.map_font_id(ui.ctx()));
@@ -218,30 +229,32 @@ impl BigThoughts {
                 *action = Some(match target {
                     markdown::Hit::Link(url) => Action::Link(i, url.to_string()),
                     markdown::Hit::Task(b) => Action::Task(i, Some(b)),
+                    markdown::Hit::Drawing(kind, source)
+                        if hit.double_clicked() && self.jump_source.is_none() =>
+                    {
+                        Action::Preview(images::Source::Drawing(kind, source))
+                    }
+                    markdown::Hit::Drawing(..) => Action::Select(i, false),
                 });
             }
         }
     }
-    fn collection_grid(
-        &mut self,
-        ui: &mut Ui,
-        grid: &Grid,
-        cards: bool,
-        z: f32,
-        action: &mut Option<Action>,
-    ) {
+    fn collection_grid(&mut self, ui: &mut Ui, grid: &Grid, z: f32, action: &mut Option<Action>) {
         let count = grid.columns.len();
         let width = ui.available_width();
-        let col = if cards {
-            (width - 15.).max(220. * z)
+        let add = if cfg!(target_os = "android") {
+            44.
         } else {
-            ((width - 15.) / count as f32).max(162. * z)
+            28. * z
         };
+        let col = ((width - add - 12.) / count as f32).max(134. * z);
+        let span = col * count as f32;
+        let header_h = (32. * z).max(add);
         let start = ui.cursor().min;
         let mut y = start.y;
         let header =
             |ui: &mut Ui, c: usize, x: f32, y: f32, w: f32, action: &mut Option<Action>| {
-                let rect = Rect::from_min_size(pos2(x, y), vec2(w, 32. * z)).shrink(2.);
+                let rect = Rect::from_min_size(pos2(x, y), vec2(w, header_h)).shrink(2.);
                 if ui.is_rect_visible(rect) {
                     let column = &grid.columns[c];
                     let label = if column.kind == "Node" {
@@ -261,21 +274,29 @@ impl BigThoughts {
                     }
                 }
             };
-        if !cards {
-            for c in 0..count {
-                header(ui, c, start.x + c as f32 * col, y, col, action);
-            }
-            y += 34. * z;
+        for c in 0..count {
+            header(ui, c, start.x + c as f32 * col, y, col, action);
+        }
+        let edge = Rect::from_min_size(pos2(start.x + span, y), vec2(add, header_h));
+        if ui
+            .place(
+                edge,
+                icon_button(ui, &mut self.icons, "plus", "", "Add column").frame(false),
+            )
+            .on_hover_text("Add column")
+            .clicked()
+        {
+            *action = Some(Action::Column(None));
+        }
+        y += header_h + 2.;
+        if grid.rows.is_empty() {
+            y += self.row_button(ui, start.x, y, span, None, action);
         }
         for (r, row) in grid.rows.iter().enumerate() {
             let mut bottom = y;
             for (c, cell) in row.cells.iter().enumerate() {
-                let x = start.x + if cards { 0. } else { c as f32 * col };
+                let x = start.x + c as f32 * col;
                 let mut top = y;
-                if cards {
-                    header(ui, c, x, top, col, action);
-                    top += 34. * z;
-                }
                 if let Some(i) = *cell {
                     for j in visible(&self.work.doc, i) {
                         let indent = ((self.work.doc.topics[j].depth
@@ -313,76 +334,59 @@ impl BigThoughts {
                     top += 44. * z + 4.;
                 }
                 bottom = bottom.max(top);
-                if cards {
-                    y = bottom;
-                }
             }
-            y = bottom + if cards { 14. * z } else { 2. };
+            y = bottom + self.row_button(ui, start.x, bottom, span, Some(r), action);
         }
-        ui.expand_to_include_rect(Rect::from_min_max(
-            start,
-            pos2(start.x + col * if cards { 1. } else { count as f32 }, y),
-        ));
+        ui.expand_to_include_rect(Rect::from_min_max(start, pos2(start.x + span + add, y)));
     }
-    fn collection_chart(&self, ui: &mut Ui, grid: &Grid) {
-        for (c, col) in grid.columns.iter().enumerate() {
-            if col.kind != "Numeric" && grid.columns.iter().any(|v| v.kind == "Numeric") {
-                continue;
+    fn row_button(
+        &mut self,
+        ui: &mut Ui,
+        x: f32,
+        y: f32,
+        width: f32,
+        row: Option<usize>,
+        action: &mut Option<Action>,
+    ) -> f32 {
+        let h = if cfg!(target_os = "android") {
+            36.
+        } else {
+            17.
+        };
+        let area = Rect::from_min_size(pos2(x, y), vec2(width, h)).intersect(ui.clip_rect());
+        if area.is_positive() {
+            let hit = ui
+                .interact(
+                    area,
+                    ui.scope_id().with(("insert row", row)),
+                    Sense::click(),
+                )
+                .on_hover_text("Insert row below");
+            let ink = ui.visuals().text_color();
+            let c = ink.gamma_multiply(if hit.hovered() { 0.95 } else { 0.42 });
+            let center = pos2(area.center().x, y + h * 0.45);
+            let p = ui.painter_at(area);
+            for side in [-1., 1.] {
+                p.line_segment(
+                    [
+                        center + vec2(side * 12., 0.),
+                        center + vec2(side * (area.width() * 0.46), 0.),
+                    ],
+                    Stroke::new(1., c.gamma_multiply(0.36)),
+                );
             }
-            ui.strong(&col.name);
-            let mut values = vec![];
-            if col.kind == "Numeric" {
-                for row in &grid.rows {
-                    if let Some(i) = row.cells[c]
-                        && let Ok(v) = self.work.doc.topics[i].title.trim().parse::<f64>()
-                        && v.is_finite()
-                    {
-                        let label = row.cells[0]
-                            .map(|j| self.work.doc.topics[j].title.clone())
-                            .unwrap_or_default();
-                        values.push((label, v));
-                    }
-                }
-            } else {
-                let mut counts = std::collections::BTreeMap::<String, usize>::new();
-                for i in grid.rows.iter().filter_map(|row| row.cells[c]) {
-                    let t = &self.work.doc.topics[i];
-                    let label = if col.kind == "Boolean" {
-                        t.checked.unwrap_or(false).to_string()
-                    } else {
-                        t.title.trim().into()
-                    };
-                    if !label.is_empty() {
-                        *counts.entry(label).or_default() += 1;
-                    }
-                }
-                values.extend(counts.into_iter().map(|(k, v)| (k, v as f64)));
-            }
-            let max = values
-                .iter()
-                .map(|(_, v)| v.abs())
-                .fold(0., f64::max)
-                .max(f64::MIN_POSITIVE);
-            for (name, value) in values {
-                ui.horizontal(|ui| {
-                    ui.add_sized([156., 23.], egui::Label::new(name).truncate());
-                    let (bar, _) = ui.allocate_exact_size(vec2(200., 16.), Sense::hover());
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            bar.min,
-                            vec2(bar.width() * (value.abs() / max) as f32, bar.height()),
-                        ),
-                        3.,
-                        if value < 0. {
-                            ui.visuals().error_fg_color
-                        } else {
-                            ui.visuals().selection.bg_fill
-                        },
-                    );
-                    ui.label(value.to_string());
-                });
+            paint_icon(
+                &mut self.icons,
+                &p,
+                "plus",
+                Rect::from_center_size(center, Vec2::splat(14.)),
+                c,
+            );
+            if hit.clicked() {
+                *action = Some(Action::Row(row));
             }
         }
+        h
     }
     pub(in crate::app) fn render_collection(
         &mut self,
@@ -392,15 +396,40 @@ impl BigThoughts {
         full: bool,
     ) {
         let t = &self.work.doc.topics[root];
-        let view = if model::view(t) == "Chart"
-            && self.selected != root
-            && (root..self.work.doc.branch_end(root)).contains(&self.selected)
+        let doc = &self.work.doc;
+        let parent = placement::parent(doc, root);
+        let dark = self.dark_appearance();
+        let palette = self
+            .layout_cache
+            .as_ref()
+            .and_then(|(_, l)| l.nodes.iter().find(|n| n.i == parent));
+        let fill = palette.map_or_else(
+            || {
+                canvas::topic_fill(
+                    doc,
+                    &doc.topics[parent],
+                    self.appearance_color("accent", accent),
+                    parent == 0,
+                    dark,
+                )
+            },
+            |n| canvas::node_fill(doc, n, dark),
+        );
+        let base = if doc.topics[parent].depth == 1
+            && let Some(n) = palette
         {
-            "Table"
+            canvas::themed_color(doc, "ink").unwrap_or_else(|| {
+                if dark {
+                    canvas::mix(n.color, Color32::WHITE, 0.55)
+                } else {
+                    canvas::mix(n.color, Color32::BLACK, 0.70)
+                }
+            })
         } else {
-            model::view(t)
-        }
-        .to_owned();
+            self.appearance_color("ink", tone)
+        };
+        let ink = canvas::style(doc, &doc.topics[parent], "textColor")
+            .map_or(base, |v| canvas::color(v, base));
         let mut panel = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("collection", t.id(), full))
@@ -409,8 +438,20 @@ impl BigThoughts {
         );
         panel.shrink_clip_rect(rect.shrink(3.));
         let ui = &mut panel;
-        let ink = ui.visuals().text_color();
-        ui.painter().rect_filled(rect, 7., ui.visuals().panel_fill);
+        let visuals = ui.visuals_mut();
+        visuals.override_text_color = Some(ink);
+        visuals.faint_bg_color = canvas::mix(ink, fill, 0.035);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., canvas::mix(ink, fill, 0.15));
+        for (style, strength) in [
+            (&mut visuals.widgets.inactive, 0.08),
+            (&mut visuals.widgets.hovered, 0.15),
+            (&mut visuals.widgets.active, 0.20),
+        ] {
+            style.weak_bg_fill = canvas::mix(ink, fill, strength);
+            style.bg_fill = style.weak_bg_fill;
+            style.fg_stroke.color = ink;
+        }
+        ui.painter().rect_filled(rect, 7., fill);
         let z = if full {
             1.
         } else {
@@ -496,47 +537,13 @@ impl BigThoughts {
                 }
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("view")
-                .width(78.)
-                .selected_text(&view)
-                .show_ui(ui, |ui| {
-                    for v in VIEWS {
-                        if ui.selectable_label(view == v, v).clicked() {
-                            action = Some(Action::View(v));
-                        }
-                    }
-                });
-            if ui
-                .add(icon_button(ui, &mut self.icons, "plus", "Row", "Add row"))
-                .clicked()
-            {
-                action = Some(Action::Row);
-            }
-            if ui
-                .add(icon_button(
-                    ui,
-                    &mut self.icons,
-                    "plus",
-                    "Column",
-                    "Add column",
-                ))
-                .clicked()
-            {
-                action = Some(Action::Column(None));
-            }
-        });
         if ui.available_height() > 12. {
             egui::ScrollArea::both()
-                .id_salt(("records", &view))
+                .id_salt("records")
                 .auto_shrink([false, false])
                 .min_scrolled_height(8.)
                 .show(ui, |ui| {
-                    if view == "Chart" {
-                        self.collection_chart(ui, &grid);
-                    } else {
-                        self.collection_grid(ui, &grid, view == "Cards", z, &mut action);
-                    }
+                    self.collection_grid(ui, &grid, z, &mut action);
                 });
         }
         let ctx = ui.ctx();
@@ -577,14 +584,14 @@ impl BigThoughts {
                     self.fold(i);
                 }
                 Action::Full(i, full) => self.show_collection(i, full),
-                Action::View(view) => self.collection_view(root, view),
-                Action::Row => self.collection_row(root, 0),
+                Action::Row(after) => self.collection_row(root, &grid, after, 0, true),
                 Action::Column(col) => self.column_form(root, col),
                 Action::Empty(r, c) => self.open_cell(root, &grid.rows[r], c, &grid, true),
                 Action::Files(i) => {
                     self.select(i);
                     self.dock(Dock::Files);
                 }
+                Action::Preview(source) => self.viewer = Some(images::Viewer::new(source)),
                 Action::Reference(i) => {
                     self.select(i);
                     self.start_jump_link(true);

@@ -1,5 +1,7 @@
 use super::*;
 use std::sync::mpsc;
+mod viewer;
+pub(super) use viewer::{Source, Viewer, expand_button};
 type Loaded = Result<media::Graphic, String>;
 struct Entry {
     image: Loaded,

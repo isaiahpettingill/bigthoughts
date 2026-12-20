@@ -35,7 +35,7 @@ impl Topic {
         })
     }
     pub fn embedded(&self) -> bool {
-        self.collection() && !self.folded() && self.fields["collection"]["view"] != "Map"
+        self.collection() && !self.folded()
     }
     pub fn attachments(&self) -> impl Iterator<Item = &str> {
         self.fields

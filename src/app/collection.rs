@@ -34,7 +34,6 @@ const TYPES: [&str; 7] = [
     "Date",
     "Reference",
 ];
-const VIEWS: [&str; 4] = ["Table", "Cards", "Chart", "Map"];
 
 fn owner(doc: &Document, mut i: usize) -> Option<usize> {
     loop {
@@ -74,23 +73,7 @@ impl BigThoughts {
         if self.work.doc.topics[root].folded() {
             self.fold(root);
         }
-        if model::view(&self.work.doc.topics[root]) == "Map" {
-            self.collection_view(root, "Table");
-        }
         self.collection.full = full.then(|| self.work.doc.topics[root].id().to_owned());
-        self.reveal = true;
-    }
-    fn collection_view(&mut self, root: usize, view: &str) {
-        self.select(root);
-        self.commit();
-        self.snapshot();
-        let t = &mut self.work.doc.topics[root];
-        t.fields.remove("folded");
-        t.fields.get_mut("collection").unwrap()["view"] = json!(view);
-        if view == "Map" {
-            self.collection.full = None;
-            self.view.fit = true;
-        }
         self.reveal = true;
     }
     pub(super) fn full_collection(&mut self) -> Option<usize> {
@@ -108,20 +91,25 @@ impl BigThoughts {
         self.collection.full = None;
         None
     }
-    fn collection_row(&mut self, root: usize, col: usize) {
+    fn collection_row(
+        &mut self,
+        root: usize,
+        grid: &Grid,
+        after: Option<usize>,
+        col: usize,
+        edit: bool,
+    ) {
         self.commit();
         self.snapshot();
-        let grid = Grid::read(&self.work.doc, root);
-        let t = &mut self.work.doc.topics[root];
-        t.fields.remove("folded");
-        if model::view(t) == "Chart" {
-            t.fields.get_mut("collection").unwrap()["view"] = json!("Table");
-        }
-        let first = model::add_row(&mut self.work.doc, root, &grid.columns);
+        self.work.doc.topics[root].fields.remove("folded");
+        let first = grid.insert_after(&mut self.work.doc, root, after);
         self.selected = first + col.min(grid.columns.len() - 1);
-        self.edit();
-        if let Some(d) = &mut self.draft {
-            d.created = true;
+        self.reveal = true;
+        if edit {
+            self.edit();
+            if let Some(d) = &mut self.draft {
+                d.created = true;
+            }
         }
     }
     fn open_cell(&mut self, root: usize, row: &model::Record, col: usize, grid: &Grid, edit: bool) {
@@ -181,12 +169,11 @@ impl BigThoughts {
                     })
                 });
                 let grid = Grid::read(&self.work.doc, root);
-                if let Some(row) = grid.rows.first()
-                    && model::view(&self.work.doc.topics[root]) != "Chart"
-                {
-                    self.open_cell(root, row, 0, &grid, true);
+                let edit = command != Some("Child");
+                if let Some(row) = grid.rows.first() {
+                    self.open_cell(root, row, 0, &grid, edit);
                 } else {
-                    self.collection_row(root, 0);
+                    self.collection_row(root, &grid, None, 0, edit);
                 }
                 return true;
             }
@@ -219,18 +206,12 @@ impl BigThoughts {
         let Some((row, col)) = grid.locate(self.selected) else {
             return false;
         };
-        let edit = ctx.input(|i| i.key_pressed(Key::Tab) || i.key_pressed(Key::Enter));
-        let width = grid.columns.len() as isize;
-        let offset = (row as isize + dy) * width + col as isize + dx;
-        if offset < 0 {
-            if edit {
-                self.select(root);
-                self.edit();
+        let (tab, enter) = ctx.input(|i| (i.key_pressed(Key::Tab), i.key_pressed(Key::Enter)));
+        if tab || enter {
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
             }
-            return true;
-        }
-        let (r, c) = ((offset / width) as usize, (offset % width) as usize);
-        if edit {
+            self.commit();
             ctx.input_mut(|i| {
                 i.events.retain(|e| {
                     !matches!(
@@ -244,10 +225,23 @@ impl BigThoughts {
                 })
             });
         }
-        if let Some(record) = grid.rows.get(r) {
-            self.open_cell(root, record, c, &grid, edit);
-        } else if edit {
-            self.collection_row(root, c);
+        if enter {
+            self.collection_row(root, &grid, Some(row), col, true);
+            return true;
+        }
+        let width = grid.columns.len() as isize;
+        let mut c = col as isize + dx;
+        let mut r = row as isize + dy;
+        if tab {
+            r += c.div_euclid(width);
+            c = c.rem_euclid(width);
+        }
+        if r >= 0 && (0..width).contains(&c) {
+            if let Some(record) = grid.rows.get(r as usize) {
+                self.open_cell(root, record, c as usize, &grid, false);
+            } else if tab {
+                self.collection_row(root, &grid, None, 0, false);
+            }
         }
         true
     }
@@ -337,10 +331,7 @@ impl BigThoughts {
             self.select(root);
             self.snapshot();
             if form.new {
-                if !grid.rows.is_empty()
-                    && self.work.doc.topics[root].embedded()
-                    && model::view(&self.work.doc.topics[root]) != "Chart"
-                {
+                if !grid.rows.is_empty() && self.work.doc.topics[root].embedded() {
                     self.selected = self.work.doc.branch_end(root);
                     self.reveal = true;
                 }
@@ -423,20 +414,10 @@ impl BigThoughts {
             self.fold(root);
             return;
         }
-        ui.menu_button("View", |ui| {
-            for view in VIEWS {
-                if ui
-                    .selectable_label(view == model::view(&self.work.doc.topics[root]), view)
-                    .clicked()
-                {
-                    self.collection_view(root, view);
-                    ui.close();
-                }
-            }
-        });
         if ui.button("Add row").clicked() {
             ui.close();
-            self.collection_row(root, 0);
+            let grid = Grid::read(&self.work.doc, root);
+            self.collection_row(root, &grid, grid.locate(i).map(|(r, _)| r), 0, true);
             return;
         }
         if ui.button("Add column…").clicked() {

@@ -412,7 +412,7 @@ impl Layout {
             if filter.as_ref().is_some_and(|v| !v[i]) || hidden.is_some_and(|depth| d > depth) {
                 continue;
             }
-            hidden = if t.embedded()
+            hidden = if t.collection()
                 || (reveal.is_none()
                     && t.folded()
                     && !doc
@@ -450,7 +450,13 @@ impl Layout {
                     (parent.side, parent.color)
                 }
             };
-            let color = style(doc, t, "stroke").map(|v| color(v, c)).unwrap_or(c);
+            let color = if t.embedded()
+                && let Some(p) = parent
+            {
+                nodes[p].color
+            } else {
+                style(doc, t, "stroke").map(|v| color(v, c)).unwrap_or(c)
+            };
             let mut preview = if t.title.trim().is_empty() {
                 notes.get(t.id()).and_then(|body| document_heading(body))
             } else {
@@ -891,7 +897,13 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
             scene.stroke(&Stroke::new(1.2), tr, vc(n.color), None, &body);
             continue;
         }
-        let fill = node_fill(doc, n, dark);
+        let fill = if t.embedded()
+            && let Some(parent) = n.parent
+        {
+            node_fill(doc, &layout.nodes[parent], dark)
+        } else {
+            node_fill(doc, n, dark)
+        };
         scene.fill(Fill::NonZero, tr, vc(fill), None, &body);
         if root {
             scene.stroke(

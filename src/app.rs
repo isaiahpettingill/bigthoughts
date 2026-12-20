@@ -598,6 +598,7 @@ pub struct BigThoughts {
     gpu_failed: bool,
     icons: Icons,
     graphics: images::Cache,
+    viewer: Option<images::Viewer>,
     fonts: fonts::Fonts,
     playing: HashMap<String, Play>,
     draft: Option<Draft>,
@@ -675,6 +676,7 @@ impl BigThoughts {
             gpu_failed: false,
             icons: Icons::new(),
             graphics: Default::default(),
+            viewer: None,
             fonts: Default::default(),
             #[cfg(target_os = "linux")]
             wayland: wayland::Receiver::new(cc),
@@ -2117,6 +2119,7 @@ impl BigThoughts {
         self.connector_focus = true;
     }
     fn topic_menu(&mut self, ui: &mut Ui, export_topic: usize) {
+        self.preview_menu(ui, export_topic);
         if ui.button("Edit").clicked() {
             ui.close();
             self.edit();
@@ -2744,6 +2747,7 @@ impl BigThoughts {
                 .is_some()
             {
                 ui.strong("Image");
+                self.preview_menu(ui, self.selected);
                 if let Some(mode) = levels::choose(
                     ui,
                     "Crop",
@@ -3183,11 +3187,6 @@ impl BigThoughts {
             return;
         }
         let presenting = self.show.is_some();
-        if !presenting && let Some(root) = self.full_collection() {
-            self.render_collection(ui, root, r, true);
-            self.collection_popup(ui);
-            return;
-        }
         let response = ui.allocate_rect(
             r,
             if presenting {
@@ -3243,6 +3242,11 @@ impl BigThoughts {
             ));
         }
         let layout = self.layout_cache.as_ref().unwrap().1.clone();
+        if !presenting && let Some(root) = self.full_collection() {
+            self.render_collection(ui, root, r, true);
+            self.collection_popup(ui);
+            return;
+        }
         if std::mem::take(&mut self.tools.fit) {
             let bounds = layout
                 .nodes
@@ -3693,7 +3697,21 @@ impl BigThoughts {
             if t.string("graphic").is_some() {
                 let img = canvas::image_rect(&t, &mut body, z);
                 let over = pointer.is_some_and(|pos| img.contains(pos));
-                let tap = clicked && over && (is_touch || self.reduced);
+                if !presenting
+                    && !picking
+                    && !editing
+                    && self.drag.is_none()
+                    && self.link_from.is_none()
+                    && ((response.double_clicked() && over && mods.is_none())
+                        || ((sel || ui.rect_contains_pointer(img))
+                            && images::expand_button(ui, &mut self.icons, img)))
+                {
+                    self.viewer = Some(images::Viewer::new(images::Source::File(
+                        t.string("graphic").unwrap().to_owned(),
+                    )));
+                    taken = true;
+                }
+                let tap = clicked && !taken && over && (is_touch || self.reduced);
                 let animated = self.graphic(&p, &t, img, over && hover && !is_touch, tap, now);
                 if animated {
                     live.insert(t.id().to_owned());
@@ -3916,6 +3934,15 @@ impl BigThoughts {
                         &self.drawings,
                     ) {
                         Some(markdown::Hit::Link(url)) => activate_inline(&url),
+                        Some(markdown::Hit::Drawing(kind, source)) => {
+                            ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
+                            if response.double_clicked() {
+                                self.viewer = Some(images::Viewer::new(images::Source::Drawing(
+                                    kind, source,
+                                )));
+                                taken = true;
+                            }
+                        }
                         Some(markdown::Hit::Task(byte)) => {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             if clicked {
@@ -3995,7 +4022,25 @@ impl BigThoughts {
                     p.galley(origin, gal, color);
                 }
             }
-            if n.children {
+            if t.collection() && t.folded() {
+                let center = self.view.pos(r, n.fold_center()) + vec2(n.side * 6., 0.);
+                let size = if is_touch { 26. } else { 19. };
+                let button = Rect::from_center_size(center, Vec2::splat(size));
+                p.rect_filled(button.expand(2.), 4., surface);
+                paint_icon(&mut self.icons, &p, "table-2", button, c);
+                if !presenting
+                    && !picking
+                    && pointer
+                        .is_some_and(|p| button.expand(if is_touch { 8. } else { 3. }).contains(p))
+                {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if clicked {
+                        fold = Some(n.i);
+                        taken = true;
+                        self.reveal = true;
+                    }
+                }
+            } else if n.children {
                 let center = self.view.pos(r, n.fold_center());
                 let radius = (5.5 * z).clamp(4., 10.);
                 p.circle_filled(center, radius, bg);
@@ -4487,10 +4532,16 @@ impl eframe::App for BigThoughts {
         let updating = self.updater.prompt();
         #[cfg(target_os = "android")]
         let updating = false;
-        if !updating && !self.fonts.open && !self.drive.open && !self.editing_table() {
+        if !updating
+            && !self.fonts.open
+            && !self.drive.open
+            && !self.editing_table()
+            && self.viewer.is_none()
+        {
             self.shortcuts(&ctx);
         }
         if !self.fonts.open
+            && self.viewer.is_none()
             && !self.editing_table()
             && self.writer.is_none()
             && self.tools.open.is_none()
@@ -4560,6 +4611,7 @@ impl eframe::App for BigThoughts {
             && !self.preferences.open
             && !self.drive.open
             && self.writer.is_none()
+            && self.viewer.is_none()
             && self.pending.is_none()
             && self.overlay.is_none()
             && self.notice.is_none()
@@ -4578,7 +4630,9 @@ impl eframe::App for BigThoughts {
             self.overlay = None;
             self.cancel_font_dialog();
         }
-        if let Some(menu) = self.touch_menu
+        if self.viewer.is_some() && self.pending.is_none() && self.notice.is_none() {
+            self.image_dialog(&ctx);
+        } else if let Some(menu) = self.touch_menu
             && self.pending.is_none()
             && self.notice.is_none()
         {
