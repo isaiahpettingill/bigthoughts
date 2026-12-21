@@ -1,4 +1,5 @@
 use super::*;
+use egui::emath::GuiRounding;
 
 enum Action {
     Select(usize, bool),
@@ -6,7 +7,10 @@ enum Action {
     Fold(usize),
     Full(usize, bool),
     Row(Option<usize>),
-    Column(Option<Column>),
+    EditColumn(usize),
+    InsertColumn(usize),
+    MoveColumn(usize, usize),
+    DeleteColumn(usize),
     Empty(usize, usize),
     Preview(images::Source),
     Reference(usize),
@@ -14,6 +18,64 @@ enum Action {
     Jump(String, String),
     Files(usize),
     Task(usize, Option<usize>),
+}
+fn header_menu(
+    ui: &mut Ui,
+    icons: &mut Icons,
+    c: usize,
+    count: usize,
+    action: &mut Option<Action>,
+) {
+    if cfg!(target_os = "android") {
+        ui.spacing_mut().interact_size.y = 44.;
+    }
+    for (icon, label, enabled, command) in [
+        ("pencil", "Edit column…", true, Action::EditColumn(c)),
+        (
+            "panel-left-open",
+            "Insert column left…",
+            count < 128,
+            Action::InsertColumn(c),
+        ),
+        (
+            "panel-right-open",
+            "Insert column right…",
+            count < 128,
+            Action::InsertColumn(c + 1),
+        ),
+        (
+            "arrow-left",
+            "Move left",
+            c > 0,
+            Action::MoveColumn(c, c.saturating_sub(1)),
+        ),
+        (
+            "arrow-right",
+            "Move right",
+            c + 1 < count,
+            Action::MoveColumn(c, c + 1),
+        ),
+        (
+            "trash-2",
+            "Delete column",
+            count > 1,
+            Action::DeleteColumn(c),
+        ),
+    ] {
+        if matches!(command, Action::DeleteColumn(_)) {
+            ui.separator();
+        }
+        if ui
+            .add_enabled(
+                enabled,
+                icon_button(ui, icons, icon, label, label).frame_when_inactive(false),
+            )
+            .clicked()
+        {
+            *action = Some(command);
+            ui.close();
+        }
+    }
 }
 fn click(response: &egui::Response, i: usize) -> Option<Action> {
     if response.secondary_clicked() {
@@ -46,7 +108,7 @@ fn visible(doc: &Document, start: usize) -> Vec<usize> {
     ids
 }
 impl BigThoughts {
-    fn cell_height(&mut self, ctx: &egui::Context, i: usize, w: f32, z: f32) -> f32 {
+    fn cell_height(&mut self, ctx: &egui::Context, i: usize, w: f32, z: f32, kind: &str) -> f32 {
         let t = &self.work.doc.topics[i];
         let font = canvas::text_size(&self.work.doc, t) * z;
         let text = self
@@ -57,7 +119,23 @@ impl BigThoughts {
         // Rows above the viewport still contribute to scroll geometry. Keep
         // plain phrase measurements, but remeasure live diagrams and math.
         let plain = !text.contains(['\n', '`', '$', '%', '\\', '#', '<']);
-        let width = (w - 40. * z).max(32.);
+        let badges = [
+            t.collection()
+                || self
+                    .work
+                    .doc
+                    .topics
+                    .get(i + 1)
+                    .is_some_and(|next| next.depth > t.depth),
+            t.checked.is_some() || kind == "Boolean",
+            t.string("link").is_some() || kind == "Reference",
+            t.fields.get("jumpLinks").is_some_and(|v| v[0].is_object()),
+            t.attachments().next().is_some(),
+        ]
+        .into_iter()
+        .filter(|v| *v)
+        .count();
+        let width = (w - 10. * z - badges as f32 * (20. * z + 2.)).max(10.);
         let measure = || {
             crate::topic_markdown::cell(text).height(
                 width,
@@ -69,7 +147,7 @@ impl BigThoughts {
         let h = if !plain {
             measure()
         } else if text.len() as f32 * font <= width {
-            font * 1.5
+            font * 1.28
         } else {
             let heights = &mut self.collection.heights;
             if heights.len() > 8192 {
@@ -78,13 +156,17 @@ impl BigThoughts {
             let key = egui::util::hash((text, width.to_bits(), font.to_bits()));
             *heights.entry(key).or_insert_with(measure)
         };
-        (h + (20. + media::player_height(t)) * z
+        (h + (9. + media::player_height(t)) * z
             + if t.string("graphic").is_some() {
                 88. * z
             } else {
                 0.
             })
-        .max(44. * z)
+        .max(if cfg!(target_os = "android") {
+            44.
+        } else {
+            32. * z
+        })
     }
     fn collection_cell(
         &mut self,
@@ -125,11 +207,11 @@ impl BigThoughts {
         } else {
             visuals.widgets.noninteractive.bg_stroke
         };
-        p.rect(rect, 6., fill, edge, egui::StrokeKind::Inside);
+        p.rect(rect, 4., fill, edge, egui::StrokeKind::Inside);
         if let Some(a) = click(&hit, i) {
             *action = Some(a);
         }
-        let mut body = rect.shrink(5. * z);
+        let mut body = rect.shrink2(vec2(5., 3.) * z);
         if self.inline_media(
             &p,
             &t,
@@ -263,30 +345,30 @@ impl BigThoughts {
         let header_h = (32. * z).max(add);
         let start = ui.cursor().min;
         let mut y = start.y;
-        let header =
-            |ui: &mut Ui, c: usize, x: f32, y: f32, w: f32, action: &mut Option<Action>| {
-                let rect = Rect::from_min_size(pos2(x, y), vec2(w, header_h)).shrink(2.);
-                if ui.is_rect_visible(rect) {
-                    let column = &grid.columns[c];
-                    let label = if column.kind == "Node" {
-                        column.name.clone()
-                    } else {
-                        format!("{} · {}", column.name, column.kind)
-                    };
-                    if ui
-                        .put(
-                            rect,
-                            egui::Button::new(egui::RichText::new(label).strong().size(14. * z))
-                                .truncate(),
-                        )
-                        .clicked()
-                    {
-                        *action = Some(Action::Column(Some(column.clone())));
-                    }
-                }
-            };
+        let column_rect = |c: usize, top: f32, h: f32| {
+            Rect::from_min_size(pos2(start.x + c as f32 * col + 2., top), vec2(col - 4., h))
+                .round_ui()
+        };
         for c in 0..count {
-            header(ui, c, start.x + c as f32 * col, y, col, action);
+            let rect = column_rect(c, y + 2., header_h - 4.);
+            if ui.is_rect_visible(rect) {
+                let column = &grid.columns[c];
+                let label = if column.kind == "Node" {
+                    column.name.clone()
+                } else {
+                    format!("{} · {}", column.name, column.kind)
+                };
+                let response = ui.place(
+                    rect,
+                    egui::Button::new(egui::RichText::new(label).strong().size(14. * z))
+                        .min_size(rect.size())
+                        .truncate(),
+                );
+                if response.clicked() {
+                    *action = Some(Action::EditColumn(c));
+                }
+                response.context_menu(|ui| header_menu(ui, &mut self.icons, c, count, action));
+            }
         }
         let edge = Rect::from_min_size(pos2(start.x + span, y), vec2(add, header_h));
         if ui
@@ -297,16 +379,33 @@ impl BigThoughts {
             .on_hover_text("Add column")
             .clicked()
         {
-            *action = Some(Action::Column(None));
+            *action = Some(Action::InsertColumn(count));
         }
         y += header_h + 2.;
         if grid.rows.is_empty() {
             y += self.row_button(ui, start.x, y, span, None, action);
         }
         for (r, row) in grid.rows.iter().enumerate() {
-            let mut bottom = y;
+            // Measure the whole record before painting. Expanded child topics
+            // start below the shared row and retain their own natural height.
+            let mut row_height = if cfg!(target_os = "android") {
+                44.0_f32
+            } else {
+                32. * z
+            };
             for (c, cell) in row.cells.iter().enumerate() {
-                let x = start.x + c as f32 * col;
+                if let Some(i) = *cell {
+                    row_height = row_height.max(self.cell_height(
+                        ui.ctx(),
+                        i,
+                        col - 4.,
+                        z,
+                        &grid.columns[c].kind,
+                    ));
+                }
+            }
+            let mut bottom = y + row_height;
+            for (c, cell) in row.cells.iter().enumerate() {
                 let mut top = y;
                 if let Some(i) = *cell {
                     for j in visible(&self.work.doc, i) {
@@ -316,9 +415,13 @@ impl BigThoughts {
                             * 14.
                             * z)
                             .min(col * 0.38);
-                        let w = col - indent - 6.;
-                        let h = self.cell_height(ui.ctx(), j, w, z);
-                        let rect = Rect::from_min_size(pos2(x + indent + 3., top), vec2(w, h));
+                        let h = if j == i {
+                            row_height
+                        } else {
+                            self.cell_height(ui.ctx(), j, col - 4. - indent, z, "Node")
+                        };
+                        let mut rect = column_rect(c, top, h);
+                        rect.min.x += indent;
                         self.collection_cell(
                             ui,
                             j,
@@ -331,10 +434,11 @@ impl BigThoughts {
                             },
                             action,
                         );
-                        top += h + 4.;
+                        bottom = bottom.max(rect.bottom());
+                        top = rect.bottom() + 3.;
                     }
                 } else {
-                    let rect = Rect::from_min_size(pos2(x + 3., top), vec2(col - 6., 44. * z));
+                    let rect = column_rect(c, top, row_height);
                     if ui.is_rect_visible(rect)
                         && ui
                             .put(rect, icon_button(ui, &mut self.icons, "plus", "", "Add"))
@@ -342,13 +446,13 @@ impl BigThoughts {
                     {
                         *action = Some(Action::Empty(r, c));
                     }
-                    top += 44. * z + 4.;
                 }
-                bottom = bottom.max(top);
             }
             y = bottom + self.row_button(ui, start.x, bottom, span, Some(r), action);
         }
-        ui.expand_to_include_rect(Rect::from_min_max(start, pos2(start.x + span + add, y)));
+        ui.expand_to_include_rect(
+            Rect::from_min_max(start, pos2(start.x + span + add, y)).round_ui(),
+        );
     }
     fn row_button(
         &mut self,
@@ -362,7 +466,7 @@ impl BigThoughts {
         let h = if cfg!(target_os = "android") {
             36.
         } else {
-            17.
+            15.
         };
         let area = Rect::from_min_size(pos2(x, y), vec2(width, h)).intersect(ui.clip_rect());
         if area.is_positive() {
@@ -426,6 +530,20 @@ impl BigThoughts {
             },
             |n| canvas::node_fill(doc, n, dark),
         );
+        // Keep distinct branch colors and explicit fills. Low-chroma paper
+        // themes use a clean surface rather than tinting the entire grid.
+        let [r, g, b, _] = fill.to_array();
+        let fill = if r.max(g).max(b) - r.min(g).min(b) <= 24
+            && canvas::style(doc, &doc.topics[parent], "fill").is_none()
+        {
+            if dark {
+                Color32::from_rgb(35, 46, 62)
+            } else {
+                Color32::from_rgb(251, 253, 255)
+            }
+        } else {
+            fill
+        };
         let base = if doc.topics[parent].depth == 1
             && let Some(n) = palette
         {
@@ -604,7 +722,10 @@ impl BigThoughts {
                 }
                 Action::Full(i, full) => self.show_collection(i, full),
                 Action::Row(after) => self.collection_row(root, &grid, after, 0, true),
-                Action::Column(col) => self.column_form(root, col),
+                Action::EditColumn(c) => self.column_form(root, Some(grid.columns[c].clone()), c),
+                Action::InsertColumn(c) => self.column_form(root, None, c),
+                Action::MoveColumn(c, to) => self.move_column(root, &grid, c, to),
+                Action::DeleteColumn(c) => self.delete_column(root, &grid, c),
                 Action::Empty(r, c) => self.open_cell(root, &grid.rows[r], c, &grid, true),
                 Action::Files(i) => {
                     self.select(i);

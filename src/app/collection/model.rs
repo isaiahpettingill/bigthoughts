@@ -205,6 +205,21 @@ impl Grid {
         }
         Self { columns, rows }
     }
+    // Ordinary topics dragged into the table implicitly occupy the first
+    // column. Bind them to its ID before changing the order of the schema.
+    pub(super) fn pin_first_column(&self, doc: &mut Document) {
+        let first = self.columns[0].id;
+        for row in &self.rows {
+            if let Some(i) = row.cells[0] {
+                let fields = &mut doc.topics[i].fields;
+                if fields.get("cell").is_none_or(|v| {
+                    v["column"].as_u64() != Some(first) || v["row"].as_u64() != Some(row.id)
+                }) {
+                    fields.insert("cell".into(), json!({"column":first,"row":row.id}));
+                }
+            }
+        }
+    }
     pub fn locate(&self, i: usize) -> Option<(usize, usize)> {
         self.rows.iter().enumerate().find_map(|(r, row)| {
             row.cells
@@ -263,6 +278,25 @@ mod tests {
         assert_eq!(grid.locate(4), Some((1, 0)));
         assert_eq!(d.branch_end(2), 4);
         assert_eq!(d.branch_end(root), 5);
+    }
+    #[test]
+    fn inserting_before_implicit_cells_keeps_rows_and_descendants() {
+        let mut d = Document::new();
+        let root = d.insert(1, 1, "Projects");
+        initialize(&mut d, root);
+        let i = d.insert(d.branch_end(root), 2, "Dragged topic");
+        d.insert(i + 1, 3, "Notes");
+        let mut grid = Grid::read(&d, root);
+        grid.pin_first_column(&mut d);
+        let col = Column::new("Priority".into());
+        add_column(&mut d, root, &grid.rows, col.id);
+        grid.columns.insert(0, col);
+        d.topics[root].fields.get_mut("collection").unwrap()["columns"] = json!(grid.columns);
+        let result = Grid::read(&d, root);
+        assert_eq!(result.rows.len(), 2);
+        assert_eq!(result.locate(i), Some((1, 1)));
+        assert!(result.rows.iter().all(|r| r.cells[0].is_some()));
+        assert_eq!(d.branch_end(i), i + 2);
     }
     #[test]
     fn insert_below_keeps_cell_children_and_later_rows_intact() {

@@ -23,7 +23,7 @@ impl State {
 struct ColumnForm {
     root: String,
     column: Column,
-    new: bool,
+    insert_at: Option<usize>,
 }
 const TYPES: [&str; 7] = [
     "Node",
@@ -279,7 +279,7 @@ impl BigThoughts {
         }
         true
     }
-    fn column_form(&mut self, root: usize, column: Option<Column>) {
+    fn column_form(&mut self, root: usize, column: Option<Column>, at: usize) {
         self.commit();
         self.outline_active = false;
         if column.is_none()
@@ -292,7 +292,7 @@ impl BigThoughts {
         }
         self.collection.column = Some(ColumnForm {
             root: self.work.doc.topics[root].id().into(),
-            new: column.is_none(),
+            insert_at: column.is_none().then_some(at),
             column: column.unwrap_or_else(|| Column::new(String::new())),
         });
     }
@@ -313,7 +313,7 @@ impl BigThoughts {
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("collection column")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 50.).clamp(230., 340.));
-            ui.heading(if form.new {
+            ui.heading(if form.insert_at.is_some() {
                 "Add column"
             } else {
                 "Edit column"
@@ -348,7 +348,11 @@ impl BigThoughts {
                 save = ui
                     .add_enabled(
                         valid,
-                        egui::Button::new(if form.new { "Add" } else { "Save" }),
+                        egui::Button::new(if form.insert_at.is_some() {
+                            "Add"
+                        } else {
+                            "Save"
+                        }),
                     )
                     .clicked()
                     || valid && field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
@@ -364,13 +368,14 @@ impl BigThoughts {
             }
             self.select(root);
             self.snapshot();
-            if form.new {
+            if let Some(at) = form.insert_at {
+                grid.pin_first_column(&mut self.work.doc);
                 if !grid.rows.is_empty() && self.work.doc.topics[root].embedded() {
                     self.selected = self.work.doc.branch_end(root);
                     self.reveal = true;
                 }
                 model::add_column(&mut self.work.doc, root, &grid.rows, form.column.id);
-                grid.columns.push(form.column);
+                grid.columns.insert(at.min(grid.columns.len()), form.column);
             } else if let Some(target) = grid.columns.iter_mut().find(|c| c.id == form.column.id) {
                 *target = form.column;
             }
@@ -396,6 +401,18 @@ impl BigThoughts {
         } else {
             self.snapshot();
         }
+    }
+    fn move_column(&mut self, root: usize, grid: &Grid, from: usize, to: usize) {
+        self.commit();
+        self.snapshot();
+        grid.pin_first_column(&mut self.work.doc);
+        self.work.doc.topics[root]
+            .fields
+            .get_mut("collection")
+            .unwrap()["columns"]
+            .as_array_mut()
+            .unwrap()
+            .swap(from, to);
     }
     fn delete_column(&mut self, root: usize, grid: &Grid, c: usize) {
         self.delete_cells(root, grid.rows.iter().filter_map(|r| r.cells[c]).collect());
@@ -451,18 +468,17 @@ impl BigThoughts {
             self.fold(root);
             return;
         }
+        let grid = Grid::read(&self.work.doc, root);
         if ui.button("Add row").clicked() {
             ui.close();
-            let grid = Grid::read(&self.work.doc, root);
             self.collection_row(root, &grid, grid.locate(i).map(|(r, _)| r), 0, true);
             return;
         }
         if ui.button("Add column…").clicked() {
             ui.close();
-            self.column_form(root, None);
+            self.column_form(root, None, grid.columns.len());
             return;
         }
-        let grid = Grid::read(&self.work.doc, root);
         if i == root && grid.columns.len() > 1 {
             ui.menu_button("Delete column", |ui| {
                 for (c, column) in grid.columns.iter().enumerate() {
@@ -477,7 +493,7 @@ impl BigThoughts {
         if let Some((r, c)) = grid.locate(i) {
             if ui.button("Edit column…").clicked() {
                 ui.close();
-                self.column_form(root, Some(grid.columns[c].clone()));
+                self.column_form(root, Some(grid.columns[c].clone()), c);
                 return;
             }
             if ui.button("Delete row").clicked() {

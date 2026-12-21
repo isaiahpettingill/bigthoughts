@@ -975,8 +975,11 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
 /// Keep the parent color on the cells and recess the surrounding surface.
 pub(crate) fn table_background(fill: Color32) -> Color32 {
     let luma = (54 * fill.r() as u16 + 183 * fill.g() as u16 + 19 * fill.b() as u16) / 256;
-    let gray = (luma as u8).saturating_sub(40).max(12);
-    mix(Color32::from_gray(gray), fill, 0.72)
+    if luma >= 150 {
+        Color32::from_rgb(228, 235, 244)
+    } else {
+        Color32::from_rgb(19, 26, 38)
+    }
 }
 pub fn node_fill(doc: &Document, n: &Node, dark: bool) -> Color32 {
     topic_fill(doc, &doc.topics[n.i], n.color, n.parent.is_none(), dark)
