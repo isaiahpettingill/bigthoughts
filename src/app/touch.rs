@@ -28,6 +28,36 @@ fn targets(ui: &mut Ui) {
     ui.spacing_mut().button_padding = vec2(8., 6.);
 }
 impl BigThoughts {
+    // egui sets this flag at end_pass for cursor moves and focus changes.
+    // egui-winit implements it by disabling then enabling the IME, which on
+    // Android actually hides and shows the entire keyboard.
+    pub(super) fn keep_keyboard(
+        &mut self,
+        ctx: &egui::Context,
+        ime: &mut Option<egui::output::IMEOutput>,
+    ) {
+        if let Some(current) = ime {
+            current.should_interrupt_composition = false;
+        } else if self.touch_ime.is_some()
+            && ctx.input(|i| i.focused)
+            && self.tabs.editing()
+            && self.touch_menu.is_none()
+            && !self.drive.open
+            && self.pending.is_none()
+            && self.notice.is_none()
+            && (self.taps.is_some()
+                || self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| d.begin || ctx.text_edit_focused())
+                || ctx.input(|i| i.pointer.primary_down()))
+        {
+            // Only bridge an existing session, never summon a keyboard on a
+            // first tap while double/triple-tap recognition is still pending.
+            *ime = self.touch_ime;
+        }
+        self.touch_ime = *ime;
+    }
     pub(super) fn node_tap(&mut self, ctx: &egui::Context, i: usize) {
         let now = ctx.input(|i| i.time);
         let topic = self.work.doc.topics[i].id();
@@ -83,7 +113,26 @@ impl BigThoughts {
             return;
         }
         let remaining = ctx.input(|i| tap.at + GAP - i.time);
-        if remaining > 0. || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        let typing = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Ime(
+                            egui::ImeEvent::Commit(_) | egui::ImeEvent::Preedit { .. }
+                        )
+                        | egui::Event::Paste(_)
+                        | egui::Event::Key {
+                            pressed: true,
+                            key: Key::Backspace | Key::Delete,
+                            ..
+                        }
+                )
+            })
+        });
+        if !typing
+            && (remaining > 0. || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()))
+        {
             self.taps = Some(tap);
             ctx.request_repaint_after(Duration::from_secs_f64(remaining.max(0.03)));
             return;

@@ -561,6 +561,7 @@ pub struct BigThoughts {
     tools: tools::Tools,
     touch_menu: Option<touch::Menu>,
     taps: Option<touch::Taps>,
+    touch_ime: Option<egui::output::IMEOutput>,
     graph_motion: Option<graph::Motion>,
     packages: tools::Packages,
     overlay: Option<commands::Overlay>,
@@ -704,6 +705,7 @@ impl BigThoughts {
             tools: Default::default(),
             touch_menu: None,
             taps: None,
+            touch_ime: None,
             graph_motion: None,
             packages: tools::Packages::load(cc.egui_ctx.clone()),
             overlay: None,
@@ -4500,6 +4502,10 @@ impl BigThoughts {
             // A previous edit of this topic may have left its caret at zero.
             // Reset only on entry, never while the user is moving the caret.
             egui::text_edit::TextEditState::default().store(&ctx, id);
+            if cfg!(target_os = "android") {
+                // Let input arriving during a node switch reach the new editor this pass.
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
         }
         let family = topic_font(&self.work.doc, &self.work.doc.topics[d.index], &font_family);
         let before = d.text.len();
@@ -4591,6 +4597,11 @@ impl BigThoughts {
     }
 }
 impl eframe::App for BigThoughts {
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if cfg!(target_os = "android") {
+            self.keep_keyboard(ctx, &mut output.platform_output.ime);
+        }
+    }
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(target_os = "android")]
         {

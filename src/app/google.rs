@@ -1,4 +1,5 @@
 use super::*;
+mod browser;
 use crate::drive::{Account, CONFLICT, Change, File, Folder, Vault};
 use age::secrecy::ExposeSecret;
 use std::{
@@ -168,6 +169,7 @@ impl Drive {
         });
     }
     fn list(&mut self, ctx: &egui::Context, more: bool) {
+        self.chosen = None;
         let page = if more {
             self.next.clone()
         } else {
@@ -742,15 +744,35 @@ impl BigThoughts {
         let editing = self.tabs.editing();
         let binding = self.work.drive.clone();
         let d = &mut self.drive;
+        // A file listing keeps the picker in place; opening and signing in
+        // still use the dedicated progress/cancel dialog.
+        let listing = d.job.is_some() && d.reading && d.chosen.is_none();
+        let browse = d.form == Form::Browse
+            && d.create.is_none()
+            && !d.accounts.is_empty()
+            && d.vault
+                .as_ref()
+                .is_some_and(|v| cfg!(target_os = "android") || !v.client_id().is_empty())
+            && (d.job.is_none() || listing);
         let modal = egui::Modal::new(egui::Id::unique((
             "drive",
             d.form,
             d.create.is_some(),
             d.vault.is_some(),
-            d.job.is_some() && d.form != Form::Folder,
+            d.job.is_some() && !listing && d.form != Form::Folder,
         )))
         .show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 54.).clamp(230., 490.));
+            if browse {
+                chosen = d.browser(
+                    ui,
+                    &mut self.icons,
+                    &mut self.work,
+                    editing,
+                    self.draft.is_none() && self.writer.is_none(),
+                );
+                return;
+            }
             ui.heading("Google Drive");
             if d.form == Form::Folder {
                 if let Some(e) = &d.error {
@@ -971,117 +993,12 @@ impl BigThoughts {
                 });
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(icon_button(
-                        ui,
-                        &mut self.icons,
-                        "plus",
-                        "New map…",
-                        "New map…",
-                    ))
-                    .clicked()
-                {
-                    d.name_map(&self.work, true);
-                }
-                let label = if self.work.unsaved {
-                    "Save to Drive…"
-                } else {
-                    "Save a copy…"
-                };
-                if editing
-                    && ui
-                        .add(icon_button(ui, &mut self.icons, "save", label, label))
-                        .clicked()
-                {
-                    d.name_map(&self.work, false);
-                }
-            });
-            if let Some(b) = &binding {
-                if let Some(e) = &b.error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&b.file.name);
-                    if !b.uploading && !b.conflict && ui.button("Sync now").clicked() {
-                        if let Some(b) = &mut self.work.drive {
-                            b.next = Instant::now();
-                        }
-                        d.open = false;
-                    }
-                    if !b.uploading
-                        && self.draft.is_none()
-                        && self.writer.is_none()
-                        && ui.button("Reload…").clicked()
-                    {
-                        d.form = Form::Reload;
-                    }
-                });
-                ui.separator();
-            }
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("drive-account")
-                    .selected_text(&account.email)
-                    .show_ui(ui, |ui| {
-                        for (i, a) in d.accounts.iter().enumerate() {
-                            ui.selectable_value(&mut d.selected, i, &a.email);
-                        }
-                    });
-                if ui.button("Add account…").clicked() {
-                    d.form = Form::Login;
-                }
-                if ui.button("Remove…").clicked() {
-                    d.form = Form::Remove;
-                }
-            });
-            if d.accounts[d.selected].id != account.id {
-                d.query.clear();
-                d.list(ctx, false);
-                return;
-            }
-            ui.horizontal(|ui| {
-                let search = egui::TextEdit::singleline(&mut d.query)
-                    .hint_text("Name prefix")
-                    .desired_width((ui.available_width() - 86.).max(120.));
-                // Returning from a listing job must not reopen the soft keyboard.
-                let field = if cfg!(target_os = "android") {
-                    ui.add(search)
-                } else {
-                    modal_field(ui, search)
-                };
-                if ui.button("Search").clicked()
-                    || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                {
-                    d.list(ctx, false);
-                }
-            });
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.38)
-                .show(ui, |ui| {
-                    if d.files.is_empty() && d.job.is_none() {
-                        ui.weak("No maps");
-                    }
-                    for f in &d.files {
-                        if ui
-                            .add(egui::Button::new(&f.name).truncate())
-                            .on_hover_text(format!("{} · {}", f.modified, f.id))
-                            .clicked()
-                        {
-                            chosen = Some((account.clone(), f.clone()));
-                        }
-                    }
-                    if !d.next.is_empty() && ui.button("More").clicked() {
-                        d.list(ctx, true);
-                    }
-                });
-            modal_actions(ui, |ui| {
-                if ui.button("Close").clicked() {
-                    d.back();
-                    d.open = false;
-                }
-            });
         });
-        if modal.should_close() && d.form == Form::Folder {
+        if modal.should_close() && browse {
+            d.job = None;
+            d.open = false;
+            d.back();
+        } else if modal.should_close() && d.form == Form::Folder {
             d.job = None;
             d.back();
         } else if modal.should_close() && d.job.is_none() {

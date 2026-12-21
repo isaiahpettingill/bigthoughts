@@ -2,6 +2,14 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+// Keep the launcher tied to the same artwork as the desktop application.
+def launcherResources = layout.buildDirectory.dir('generated/launcher/res')
+def launcherIcon = tasks.register('copyLauncherIcon', Sync) {
+    from('../assets/bigthoughts.png')
+    into(launcherResources.map { it.dir('drawable-nodpi') })
+    rename 'bigthoughts.png', 'desktop_icon.png'
+}
+
 android {
     namespace 'app.bigthoughts'
     compileSdk 36
@@ -13,6 +21,7 @@ android {
         versionName providers.gradleProperty('versionName').getOrElse('dev')
     }
     sourceSets.main {
+        res.srcDir launcherResources
         if (project.hasProperty('staging')) {
             assets.srcDir "${project.staging}/assets"
             jniLibs.srcDir "${project.staging}/jniLibs"
@@ -27,6 +36,8 @@ android {
         minifyEnabled false
     }
 }
+
+tasks.named('preBuild') { dependsOn launcherIcon }
 
 dependencies {
     implementation 'com.google.android.gms:play-services-auth:21.4.0'
