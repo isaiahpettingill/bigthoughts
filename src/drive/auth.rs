@@ -73,13 +73,24 @@ impl Vault {
         let path = path();
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir).map_err(err)?;
-        let lock = std::fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("google-drive.lock"))
-            .map_err(err)?;
-        lock.lock().map_err(err)?;
+        // Android's std::fs::File::lock is unsupported. All activities and
+        // workers share one app process and the same private account store.
+        #[cfg(target_os = "android")]
+        let _guard = {
+            static WRITES: Mutex<()> = Mutex::new(());
+            WRITES.lock().map_err(err)?
+        };
+        #[cfg(not(target_os = "android"))]
+        let _guard = {
+            let lock = std::fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join("google-drive.lock"))
+                .map_err(err)?;
+            lock.lock().map_err(err)?;
+            lock
+        };
         let current = match std::fs::read(&path) {
             Ok(b) => Some(crate::media::digest(&b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
