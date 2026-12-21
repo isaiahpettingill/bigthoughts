@@ -530,20 +530,6 @@ impl BigThoughts {
             },
             |n| canvas::node_fill(doc, n, dark),
         );
-        // Keep distinct branch colors and explicit fills. Low-chroma paper
-        // themes use a clean surface rather than tinting the entire grid.
-        let [r, g, b, _] = fill.to_array();
-        let fill = if r.max(g).max(b) - r.min(g).min(b) <= 24
-            && canvas::style(doc, &doc.topics[parent], "fill").is_none()
-        {
-            if dark {
-                Color32::from_rgb(35, 46, 62)
-            } else {
-                Color32::from_rgb(251, 253, 255)
-            }
-        } else {
-            fill
-        };
         let base = if doc.topics[parent].depth == 1
             && let Some(n) = palette
         {
