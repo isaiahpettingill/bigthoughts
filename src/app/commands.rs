@@ -116,14 +116,28 @@ impl BigThoughts {
         });
     }
     pub(super) fn jump_to(&mut self, i: usize) {
-        let mut depth = self.work.doc.topics[i].depth;
+        self.reveal_link(i, None);
+    }
+    pub(super) fn reveal_link(&mut self, i: usize, other: Option<usize>) {
+        self.commit();
+        self.taps = None;
+        self.link_from = None;
         let mut open = Vec::new();
-        for j in (0..i).rev() {
-            let t = &self.work.doc.topics[j];
-            if t.depth < depth {
-                depth = t.depth;
-                if t.folded() {
-                    open.push(j);
+        for endpoint in std::iter::once(i).chain(other) {
+            let mut depth = self.work.doc.topics[endpoint].depth;
+            if endpoint == i && other.is_some() && self.work.doc.topics[i].folded() {
+                open.push(i);
+            }
+            for j in (0..endpoint).rev() {
+                if depth == 0 {
+                    break;
+                }
+                let t = &self.work.doc.topics[j];
+                if t.depth < depth {
+                    depth = t.depth;
+                    if t.folded() {
+                        open.push(j);
+                    }
                 }
             }
         }

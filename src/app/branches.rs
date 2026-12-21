@@ -564,7 +564,7 @@ impl BigThoughts {
     }
     fn paste_forest_with_links(
         &mut self,
-        forest: Document,
+        mut forest: Document,
         placement: Placement,
         destinations: Option<(&str, &str, bool)>,
     ) {
@@ -572,12 +572,24 @@ impl BigThoughts {
             return;
         }
         let target = self.selected;
-        let slot = placement.slot(&self.work.doc, target);
+        let graph = self
+            .graph_root(target)
+            .filter(|&root| root != target || !placement.sibling());
+        let slot = if let Some(root) = graph {
+            if forest.topics.iter().any(|t| t.graph() || t.collection()) {
+                self.notice = Some("A graph cannot contain another graph or table".into());
+                return;
+            }
+            self.prepare_graph_paste(root, &mut forest);
+            Placement::Child.slot(&self.work.doc, root)
+        } else {
+            placement.slot(&self.work.doc, target)
+        };
         if forest.topics.iter().any(|t| t.depth + slot.depth > 256) {
             self.notice = Some("Branch is too deep".into());
             return;
         }
-        let sides = if target != 0 && placement.sibling() {
+        let sides = if graph.is_none() && target != 0 && placement.sibling() {
             let layout = self.map_layout(0);
             layout
                 .nodes

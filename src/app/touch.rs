@@ -180,6 +180,39 @@ impl BigThoughts {
             });
     }
     fn add_buttons(&mut self, ui: &mut Ui, width: f32) {
+        if let Some(root) = self.graph_root(self.selected) {
+            let member = root != self.selected;
+            if ui
+                .add_sized(
+                    [width, TAP],
+                    icon_button(ui, &mut self.icons, "plus", "Node", "Add node"),
+                )
+                .clicked()
+            {
+                self.graph_node(root, None, None);
+            }
+            let (icon, label) = if member {
+                ("link-2", "Connect")
+            } else if self.work.doc.topics[root].folded() {
+                ("expand", "Expand")
+            } else {
+                ("shrink", "Collapse")
+            };
+            if ui
+                .add_sized(
+                    [width, TAP],
+                    icon_button(ui, &mut self.icons, icon, label, label),
+                )
+                .clicked()
+            {
+                if member {
+                    self.start_graph_edge(self.selected);
+                } else {
+                    self.graph_action(graph::Action::Collapse(root));
+                }
+            }
+            return;
+        }
         let sibling = self.selected != 0 && self.selected != self.focus;
         if ui
             .add_sized(
@@ -248,13 +281,19 @@ impl BigThoughts {
     fn quick_topic(&mut self, ui: &mut Ui, i: usize) {
         let width = ((ui.available_width() - 16.) / 5.).max(38.);
         let folded = self.work.doc.topics[i].folded();
+        let graph = self.graph_root(i);
+        let vertex = graph.is_some_and(|g| g != i);
         let mut picked = None;
         for pair in [
             [
                 ("pencil", "Edit"),
                 ("clipboard-paste", "Paste"),
-                ("plus", "Child"),
-                ("list-plus", "Sibling"),
+                ("plus", if graph.is_some() { "Add node" } else { "Child" }),
+                if vertex {
+                    ("link-2", "Connect")
+                } else {
+                    ("list-plus", "Sibling")
+                },
                 ("trash-2", "Delete"),
             ],
             [
@@ -262,10 +301,14 @@ impl BigThoughts {
                 ("file-text", "Document"),
                 ("image", "Image"),
                 ("paperclip", "Attach"),
-                (
-                    if folded { "chevron-down" } else { "chevron-up" },
-                    if folded { "Expand" } else { "Fold" },
-                ),
+                if vertex {
+                    ("shrink", "Collapse graph")
+                } else {
+                    (
+                        if folded { "chevron-down" } else { "chevron-up" },
+                        if folded { "Expand" } else { "Fold" },
+                    )
+                },
             ],
         ] {
             ui.horizontal(|ui| {
@@ -274,7 +317,8 @@ impl BigThoughts {
                         "Sibling" => i != 0 && i != self.focus,
                         "Delete" => i != 0,
                         "Fold" | "Expand" => {
-                            self.work.doc.branch_end(i) > i + 1
+                            graph.is_some()
+                                || self.work.doc.branch_end(i) > i + 1
                                 || self.work.doc.topics[i].collection()
                         }
                         _ => true,
@@ -306,6 +350,9 @@ impl BigThoughts {
             "Edit" => self.edit(),
             #[cfg(target_os = "android")]
             "Paste" => self.mobile_paste(ui.ctx(), i),
+            "Add node" => self.graph_node(graph.unwrap(), None, None),
+            "Connect" => self.start_graph_edge(i),
+            "Collapse graph" => self.graph_action(graph::Action::Collapse(graph.unwrap())),
             "Child" | "Sibling" => self.add(label == "Child", false),
             "Document" => self.open_writer(ui.ctx()),
             "Fold" | "Expand" => self.fold(i),

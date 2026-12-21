@@ -522,6 +522,7 @@ struct SceneKey {
     dark: bool,
 }
 mod google;
+mod graph;
 mod keys;
 mod levels;
 mod outline;
@@ -560,6 +561,7 @@ pub struct BigThoughts {
     tools: tools::Tools,
     touch_menu: Option<touch::Menu>,
     taps: Option<touch::Taps>,
+    graph_motion: Option<graph::Motion>,
     packages: tools::Packages,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
@@ -702,6 +704,7 @@ impl BigThoughts {
             tools: Default::default(),
             touch_menu: None,
             taps: None,
+            graph_motion: None,
             packages: tools::Packages::load(cc.egui_ctx.clone()),
             overlay: None,
             show: None,
@@ -1013,6 +1016,16 @@ impl BigThoughts {
         });
     }
     fn add(&mut self, child: bool, before: bool) {
+        if let Some(root) = self.graph_root(self.selected)
+            && (root != self.selected || child)
+        {
+            self.graph_node(
+                root,
+                None,
+                (child && self.selected != root).then_some(self.selected),
+            );
+            return;
+        }
         self.commit();
         self.reveal = true;
         self.snapshot();
@@ -1052,7 +1065,7 @@ impl BigThoughts {
         let branches: Vec<_> = self
             .selected_indices()
             .into_iter()
-            .filter(|&j| d.branch_end(j) > j + 1 || d.topics[j].collection())
+            .filter(|&j| d.branch_end(j) > j + 1 || d.topics[j].collection() || d.topics[j].graph())
             .collect();
         if branches.is_empty() {
             return;
@@ -1083,8 +1096,15 @@ impl BigThoughts {
                 vec![start]
             };
             self.snapshot();
-            let t = &self.work.doc.topics;
+            let graph = self.work.doc.graph_owner(i);
             for source in sources.into_iter().filter(|&j| j != i) {
+                if let Some(root) = graph
+                    && self.work.doc.graph_owner(source) == graph
+                {
+                    self.graph_edge(root, source, i);
+                    continue;
+                }
+                let t = &self.work.doc.topics;
                 self.work.doc.links.push(json!({"id":format!("r{:016x}",getrandom::u64().unwrap_or(self.work.doc.links.len() as u64)),"from":t[source].id(),"to":t[i].id(),"end":"arrow"}));
             }
         } else if extend && i != self.selected {
@@ -2157,10 +2177,18 @@ impl BigThoughts {
         self.topic_groups(ui, export_topic);
     }
     fn topic_groups(&mut self, ui: &mut Ui, export_topic: usize) {
-        ui.menu_button("Relational table", |ui| {
-            self.collection_menu(ui, export_topic)
-        });
-        self.structure_menu(ui);
+        let graph = self.graph_root(export_topic);
+        if !self.selected_cell() && !self.work.doc.topics[export_topic].collection() {
+            ui.menu_button("Graph space", |ui| self.graph_menu(ui, export_topic));
+        }
+        if graph.is_none() {
+            ui.menu_button("Relational table", |ui| {
+                self.collection_menu(ui, export_topic)
+            });
+        }
+        if graph.is_none_or(|g| g == export_topic) {
+            self.structure_menu(ui);
+        }
         ui.menu_button("Links", |ui| {
             if ui
                 .add(egui::Button::new("Link topics").shortcut_text(self.keys.label("Link topics")))
@@ -2205,7 +2233,8 @@ impl BigThoughts {
         });
         ui.menu_button("Appearance", |ui| {
             self.geometry_menu(ui, "Shape", "shape", levels::SHAPES);
-            if self.selected != 0
+            if graph.is_none_or(|g| g == export_topic)
+                && self.selected != 0
                 && self.work.doc.topics[self.selected].string("kind") != Some("floating")
             {
                 self.geometry_menu(ui, "Connector", "connector", levels::CONNECTORS);
@@ -2224,7 +2253,9 @@ impl BigThoughts {
                 ("Sibling after", false, false),
                 ("Sibling before", false, true),
             ] {
-                if cfg!(target_os = "android") && self.touch_menu.is_some() && !before {
+                if graph.is_some_and(|g| g != export_topic)
+                    || (cfg!(target_os = "android") && self.touch_menu.is_some() && !before)
+                {
                     continue;
                 }
                 if ui
@@ -3386,7 +3417,9 @@ impl BigThoughts {
                 l.near(world, 7. / camera.zoom) || l.mid.distance(world) < 11. / camera.zoom
             })
         };
-        if response.drag_started()
+        let graph_drag = !presenting && self.graph_drag(&response, &layout, r, pointer, hit);
+        if !graph_drag
+            && response.drag_started()
             && !self.pinching
             && self.jump_source.is_none()
             && !self.placing_share()
@@ -3396,10 +3429,10 @@ impl BigThoughts {
                 .unwrap_or(r.center());
             self.tools.bend = link_at(start)
                 .filter(|_| {
-                    !layout
-                        .nodes
-                        .iter()
-                        .any(|n| self.view.rect(r, n.rect).contains(start))
+                    !layout.nodes.iter().any(|n| {
+                        !self.work.doc.topics[n.i].graph_open()
+                            && self.view.rect(r, n.rect).contains(start)
+                    })
                 })
                 .map(|l| l.index);
             self.drag = layout
@@ -3407,7 +3440,8 @@ impl BigThoughts {
                 .iter()
                 .rev()
                 .find(|n| {
-                    self.view.rect(r, n.rect).contains(start)
+                    self.tools.bend.is_none()
+                        && self.view.rect(r, n.rect).contains(start)
                         && n.parent.is_some()
                         && (!is_touch || n.i == self.selected)
                 })
@@ -3417,7 +3451,8 @@ impl BigThoughts {
                     current: start,
                 });
         }
-        if (response.dragged() || response.drag_stopped())
+        if !graph_drag
+            && (response.dragged() || response.drag_stopped())
             && let Some(index) = self.tools.bend
             && !self.pinching
             && let Some(link) = layout.relations.iter().find(|l| l.index == index)
@@ -3436,7 +3471,7 @@ impl BigThoughts {
             self.layout_cache = None;
             self.view.fit = false;
             ctx.request_repaint();
-        } else if (response.dragged() || response.drag_stopped()) && !self.pinching {
+        } else if !graph_drag && (response.dragged() || response.drag_stopped()) && !self.pinching {
             if let Some(d) = &mut self.drag {
                 if let Some(pos) = pointer.or_else(|| ctx.input(|i| i.pointer.latest_pos())) {
                     d.current = pos;
@@ -3578,7 +3613,7 @@ impl BigThoughts {
         let surface = self.appearance_color("surface", chrome);
         let highlight = self.appearance_color("accent", accent);
         if !presenting
-            && hit.is_none()
+            && hit.is_none_or(|i| self.work.doc.topics[i].graph_open())
             && let Some(rel) = pointer.and_then(link_at)
         {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3617,6 +3652,7 @@ impl BigThoughts {
         }
         let mut edit_connector = None;
         let mut collections = Vec::new();
+        let mut graph_action = None;
         for n in &layout.nodes {
             if z >= 0.35
                 && let Some(text) = self.work.doc.topics[n.i]
@@ -3646,6 +3682,34 @@ impl BigThoughts {
             let sel = !presenting
                 && (n.i == self.selected || self.extra.contains(self.work.doc.topics[n.i].id()));
             if rc.height() < 7. && !sel {
+                continue;
+            }
+            if self.work.doc.topics[n.i].graph_open() {
+                let (header, action) =
+                    self.graph_header(ui, n, rc, ink, sel, !presenting && !picking);
+                if action.is_some() {
+                    graph_action = action;
+                }
+                if self.draft.as_ref().is_some_and(|d| d.index == n.i) {
+                    edit_rect = Some((n.i, header));
+                }
+                if !presenting
+                    && !taken
+                    && clicked
+                    && hit == Some(n.i)
+                    && let Some(pos) = pointer.filter(|pos| pos.y > header.bottom())
+                {
+                    taken = true;
+                    self.taps = None;
+                    if response.double_clicked() {
+                        let point = ((pos - r.center() - self.view.pan) / z).to_pos2();
+                        let at = canvas::graph::fraction(n.rect, vec2(100., 44.), point);
+                        graph_action = Some(graph::Action::Add(n.i, Some(at)));
+                    } else {
+                        self.select(n.i);
+                        self.commit();
+                    }
+                }
                 continue;
             }
             if self.work.doc.topics[n.i].embedded() {
@@ -3706,7 +3770,7 @@ impl BigThoughts {
                 taken = true;
                 self.taps = None;
             }
-            let table_icon = (t.collection() && t.folded()).then(|| {
+            let container_icon = ((t.collection() || t.graph()) && t.folded()).then(|| {
                 let size = 18. * z;
                 let center = body.center() + vec2(n.side * (body.width() - size) * 0.5, 0.);
                 if n.side < 0. {
@@ -4082,8 +4146,14 @@ impl BigThoughts {
                     p.galley(origin, gal, color);
                 }
             }
-            if let Some(button) = table_icon {
-                paint_icon(&mut self.icons, &p, "table-2", button, c);
+            if let Some(button) = container_icon {
+                paint_icon(
+                    &mut self.icons,
+                    &p,
+                    if t.graph() { "waypoints" } else { "table-2" },
+                    button,
+                    c,
+                );
                 if !presenting
                     && !picking
                     && pointer
@@ -4121,6 +4191,14 @@ impl BigThoughts {
             }
         }
         self.playing.retain(|id, _| live.contains(id));
+        if !presenting
+            && !picking
+            && self.link_from.is_none()
+            && self.folded_link_buttons(ui, &layout, r, highlight, surface)
+        {
+            ctx.request_discard("reveal hidden connection");
+            return;
+        }
         if picking && hover {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
             if let Some(n) = layout.nodes.iter().find(|n| Some(n.i) == hit) {
@@ -4213,7 +4291,12 @@ impl BigThoughts {
             self.select(i);
             self.open_writer(&ctx);
         }
-        if let Some(from) = self.link_from
+        if let Some(action) = graph_action {
+            self.graph_action(action);
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(from) = self.graph_edge_source().or(self.link_from)
             && let Some(n) = layout.nodes.iter().find(|n| n.i == from)
             && let Some(to) = pointer
         {
@@ -4459,7 +4542,10 @@ impl BigThoughts {
             .layouter(&mut style)
             .desired_width(width)
             .show(&mut field);
-        if cell && d.begin && self.work.doc.topics[d.index].collection() {
+        if d.begin
+            && ((cell && self.work.doc.topics[d.index].collection())
+                || self.work.doc.topics[d.index].graph_open())
+        {
             let mut state = out.state.clone();
             state
                 .cursor

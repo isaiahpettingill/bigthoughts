@@ -2,7 +2,7 @@ use super::*;
 use vello::kurbo::{Ellipse, Shape};
 
 pub fn shape<'a>(doc: &'a Document, t: &'a Topic) -> &'a str {
-    if t.embedded() {
+    if t.embedded() || t.graph_open() {
         return "rounded";
     }
     style(doc, t, "shape")
@@ -195,7 +195,8 @@ pub(super) fn sibling_bends(doc: &Document, nodes: &[Node]) -> Vec<[Option<f32>;
     let mut bends = vec![[None; 2]; nodes.len()];
     for n in nodes {
         let Some(parent) = n.parent else { continue };
-        if n.rib.is_some()
+        if doc.topics[nodes[parent].i].graph_open()
+            || n.rib.is_some()
             || matches!(
                 doc.topics[n.i].string("kind"),
                 Some("floating" | "callout" | "summary")
@@ -219,6 +220,9 @@ pub(super) fn sibling_bends(doc: &Document, nodes: &[Node]) -> Vec<[Option<f32>;
 pub fn connector(doc: &Document, layout: &Layout, n: &Node) -> Option<Connector> {
     let parent = n.parent?;
     let p = &layout.nodes[parent];
+    if doc.topics[p.i].graph_open() {
+        return None;
+    }
     let t = &doc.topics[n.i];
     if matches!(t.string("kind"), Some("floating" | "summary")) {
         return None;

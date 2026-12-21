@@ -212,6 +212,21 @@ fn svg(
             let _ = write!(s, "<desc>{}</desc>", esc(&text));
         }
     }
+    for n in &l.nodes {
+        let t = &d.topics[n.i];
+        if t.graph_open() {
+            let (path, _) = canvas::outline("rounded", n.rect, false);
+            let color = canvas::hex(n.color);
+            let _ = write!(
+                s,
+                r#"<path d="{}" stroke="{color}" stroke-width="1.6" stroke-dasharray="7 5" fill="{color}" fill-opacity="0.085"/><text x="{}" y="{}" font-family="sans-serif" font-size="16" fill="{label_ink}">{}</text>"#,
+                path.to_svg(),
+                n.rect.left() + 16.,
+                n.rect.top() + 29.,
+                esc(&t.title)
+            );
+        }
+    }
     for a in &l.decorations {
         let _ = write!(
             s,
@@ -276,6 +291,9 @@ fn svg(
     }
     for n in &l.nodes {
         let t = &d.topics[n.i];
+        if t.graph_open() {
+            continue;
+        }
         let r = n.rect;
         let k = canvas::shape(d, t);
         let mut body = canvas::content(r, k, 1.);

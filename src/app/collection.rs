@@ -60,6 +60,12 @@ impl BigThoughts {
         self.reveal = true;
     }
     pub(super) fn add_collection(&mut self, child: bool) {
+        if self
+            .graph_root(self.selected)
+            .is_some_and(|root| child || root != self.selected)
+        {
+            return;
+        }
         self.outline_active = false;
         self.add(child, false);
         self.work.doc.topics[self.selected].title = "Table".into();
@@ -71,7 +77,9 @@ impl BigThoughts {
         }
     }
     pub(super) fn convert_to_table(&mut self) {
-        if self.work.doc.topics[self.selected].collection() {
+        if self.work.doc.topics[self.selected].collection()
+            || self.graph_root(self.selected).is_some()
+        {
             return;
         }
         self.commit();

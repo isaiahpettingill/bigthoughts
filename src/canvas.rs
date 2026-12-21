@@ -13,10 +13,12 @@ use vello::{
 };
 
 mod geometry;
+pub(crate) mod graph;
 mod layouts;
 mod relations;
 pub use geometry::{boundary, connector, content, outline, shape};
 pub use layouts::matches;
+pub use relations::FoldedLink;
 
 pub const PALETTE: [&str; 6] = [
     "#A36E47", "#726C91", "#637E68", "#4E817C", "#547C9E", "#A67663",
@@ -300,6 +302,7 @@ pub struct Layout {
     connector_bends: Vec<[Option<f32>; 2]>,
     pub decorations: Vec<layouts::Decoration>,
     pub relations: Vec<relations::Relation>,
+    pub folded_links: std::collections::BTreeMap<usize, Vec<relations::FoldedLink>>,
     pub bounds: Rect,
 }
 // A single even-length cycle interleaved between left and right gives each
@@ -387,7 +390,8 @@ impl Layout {
             .style
             .get("layout")
             .is_some_and(|v| v["compact"] == true);
-        let mut nodes = vec![];
+        let mut nodes: Vec<Node> = vec![];
+        let mut graph_members = Vec::new();
         let mut stack: Vec<usize> = vec![];
         let mut hidden = None;
         let mut which = 0;
@@ -420,6 +424,7 @@ impl Layout {
                 continue;
             }
             hidden = if t.collection()
+                || (t.graph() && t.folded())
                 || (reveal.is_none()
                     && t.folded()
                     && !doc
@@ -433,6 +438,7 @@ impl Layout {
             };
             stack.truncate(d);
             let parent = stack.last().copied();
+            let graph_parent = parent.filter(|&p| doc.topics[nodes[p].i].graph_open());
             let idx = nodes.len();
             let (side, c) = match parent {
                 None => (
@@ -512,9 +518,11 @@ impl Layout {
                 drawing,
                 measure,
             );
-            let size = if t.embedded() {
+            let size = if t.graph_open() {
+                graph::size(t)
+            } else if t.embedded() {
                 vec2(690., 335.)
-            } else if t.collection() {
+            } else if t.collection() || t.graph() {
                 geometry::outer(
                     vec2(size.x + TABLE_ICON_SPACE, size.y.max(34.)),
                     shape(doc, t),
@@ -524,20 +532,33 @@ impl Layout {
             };
             let rect = Rect::from_center_size(Pos2::ZERO, size);
             let has = doc.topics.get(i + 1).is_some_and(|n| n.depth > t.depth);
-            nodes.push(Node {
+            let node = Node {
                 i,
                 parent,
                 rect,
                 side,
                 color,
-                children: has || t.collection(),
+                children: graph_parent.is_none() && (has || t.collection() || t.graph()),
                 preview,
                 formula,
                 rich_title: rich.is_some(),
                 drawing_width,
                 rib: None,
                 vertical: false,
-            });
+            };
+            if let Some(p) = graph_parent {
+                // The tree layout only sees the enclosing frame. Member positions
+                // and relationship edges are resolved once that frame has settled.
+                let frame = nodes[p]
+                    .rect
+                    .size()
+                    .max(size + vec2(44., graph::HEADER + 44.));
+                nodes[p].rect = Rect::from_center_size(Pos2::ZERO, frame);
+                span[p] = frame.y + if compact { 7. } else { 16. };
+                graph_members.push(node);
+                continue;
+            }
+            nodes.push(node);
             if let Some(parent) = parent {
                 children[parent].push(idx);
             }
@@ -728,11 +749,14 @@ impl Layout {
         }
         layouts::separate_subtrees(doc, &mut nodes, &children);
         let (decorations, extra) = layouts::decorate(doc, &mut nodes);
+        graph::place(doc, &mut nodes, graph_members);
         let connector_bends = geometry::sibling_bends(doc, &nodes);
         let mut bounds = nodes.iter().fold(extra, |b, n| b.union(n.rect));
         let relations = relations::build(doc, &nodes, &mut bounds);
+        let folded_links = relations::folded_links(doc, &nodes);
         Self {
             nodes,
+            folded_links,
             connector_bends,
             decorations,
             relations,
@@ -840,6 +864,25 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         }
         scene.fill(Fill::NonZero, Affine::scale(ppp as f64), dot, None, &dots);
     }
+    for n in &layout.nodes {
+        if doc.topics[n.i].graph_open() && view.rect(r, n.rect).intersects(r) {
+            let (path, _) = outline("rounded", n.rect, false);
+            scene.fill(
+                Fill::NonZero,
+                tr,
+                vc(n.color.gamma_multiply(0.085)),
+                None,
+                &path,
+            );
+            scene.stroke(
+                &Stroke::new(1.6).with_dashes(0., [7., 5.]),
+                tr,
+                vc(n.color),
+                None,
+                &path,
+            );
+        }
+    }
     for a in &layout.decorations {
         let mut stroke = Stroke::new(1.8);
         if a.dashed {
@@ -895,7 +938,7 @@ pub fn scene(doc: &Document, layout: &Layout, view: View, r: Rect, ppp: f32, dar
         }
         let root = n.parent.is_none();
         let k = shape(doc, t);
-        if k == "none" {
+        if k == "none" || t.graph_open() {
             continue;
         }
         let (body, filled) = outline(k, rc, root);

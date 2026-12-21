@@ -67,6 +67,8 @@ available), or `typst` for a document snippet with explicit imports. The
 
 Right-click a topic or use Style → Topic to change its shape or incoming connector and add a connector note. Click a connector note to edit it. Style → Levels sets depth defaults. **Ctrl+T** adds a [draggable callout](docs/screens/callout.png) with a triangular tail pointing to its owner. Callouts are separate from Markdown documents.
 
+**Topic → Graph space** adds a free-form graph. Double-click empty space to place a node, drag to move it, and Shift-drag between nodes to connect them. On mobile, select a node, tap **Connect**, then tap the destination. The graph header switches new edges between directed and undirected. Drag the lower-right grip to resize. Jump arrows reveal connections hidden by folded branches.
+
 Drag a branch onto a topic to reparent it; hold Alt to position instead. Topic → Structure includes boundaries, groups, summaries, sorting and numbering. Click a relationship to change its label, routing, markers, direction or color. Drag the line to adjust its bend. Layout includes map and subtree modes, spacing, curvature and reflow. Style → Map contains theme swatches and a reusable local style slot.
 
 View → Filter and Conditional formatting share whitespace-separated conditions, e.g. `priority=2 !done=true`, `tag=research`, `level=2` or `text=todo`. All conditions must match. Later matching rules take precedence; removing one restores the underlying style. View → Slides stores an ordered list of branch views. The task inspector can summarize descendant progress, effort and cost by unit.

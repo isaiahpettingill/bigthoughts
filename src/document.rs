@@ -34,6 +34,12 @@ impl Topic {
                 .is_some_and(|cols| (1..=128).contains(&cols.len()))
         })
     }
+    pub fn graph(&self) -> bool {
+        self.fields.get("graph").is_some_and(Value::is_object) && !self.collection()
+    }
+    pub fn graph_open(&self) -> bool {
+        self.graph() && !self.folded()
+    }
     pub fn embedded(&self) -> bool {
         self.collection() && !self.folded()
     }
@@ -449,6 +455,23 @@ impl Document {
         (at + 1..self.topics.len())
             .find(|&i| self.topics[i].depth <= depth)
             .unwrap_or(self.topics.len())
+    }
+    /// Containment is independent of the relationships between graph vertices.
+    pub fn graph_owner(&self, i: usize) -> Option<usize> {
+        let mut depth = self.topics.get(i)?.depth;
+        for j in (0..i).rev() {
+            if depth == 0 {
+                break;
+            }
+            let t = &self.topics[j];
+            if t.depth < depth {
+                if t.graph() {
+                    return Some(j);
+                }
+                depth = t.depth;
+            }
+        }
+        None
     }
     pub fn insert(&mut self, at: usize, depth: usize, title: &str) -> usize {
         // New ideas on two devices must not both become `topic-2`.

@@ -21,6 +21,111 @@ impl Relation {
         })
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub struct FoldedLink {
+    pub other: usize,
+    pub target: usize,
+    pub link: usize,
+}
+// Derive jump targets from the current layout. Never turn a temporary fold
+// into a stored jumpLink or rewrite the actual relationship endpoints.
+pub fn folded_links(
+    doc: &Document,
+    nodes: &[Node],
+) -> std::collections::BTreeMap<usize, Vec<FoldedLink>> {
+    let mut jumps = std::collections::BTreeMap::<usize, Vec<FoldedLink>>::new();
+    if doc.links.is_empty()
+        || !nodes.iter().any(|n| {
+            let t = &doc.topics[n.i];
+            t.folded() || t.embedded()
+        })
+    {
+        return jumps;
+    }
+    let visible: HashMap<_, _> = nodes.iter().enumerate().map(|(k, n)| (n.i, k)).collect();
+    let mut endpoints = HashMap::new();
+    let mut collapsed = None;
+    for (i, t) in doc.topics.iter().enumerate() {
+        if collapsed.is_some_and(|(depth, _)| t.depth <= depth) {
+            collapsed = None;
+        }
+        if let Some(&k) = visible.get(&i) {
+            endpoints.insert(t.id(), (i, k));
+            if t.folded() || t.embedded() {
+                collapsed = Some((t.depth, k));
+            }
+        } else if let Some((_, k)) = collapsed {
+            endpoints.insert(t.id(), (i, k));
+        }
+    }
+    for (link, l) in doc.links.iter().enumerate() {
+        let Some(&(a, ka)) = l["from"].as_str().and_then(|id| endpoints.get(id)) else {
+            continue;
+        };
+        let Some(&(b, kb)) = l["to"].as_str().and_then(|id| endpoints.get(id)) else {
+            continue;
+        };
+        if ka == kb && nodes[ka].i != a && nodes[kb].i != b {
+            continue;
+        }
+        for (other, anchor, target, end) in [(a, ka, b, kb), (b, kb, a, ka)] {
+            if nodes[end].i != target
+                || (doc.topics[target].folded()
+                    && anchor != end
+                    && (target == b || l["start"] == "arrow" || l["end"] != "arrow"))
+            {
+                jumps.entry(anchor).or_default().push(FoldedLink {
+                    other,
+                    target,
+                    link,
+                });
+            }
+        }
+    }
+    jumps
+}
+#[cfg(test)]
+#[test]
+fn collapsed_connections_keep_their_real_targets() {
+    use serde_json::json;
+    let mut d = Document::new();
+    for (depth, name) in [
+        (1, "Source"),
+        (1, "Outer"),
+        (2, "Inner"),
+        (3, "One"),
+        (3, "Two"),
+        (1, "Unrelated"),
+    ] {
+        d.insert(d.topics.len(), depth, name);
+    }
+    for target in [3, 4, 5] {
+        d.links
+            .push(json!({"from":d.topics[1].id(),"to":d.topics[target].id(),"end":"arrow"}));
+    }
+    for i in [2, 3, 6] {
+        d.topics[i].fields.insert("folded".into(), json!(true));
+    }
+    let l = Layout::build(&d, 0);
+    assert_eq!(
+        l.folded_links[&1]
+            .iter()
+            .map(|j| j.target)
+            .collect::<Vec<_>>(),
+        [3, 4, 5]
+    );
+    assert!(l.relations.is_empty());
+    d.topics[2].fields.remove("folded");
+    let l = Layout::build(&d, 0);
+    assert_eq!(l.folded_links[&1].len(), 3);
+    assert_eq!(l.relations.len(), 1);
+    d.topics[3].fields.remove("folded");
+    let l = Layout::build(&d, 0);
+    assert!(l.folded_links.is_empty());
+    assert_eq!(l.relations.len(), 3);
+    assert!(d.topics[6].folded());
+    assert!(!d.topics[1].fields.contains_key("jumpLinks"));
+}
 pub fn build(doc: &Document, nodes: &[Node], bounds: &mut Rect) -> Vec<Relation> {
     if doc.links.is_empty() {
         return Vec::new();
@@ -41,7 +146,11 @@ pub fn build(doc: &Document, nodes: &[Node], bounds: &mut Rect) -> Vec<Relation>
                 )
                 .clamp(Vec2::splat(-50000.), Vec2::splat(50000.))
             } else {
-                vec2(-axis.y, axis.x).normalized() * 45.
+                let offset = l["curveOffset"]
+                    .as_f64()
+                    .unwrap_or(45.)
+                    .clamp(-50000., 50000.) as f32;
+                vec2(-axis.y, axis.x).normalized() * offset
             };
             let route = l["route"].as_str().unwrap_or("curved");
             let mid = if route == "straight" {
