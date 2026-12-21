@@ -266,6 +266,12 @@ fn size(
     } else {
         vec2(width.max(image.x + 14.), height + image.y + 4.)
     };
+    let player = crate::media::player_height(t);
+    let size = if player > 0. {
+        vec2(size.x.max(240.), size.y + player)
+    } else {
+        size
+    };
     (size, rich.filter(|rich| rich.has_drawing()).map(|_| tw))
 }
 pub(crate) const TABLE_ICON_SPACE: f32 = 26.;

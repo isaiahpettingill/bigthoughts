@@ -176,7 +176,7 @@ pub(super) fn clipboard_png(image: &egui::ColorImage) -> Result<Vec<u8>, String>
     Ok(png)
 }
 
-fn validate_clipboard_image(bytes: &[u8], ext: &str) -> Result<(), String> {
+pub(super) fn validate_clipboard_image(bytes: &[u8], ext: &str) -> Result<(), String> {
     if bytes.len() as u64 > media::MAX_FILE {
         return Err("Clipboard image exceeds the file size limit".into());
     }
@@ -230,7 +230,10 @@ impl BigThoughts {
             Ok(path) if self.writer.is_some() => {
                 self.writer.as_mut().unwrap().paste_image(ctx, &path)
             }
-            Ok(path) if let Some(placement) = placement => {
+            Ok(path)
+                if let Some(placement) = placement
+                    && (placement.sibling() || !self.selected_cell()) =>
+            {
                 let mut forest = Document::default();
                 forest.insert(0, 0, "");
                 forest.topics[0]

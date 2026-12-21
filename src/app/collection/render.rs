@@ -78,7 +78,7 @@ impl BigThoughts {
             let key = egui::util::hash((text, width.to_bits(), font.to_bits()));
             *heights.entry(key).or_insert_with(measure)
         };
-        (h + 20. * z
+        (h + (20. + media::player_height(t)) * z
             + if t.string("graphic").is_some() {
                 88. * z
             } else {
@@ -130,6 +130,17 @@ impl BigThoughts {
             *action = Some(a);
         }
         let mut body = rect.shrink(5. * z);
+        if self.inline_media(
+            &p,
+            &t,
+            &mut body,
+            z,
+            ink,
+            hit.interact_pointer_pos()
+                .filter(|_| hit.clicked() && !self.placing_share()),
+        ) {
+            *action = None;
+        }
         let mut badge = |name: &str, act: Action| {
             let size = (20. * z).min(body.width() / 2.);
             let area = Rect::from_min_size(body.left_top(), Vec2::splat(size));
@@ -556,6 +567,7 @@ impl BigThoughts {
                 Action::Select(i, _) if self.jump_source.is_some() => {
                     self.finish_jump_link(i, ctx);
                 }
+                Action::Select(i, _) if self.placing_share() => self.select(i),
                 Action::Select(i, edit) => {
                     self.outline_active = false;
                     self.click_topic(
@@ -563,7 +575,10 @@ impl BigThoughts {
                         ctx.input(|i| i.modifiers),
                         root..self.work.doc.branch_end(root),
                     );
-                    if (edit || (i != root && self.work.doc.topics[i].title.is_empty()))
+                    if (edit
+                        || (i != root
+                            && (cfg!(target_os = "android")
+                                || self.work.doc.topics[i].title.is_empty())))
                         && ctx.input(|s| s.modifiers.is_none())
                     {
                         self.edit();

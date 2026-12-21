@@ -47,6 +47,18 @@ fn owner(doc: &Document, mut i: usize) -> Option<usize> {
     }
 }
 impl BigThoughts {
+    pub(super) fn selected_cell(&self) -> bool {
+        let i = self.selected;
+        i > 0 && self.work.doc.topics[placement::parent(&self.work.doc, i)].embedded()
+    }
+    pub(super) fn paste_cell(&mut self, text: &str) {
+        self.commit();
+        if self.work.doc.topics[self.selected].title != text {
+            self.snapshot();
+            self.work.doc.topics[self.selected].title = text.into();
+        }
+        self.reveal = true;
+    }
     pub(super) fn add_collection(&mut self, child: bool) {
         self.outline_active = false;
         self.add(child, false);

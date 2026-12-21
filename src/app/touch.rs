@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod selection;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -11,12 +12,98 @@ pub(super) enum Menu {
 }
 
 const TAP: f32 = 48.;
+// Delay only the action, never selection. A third tap must not leave a
+// provisional child behind or move the target under the user's finger.
+pub(super) struct Taps {
+    doc: PathBuf,
+    page: String,
+    topic: String,
+    at: f64,
+    count: u8,
+}
+const GAP: f64 = 0.30;
 fn targets(ui: &mut Ui) {
     ui.spacing_mut().interact_size = Vec2::splat(TAP);
     ui.spacing_mut().item_spacing = vec2(4., 4.);
     ui.spacing_mut().button_padding = vec2(8., 6.);
 }
 impl BigThoughts {
+    pub(super) fn node_tap(&mut self, ctx: &egui::Context, i: usize) {
+        let now = ctx.input(|i| i.time);
+        let topic = self.work.doc.topics[i].id();
+        let count = self
+            .taps
+            .take()
+            .filter(|p| {
+                p.doc == self.work.path
+                    && p.page == self.work.pages.id()
+                    && p.topic == topic
+                    && now - p.at <= GAP
+            })
+            .map_or(1, |p| p.count + 1);
+        if count == 3 {
+            if i != 0 && self.focus != i {
+                self.add(false, false);
+            } else {
+                self.add(true, false);
+            }
+            return;
+        }
+        self.taps = Some(Taps {
+            doc: self.work.path.clone(),
+            page: self.work.pages.id().into(),
+            topic: topic.into(),
+            at: now,
+            count,
+        });
+        ctx.request_repaint_after(Duration::from_secs_f64(GAP));
+    }
+    pub(super) fn poll_taps(&mut self, ctx: &egui::Context) {
+        let Some(tap) = self.taps.take() else {
+            return;
+        };
+        if !self.tabs.editing()
+            || self.pinching
+            || self.drag.is_some()
+            || self.touch_menu.is_some()
+            || self.writer.is_some()
+            || self.viewer.is_some()
+            || self.overlay.is_some()
+            || self.tools.open.is_some()
+            || self.drive.open
+            || self.pending.is_some()
+            || self.notice.is_some()
+            || self.preferences.open
+            || self.show.is_some()
+            || self.placing_share()
+            || tap.doc != self.work.path
+            || tap.page != self.work.pages.id()
+            || self.work.doc.topics[self.selected].id() != tap.topic
+        {
+            return;
+        }
+        let remaining = ctx.input(|i| tap.at + GAP - i.time);
+        if remaining > 0. || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.taps = Some(tap);
+            ctx.request_repaint_after(Duration::from_secs_f64(remaining.max(0.03)));
+            return;
+        }
+        if tap.count == 2 {
+            self.add(true, false);
+        } else {
+            self.edit();
+        }
+    }
+    pub(super) fn placing_share(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.share.placing()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
+    }
     pub(super) fn touch_top(&mut self, ui: &mut Ui) {
         egui::Panel::top("touch toolbar")
             .exact_size(56.)
@@ -123,6 +210,11 @@ impl BigThoughts {
             .show(ui, |ui| {
                 targets(ui);
                 ui.horizontal_centered(|ui| {
+                    #[cfg(target_os = "android")]
+                    if self.placing_share() {
+                        self.share_buttons(ui);
+                        return;
+                    }
                     if self.jump_source.is_some() || self.link_from.is_some() {
                         if ui.button("Cancel link").clicked() {
                             self.jump_source = None;
@@ -153,13 +245,88 @@ impl BigThoughts {
                 });
             });
     }
+    fn quick_topic(&mut self, ui: &mut Ui, i: usize) {
+        let width = ((ui.available_width() - 16.) / 5.).max(38.);
+        let folded = self.work.doc.topics[i].folded();
+        let mut picked = None;
+        for pair in [
+            [
+                ("pencil", "Edit"),
+                ("clipboard-paste", "Paste"),
+                ("plus", "Child"),
+                ("list-plus", "Sibling"),
+                ("trash-2", "Delete"),
+            ],
+            [
+                ("copy", "Copy"),
+                ("file-text", "Document"),
+                ("image", "Image"),
+                ("paperclip", "Attach"),
+                (
+                    if folded { "chevron-down" } else { "chevron-up" },
+                    if folded { "Expand" } else { "Fold" },
+                ),
+            ],
+        ] {
+            ui.horizontal(|ui| {
+                for (icon, label) in pair {
+                    let enabled = match label {
+                        "Sibling" => i != 0 && i != self.focus,
+                        "Delete" => i != 0,
+                        "Fold" | "Expand" => {
+                            self.work.doc.branch_end(i) > i + 1
+                                || self.work.doc.topics[i].collection()
+                        }
+                        _ => true,
+                    };
+                    ui.spacing_mut().interact_size.x = width;
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            icon_button(ui, &mut self.icons, icon, "", label)
+                                .min_size(vec2(width, TAP)),
+                        )
+                        .on_hover_text(label)
+                        .clicked()
+                    {
+                        picked = Some(label);
+                    }
+                }
+            });
+        }
+        let Some(label) = picked else {
+            ui.separator();
+            self.preview_menu(ui, i);
+            self.topic_groups(ui, i);
+            return;
+        };
+        self.touch_menu = None;
+        ui.close();
+        match label {
+            "Edit" => self.edit(),
+            #[cfg(target_os = "android")]
+            "Paste" => self.mobile_paste(ui.ctx(), i),
+            "Child" | "Sibling" => self.add(label == "Child", false),
+            "Document" => self.open_writer(ui.ctx()),
+            "Fold" | "Expand" => self.fold(i),
+            "Attach" => self.pick_attach(false),
+            "Image" => self.pick_attach(true),
+            "Delete" => self.delete(),
+            #[cfg(target_os = "android")]
+            "Copy" => self.copy_mobile(i),
+            _ => {}
+        }
+    }
     pub(super) fn touch_actions(&mut self, ctx: &egui::Context, menu: Menu) {
         let editing = self.tabs.editing();
+        let submenu = egui::Popup::is_any_open(ctx);
         let modal = egui::Modal::new(egui::Id::unique(("touch actions", menu))).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.).clamp(210., 380.));
             targets(ui);
             ui.horizontal(|ui| {
-                if menu != Menu::Main && ui.button("Back").clicked() {
+                if !matches!(menu, Menu::Main | Menu::Topic(_))
+                    && tool(ui, &mut self.icons, "arrow-left", "Back", false, TAP)
+                {
                     self.touch_menu = Some(Menu::Main);
                 }
                 ui.heading(match menu {
@@ -171,8 +338,24 @@ impl BigThoughts {
                     Menu::Help => "Help",
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
+                    if tool(ui, &mut self.icons, "x", "Close", false, TAP) {
                         self.touch_menu = None;
+                    }
+                    #[cfg(target_os = "android")]
+                    if let Menu::Topic(i) = menu
+                        && editing
+                        && i < self.work.doc.topics.len()
+                    {
+                        let button = icon_button(ui, &mut self.icons, "share-2", "Share", "Share");
+                        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                            for (label, branch) in [("Share node", false), ("Share branch", true)] {
+                                if ui.button(label).clicked() {
+                                    self.share_topic(i, branch);
+                                    self.touch_menu = None;
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
             });
@@ -222,42 +405,7 @@ impl BigThoughts {
                         Menu::File => self.file_menu(ui),
                         Menu::Help => self.help_menu(ui),
                         Menu::Topic(i) if editing && i < self.work.doc.topics.len() => {
-                            if ui.button("Edit topic").clicked() {
-                                ui.close();
-                                self.edit();
-                                return;
-                            }
-                            if ui
-                                .add(icon_button(
-                                    ui,
-                                    &mut self.icons,
-                                    "plus",
-                                    "Child",
-                                    "Add child",
-                                ))
-                                .clicked()
-                            {
-                                ui.close();
-                                self.add(true, false);
-                                return;
-                            }
-                            if i != 0
-                                && i != self.focus
-                                && ui
-                                    .add(icon_button(
-                                        ui,
-                                        &mut self.icons,
-                                        "plus",
-                                        "Sibling",
-                                        "Add sibling",
-                                    ))
-                                    .clicked()
-                            {
-                                ui.close();
-                                self.add(false, false);
-                                return;
-                            }
-                            self.topic_menu(ui, i);
+                            self.quick_topic(ui, i)
                         }
                         Menu::Layout if editing => self.layout_menu(ui),
                         Menu::View if editing => {
@@ -283,7 +431,7 @@ impl BigThoughts {
                     });
                 });
         });
-        if modal.should_close() {
+        if modal.should_close() || (submenu && !egui::Popup::is_any_open(ctx)) {
             self.touch_menu = None;
         }
     }

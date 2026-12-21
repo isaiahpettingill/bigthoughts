@@ -24,7 +24,7 @@ pub(super) fn roots(d: &Document, main: usize, extra: &HashSet<String>) -> Vec<R
     }
     ranges
 }
-fn tree_text(forest: &Document) -> String {
+pub(super) fn tree_text(forest: &Document) -> String {
     let mut text = String::new();
     let mut guides: Vec<&str> = Vec::new();
     for (i, topic) in forest.topics.iter().enumerate() {

@@ -28,6 +28,35 @@ pub fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     }
     Ok(data)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Playback {
+    Audio,
+    Video,
+}
+pub fn playable(path: &str) -> Option<Playback> {
+    let ext = path.rsplit_once('.')?.1;
+    if ["mp4", "webm"].iter().any(|x| ext.eq_ignore_ascii_case(x)) {
+        Some(Playback::Video)
+    } else if ["wav", "flac", "ogg", "oga", "opus", "mp3"]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x))
+    {
+        Some(Playback::Audio)
+    } else {
+        None
+    }
+}
+pub fn player_height(t: &crate::document::Topic) -> f32 {
+    match t
+        .attachments()
+        .filter_map(playable)
+        .max_by_key(|p| *p == Playback::Video)
+    {
+        Some(Playback::Video) => 170.,
+        Some(Playback::Audio) => 48.,
+        None => 0.,
+    }
+}
 pub fn cache_dir() -> PathBuf {
     #[cfg(target_os = "android")]
     {

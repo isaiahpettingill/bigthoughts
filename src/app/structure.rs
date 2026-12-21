@@ -312,6 +312,13 @@ impl BigThoughts {
                     ui.close();
                 }
             }
+            if cfg!(target_os = "android")
+                && self.selected != 0
+                && ui.button("Delete topic only").clicked()
+            {
+                self.structure("Delete topic");
+                ui.close();
+            }
             ui.menu_button("Sort children", |ui| {
                 for (key, name) in [
                     ("title", "Title"),

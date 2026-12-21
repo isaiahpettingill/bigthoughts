@@ -506,6 +506,7 @@ mod markdown;
 mod markdown_keys;
 mod math_edit;
 mod placement;
+mod playback;
 mod preferences;
 #[cfg(not(target_os = "android"))]
 mod print;
@@ -558,6 +559,7 @@ pub struct BigThoughts {
     recent: recent::Recent,
     tools: tools::Tools,
     touch_menu: Option<touch::Menu>,
+    taps: Option<touch::Taps>,
     packages: tools::Packages,
     overlay: Option<commands::Overlay>,
     show: Option<commands::Show>,
@@ -572,6 +574,8 @@ pub struct BigThoughts {
     sync: desktop::SyncUi,
     #[cfg(target_os = "android")]
     saf: android::Saf,
+    #[cfg(target_os = "android")]
+    share: android::Share,
     #[cfg(target_os = "android")]
     pub(crate) activity: Option<android_activity::AndroidApp>,
     work: Workspace,
@@ -598,6 +602,7 @@ pub struct BigThoughts {
     gpu_failed: bool,
     icons: Icons,
     graphics: images::Cache,
+    player: playback::Player,
     viewer: Option<images::Viewer>,
     fonts: fonts::Fonts,
     playing: HashMap<String, Play>,
@@ -665,6 +670,8 @@ impl BigThoughts {
             #[cfg(target_os = "android")]
             saf: Default::default(),
             #[cfg(target_os = "android")]
+            share: Default::default(),
+            #[cfg(target_os = "android")]
             activity: None,
             selected: 0,
             focus: 0,
@@ -676,6 +683,7 @@ impl BigThoughts {
             gpu_failed: false,
             icons: Icons::new(),
             graphics: Default::default(),
+            player: Default::default(),
             viewer: None,
             fonts: Default::default(),
             #[cfg(target_os = "linux")]
@@ -693,6 +701,7 @@ impl BigThoughts {
             recent,
             tools: Default::default(),
             touch_menu: None,
+            taps: None,
             packages: tools::Packages::load(cc.egui_ctx.clone()),
             overlay: None,
             show: None,
@@ -1243,6 +1252,11 @@ impl BigThoughts {
                         | "jpeg"
                         | "webp"
                         | "mp3"
+                        | "flac"
+                        | "oga"
+                        | "ogg"
+                        | "opus"
+                        | "webm"
                         | "wav"
                         | "mp4"
                         | "md"
@@ -1371,6 +1385,9 @@ impl BigThoughts {
                 Some(egui::Event::Cut) => return self.copy_branches(ctx, "Cut"),
                 Some(egui::Event::Paste(s)) if media::svg_markup(&s) => {
                     return self.paste_image_data(ctx, s.as_bytes(), "svg", Some(paste));
+                }
+                Some(egui::Event::Paste(s)) if !paste.sibling() && self.selected_cell() => {
+                    return self.paste_cell(&s);
                 }
                 Some(egui::Event::Paste(s)) => return self.paste_branches(&s, paste),
                 Some(egui::Event::PasteImage(image)) => {
@@ -2137,6 +2154,9 @@ impl BigThoughts {
             ui.close();
             self.open_writer(ui.ctx());
         }
+        self.topic_groups(ui, export_topic);
+    }
+    fn topic_groups(&mut self, ui: &mut Ui, export_topic: usize) {
         ui.menu_button("Relational table", |ui| {
             self.collection_menu(ui, export_topic)
         });
@@ -2164,7 +2184,10 @@ impl BigThoughts {
                 ui.close();
             }
             if ui.button("Copy topic address").clicked() {
+                #[cfg(not(target_os = "android"))]
                 ui.ctx().copy_text(self.topic_address(export_topic));
+                #[cfg(target_os = "android")]
+                self.copy_mobile_text(&self.topic_address(export_topic));
                 ui.close();
             }
             if ui.button("Hyperlink…").clicked() {
@@ -2251,6 +2274,9 @@ impl BigThoughts {
         if ui.button("Export with children…").clicked() {
             ui.close();
             self.popup_for(Panel::BranchExport, export_topic);
+        }
+        if cfg!(target_os = "android") {
+            return;
         }
         ui.menu_button("Delete", |ui| {
             if ui
@@ -2509,14 +2535,14 @@ impl BigThoughts {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let field = ui.make_persistent_id(("notes", &id));
                     markdown_keys::prepare(ui.ctx(), field, &text);
-                    let response = ui.add(
-                        egui::TextEdit::multiline(&mut text)
-                            .desired_width(f32::INFINITY)
-                            .id(field)
-                            .lock_focus(true)
-                            .desired_rows(15),
-                    );
-                    if response.changed() {
+                    let out = egui::TextEdit::multiline(&mut text)
+                        .desired_width(f32::INFINITY)
+                        .id(field)
+                        .lock_focus(true)
+                        .desired_rows(15)
+                        .show(ui);
+                    touch::selection::update(&out, &text);
+                    if out.response.changed() {
                         self.snapshot();
                         if let Some(i) = index {
                             self.work.doc.notes[i].body = text;
@@ -2547,11 +2573,18 @@ impl BigThoughts {
                 for path in paths {
                     let name = path.rsplit('/').next().unwrap_or(&path);
                     if ui.link(name).clicked() {
-                        self.open_attachment(&path);
+                        if self.play_selected_file(&path) {
+                            self.dock = None;
+                        } else {
+                            self.open_attachment(&path);
+                        }
                     }
                     if ui.small_button("Copy link").clicked() {
-                        ui.ctx()
-                            .copy_text(format!("[{name}]({})", path.replace(' ', "%20")));
+                        let link = format!("[{name}]({})", path.replace(' ', "%20"));
+                        #[cfg(target_os = "android")]
+                        self.copy_mobile_text(&link);
+                        #[cfg(not(target_os = "android"))]
+                        ui.ctx().copy_text(link);
                     }
                     ui.separator();
                 }
@@ -3353,7 +3386,11 @@ impl BigThoughts {
                 l.near(world, 7. / camera.zoom) || l.mid.distance(world) < 11. / camera.zoom
             })
         };
-        if response.drag_started() && !self.pinching && self.jump_source.is_none() {
+        if response.drag_started()
+            && !self.pinching
+            && self.jump_source.is_none()
+            && !self.placing_share()
+        {
             let start = ctx
                 .input(|i| i.pointer.press_origin())
                 .unwrap_or(r.center());
@@ -3462,7 +3499,7 @@ impl BigThoughts {
                 }
             }
         }
-        let picking = self.jump_source.is_some() && !presenting;
+        let picking = (self.jump_source.is_some() || self.placing_share()) && !presenting;
         let pick = picking && response.clicked() && !self.pinching;
         let mods = ctx.input(|i| i.modifiers);
         let multi_click = response.clicked()
@@ -3658,6 +3695,17 @@ impl BigThoughts {
                 );
             }
             let mut body = canvas::content(rc, canvas::shape(&self.work.doc, &t), z);
+            if self.inline_media(
+                &p,
+                &t,
+                &mut body,
+                z,
+                c,
+                pointer.filter(|_| clicked && !taken && hit == Some(n.i)),
+            ) {
+                taken = true;
+                self.taps = None;
+            }
             let table_icon = (t.collection() && t.folded()).then(|| {
                 let size = 18. * z;
                 let center = body.center() + vec2(n.side * (body.width() - size) * 0.5, 0.);
@@ -4085,7 +4133,11 @@ impl BigThoughts {
             }
         }
         if pick && let Some(i) = hit {
-            self.finish_jump_link(i, &ctx);
+            if self.placing_share() {
+                self.select(i);
+            } else {
+                self.finish_jump_link(i, &ctx);
+            }
             return;
         }
         // Finish painting the old layout before a drop can reorder its topic
@@ -4228,8 +4280,19 @@ impl BigThoughts {
                 self.outline_active = false;
             }
             if let Some(i) = hit {
+                let tap = cfg!(target_os = "android")
+                    && is_touch
+                    && mods.is_none()
+                    && self.link_from.is_none()
+                    && self.jump_source.is_none()
+                    && !self.placing_share();
                 self.click_topic(i, mods, layout.nodes.iter().map(|n| n.i));
-                if response.double_clicked() && !(mods.shift || mods.command || mods.ctrl) {
+                if tap {
+                    self.node_tap(&ctx, i);
+                } else if (!cfg!(target_os = "android") || !is_touch)
+                    && response.double_clicked()
+                    && !(mods.shift || mods.command || mods.ctrl)
+                {
                     self.edit();
                 }
             } else {
@@ -4256,6 +4319,7 @@ impl BigThoughts {
             }
         }
         let open_context = !presenting
+            && !self.placing_share()
             && !self.pinching
             && self.jump_source.is_none()
             && response.secondary_clicked();
@@ -4377,7 +4441,13 @@ impl BigThoughts {
         if cell {
             field.shrink_clip_rect(body);
         }
+        // The node already provides a touch target. Don't force the 40-point
+        // Android button height onto the text and its IME caret.
+        if cfg!(target_os = "android") {
+            field.spacing_mut().interact_size.y = 0.;
+        }
         let out = egui::TextEdit::multiline(&mut d.text)
+            .font(base.font_id.clone())
             .desired_rows(1)
             .return_key(self.keys.newline())
             .id(id)
@@ -4406,6 +4476,7 @@ impl BigThoughts {
             &base.font_id,
             ink,
         );
+        let selecting = touch::selection::update(&out, &d.text);
         let edit = out.response;
         if formatted || edit.changed() {
             self.layout_cache = None;
@@ -4427,7 +4498,7 @@ impl BigThoughts {
             edit.surrender_focus();
             self.add(false, false);
             ctx.request_repaint();
-        } else if edit.lost_focus() || enter {
+        } else if (edit.lost_focus() && !selecting && self.touch_menu.is_none()) || enter {
             edit.surrender_focus();
             self.commit();
         }
@@ -4436,7 +4507,10 @@ impl BigThoughts {
 impl eframe::App for BigThoughts {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(target_os = "android")]
-        android::safe_area(_ctx, raw);
+        {
+            android::safe_area(_ctx, raw);
+            self.mobile_clipboard(_ctx, raw);
+        }
         prefer_unicode_input(&mut raw.events);
         #[cfg(not(target_os = "android"))]
         self.clipboard_shortcuts(_ctx, raw);
@@ -4477,8 +4551,13 @@ impl eframe::App for BigThoughts {
         if self.poll_document(&ctx) {
             return;
         }
+        #[cfg(target_os = "android")]
+        if self.poll_share(&ctx) {
+            return;
+        }
         self.poll_tabs(&ctx);
         self.poll_drive(&ctx);
+        self.poll_taps(&ctx);
         crate::preamble::activate(&self.work);
         // Vello keeps its render target and a pool of GPU buffers until dropped.
         if !self.tabs.editing() {
@@ -4505,6 +4584,7 @@ impl eframe::App for BigThoughts {
         }
         self.poll_font(&ctx);
         self.graphics.begin();
+        self.poll_media(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.finish_writer();
         }
@@ -4541,6 +4621,7 @@ impl eframe::App for BigThoughts {
         #[cfg(target_os = "android")]
         let updating = false;
         if !updating
+            && !self.placing_share()
             && !self.fonts.open
             && !self.drive.open
             && !self.editing_table()
@@ -4577,7 +4658,7 @@ impl eframe::App for BigThoughts {
         // When the landscape keyboard is up, prioritize the editor and its thumb row.
         let short_editor =
             cfg!(target_os = "android") && self.draft.is_some() && ui.available_height() < 280.;
-        if !short_editor {
+        if !short_editor && !self.placing_share() {
             self.top(ui, compact);
         }
         if self.tabs.editing() {

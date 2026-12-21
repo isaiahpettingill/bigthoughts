@@ -295,6 +295,7 @@ impl Sheet {
                                 edit = edit.layouter(&mut layout);
                             }
                             let out = edit.show(ui);
+                            touch::selection::update(&out, cell);
                             if !active {
                                 math_edit::paint(
                                     ui, &out, cell, None, previews, math, &font, color,

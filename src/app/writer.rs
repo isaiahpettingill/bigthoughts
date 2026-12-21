@@ -742,6 +742,7 @@ impl Writer {
                         editor = editor.layouter(&mut layout);
                     }
                     let out = editor.show(ui);
+                    touch::selection::update(&out, &self.title);
                     if self.active.is_none()
                         && !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id()))
                     {
@@ -812,6 +813,7 @@ impl Writer {
                                 editor = editor.layouter(&mut layout);
                             }
                             let out = editor.show(ui);
+                            touch::selection::update(&out, &self.parts[i]);
                             if !self.source {
                                 math_edit::paint(
                                     ui,

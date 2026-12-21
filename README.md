@@ -11,6 +11,8 @@ cargo run -- docs/examples/estuary.bigthoughts
 cargo test
 ```
 
+Inline audio (WAV, FLAC, Ogg Vorbis, Opus and MP3) and video (WebM and MP4) use Android’s media codecs or desktop FFmpeg (`ffplay` and `ffmpeg` on `PATH`).
+
 Maps save as one **.bts** file including attachments. **.bigthoughts** remains supported for opening and saving. JSONL, Markdown, ZIP and unpacked legacy projects open as imports. [Try the Estuary example](docs/examples/estuary.bigthoughts).
 
 **View → Align levels** or **Style → Map → Align levels** snaps same-depth topics into columns on each side. Pinned and floating subtrees keep their own positions.

@@ -42,6 +42,8 @@ public final class MapActivity extends NativeActivity {
             return view.onApplyWindowInsets(insets);
         });
         decor.requestApplyInsets();
+        if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+            shares.receive(getIntent());
     }
 
     // One dialog owns both input connections. Neither an IME resize nor a
@@ -136,7 +138,13 @@ public final class MapActivity extends NativeActivity {
     private final DriveAuthorization authorization = new DriveAuthorization(this);
     public byte[] driveToken(String email) { return authorization.token(email); }
 
+    private final InlinePlayer player = new InlinePlayer();
+    @Override protected void onStop() {
+        player.stop();
+        super.onStop();
+    }
     @Override protected void onDestroy() {
+        player.destroy();
         authorization.close();
         if (clientDialog != null) clientDialog.dismiss();
         super.onDestroy();
@@ -246,7 +254,24 @@ public final class MapActivity extends NativeActivity {
         } catch (IOException e) { return; }
         tmp.renameTo(new File(staging, "result"));
     }
-    private String displayName(Uri uri) throws IOException {
+    private final Sharing shares = new Sharing(this);
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        shares.receive(intent);
+    }
+    public byte[] exchange(String request) {
+        if (request.equals("frame")) return player.poll();
+        if (request.equals("stop")) { player.stop(); return new byte[0]; }
+        if (request.startsWith("{\"play\":")) {
+            try {
+                org.json.JSONObject cmd = new org.json.JSONObject(request);
+                player.play(cmd.getString("play"), cmd.getBoolean("video"));
+            } catch (org.json.JSONException e) { player.stop(); }
+            return new byte[0];
+        }
+        return shares.exchange(request);
+    }
+    String displayName(Uri uri) throws IOException {
         try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 String name = cursor.getString(0);
@@ -255,7 +280,7 @@ public final class MapActivity extends NativeActivity {
         }
         throw new IOException("Missing document name");
     }
-    private static void copy(InputStream in, OutputStream out, long limit) throws IOException {
+    static void copy(InputStream in, OutputStream out, long limit) throws IOException {
         if (in == null || out == null) throw new IOException("Document provider unavailable");
         byte[] bytes = new byte[65536];
         for (int n; (n = in.read(bytes)) != -1;) {

@@ -2,6 +2,8 @@ use super::*;
 use jni::{JValue, JavaVM, jni_sig, jni_str, objects::JObject};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::TempDir;
+mod sharing;
+pub(super) use sharing::Share;
 
 static INSETS: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
@@ -70,6 +72,30 @@ impl BigThoughts {
         serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|_| "Invalid Android dialog result".into())
+    }
+    fn exchange(&self, request: &str) -> Result<String, String> {
+        String::from_utf8(self.android_bytes(request)?).map_err(|e| e.to_string())
+    }
+    pub(super) fn android_bytes(&self, request: &str) -> Result<Vec<u8>, String> {
+        let app = self.activity.as_ref().ok_or("No active Android window")?;
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let bytes = vm
+            .attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+                let input = env.new_string(request)?;
+                let out = env
+                    .call_method(
+                        &activity,
+                        jni_str!("exchange"),
+                        jni_sig!("(Ljava/lang/String;)[B"),
+                        &[JValue::Object(&input)],
+                    )?
+                    .l()?;
+                let result = jni::objects::JByteArray::cast_local(env, out)?;
+                env.convert_byte_array(&result)
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(bytes)
     }
     pub(super) fn android_url(&mut self, url: &str) {
         let Some(app) = self.activity.as_ref() else {

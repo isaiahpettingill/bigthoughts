@@ -257,7 +257,30 @@ impl BigThoughts {
         self.scene_cache = None;
         self.summary = None;
     }
-    fn select_tab(&mut self, i: usize, ctx: &egui::Context) {
+    #[cfg(target_os = "android")]
+    pub(super) fn share_maps(&self) -> Vec<(usize, String)> {
+        self.tabs
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let w = match &t.state {
+                    State::Active => &self.work,
+                    State::Ready(p) => &p.work,
+                    _ => return None,
+                };
+                Some((
+                    i,
+                    format!(
+                        "{} · {}",
+                        self.tabs.title(i, &self.work),
+                        w.doc.topics[0].title.chars().take(48).collect::<String>()
+                    ),
+                ))
+            })
+            .collect()
+    }
+    pub(super) fn select_tab(&mut self, i: usize, ctx: &egui::Context) {
         if self.tabs.active == Some(i) || i >= self.tabs.tabs.len() {
             return;
         }
