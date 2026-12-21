@@ -322,9 +322,15 @@ fn branch_palette_slot(ordinal: usize, colors: usize, two_sides: bool) -> usize 
 
 pub(crate) fn branch_color(
     palette: Option<&Vec<serde_json::Value>>,
+    topic: &Topic,
     ordinal: usize,
     two_sides: bool,
 ) -> Color32 {
+    let ordinal = topic
+        .fields
+        .get("branchOrder")
+        .and_then(|v| v.as_u64())
+        .map_or(ordinal, |n| n as usize);
     palette
         .filter(|p| !p.is_empty())
         .and_then(|p| p[branch_palette_slot(ordinal, p.len(), two_sides)].as_str())
@@ -454,7 +460,7 @@ impl Layout {
                             if !balanced || which % 2 == 0 { 1. } else { -1. }
                         }
                     };
-                    let c = branch_color(palette, ordinal, color_tracks);
+                    let c = branch_color(palette, t, ordinal, color_tracks);
                     which += 1;
                     (side, c)
                 }
@@ -1411,6 +1417,53 @@ mod tests {
             d.topics[5].fields.remove("pinned");
             d.topics[5].fields.remove("pos");
         }
+    }
+    #[test]
+    fn palette_follows_creation_through_moves_deletion_and_reopening() {
+        let mut d = Document::new();
+        for name in ["A", "B", "C"] {
+            d.insert(d.topics.len(), 1, name);
+        }
+        let colors = |d: &Document| {
+            Layout::build(d, 0)
+                .nodes
+                .into_iter()
+                .map(|n| (d.topics[n.i].title.clone(), n.color))
+                .collect::<HashMap<_, _>>()
+        };
+        let original = colors(&d);
+        d.topics[1..].rotate_left(1);
+        assert_eq!(colors(&d), original);
+        d.topics.remove(2);
+        let mut d = Document::parse(&d.save_text(None).unwrap()).unwrap();
+        d.insert(1, 1, "D");
+        let after = colors(&d);
+        assert_eq!(after["A"], original["A"]);
+        assert_eq!(after["B"], original["B"]);
+        assert_eq!(
+            after["D"],
+            parse_color(PALETTE[branch_palette_slot(3, PALETTE.len(), true)]).unwrap()
+        );
+        d.insert(2, 2, "Section");
+        d.insert(3, 3, "Leaf");
+        d.insert(4, 2, "Sibling");
+        d.topics[2].fields.insert(
+            "style".into(),
+            serde_json::json!({"stroke":"#132547","fill":"#DCDAFA"}),
+        );
+        let layout = Layout::build(&d, 0);
+        let nodes = &layout.nodes;
+        assert_eq!(nodes[2].color, parse_color("#132547").unwrap());
+        assert_eq!(nodes[3].color, nodes[2].color);
+        assert_eq!(nodes[4].color, nodes[1].color);
+        assert_eq!(
+            node_fill(&d, &nodes[2], false),
+            parse_color("#DCDAFA").unwrap()
+        );
+        assert_ne!(
+            node_fill(&d, &nodes[3], false),
+            node_fill(&d, &nodes[2], false)
+        );
     }
     #[test]
     fn both_sides_get_the_full_palette_without_recoloring_filtered_neighbors() {

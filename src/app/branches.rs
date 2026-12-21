@@ -99,6 +99,9 @@ fn insert(
         let new = format!("n{:016x}", getrandom::u64().expect("topic id"));
         ids.insert(t.id().to_string(), new.clone());
         t.fields.insert("id".into(), json!(new));
+        // Copies get new automatic colors; explicit style overrides travel with them.
+        t.fields.remove("branchOrder");
+        t.fields.remove("nextBranchOrder");
         if t.depth == 0 {
             for k in [
                 "pos",
@@ -166,6 +169,9 @@ fn insert(
         d.links.push(l);
     }
     d.topics.splice(at..at, forest.topics);
+    if depth == 1 {
+        d.pin_branch_colors();
+    }
 }
 // Recover the hierarchy even after a trip through a plain-text editor.
 fn tree_line(mut line: &str) -> Option<(usize, &str)> {
@@ -412,7 +418,11 @@ impl BigThoughts {
     }
     pub(super) fn restructure(&mut self, cmd: &str) {
         let mut doc = self.work.doc.clone();
+        doc.pin_branch_colors();
         if let Some(i) = rearrange_selection(&mut doc, self.selected, &self.extra, cmd) {
+            if cmd == "Outdent" {
+                doc.pin_branch_colors();
+            }
             self.snapshot_selection();
             self.work.doc = doc;
             self.selected = i;

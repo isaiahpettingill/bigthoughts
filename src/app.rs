@@ -846,6 +846,7 @@ impl BigThoughts {
         self.undo.push(entry);
     }
     fn snapshot(&mut self) {
+        self.work.doc.pin_branch_colors();
         self.extra.clear();
         self.layout_cache = None;
         let previous = self.undo.iter().rev().find_map(|edit| match edit {
@@ -2234,6 +2235,8 @@ impl BigThoughts {
             }
         });
         ui.menu_button("Appearance", |ui| {
+            self.topic_color_menu(ui, "Node color", "fill");
+            self.topic_color_menu(ui, "Branch color", "stroke");
             self.geometry_menu(ui, "Shape", "shape", levels::SHAPES);
             if graph.is_none_or(|g| g == export_topic)
                 && self.selected != 0

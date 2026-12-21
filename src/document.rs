@@ -473,6 +473,32 @@ impl Document {
         }
         None
     }
+    // Freeze legacy display-order colors before the first edit. Keep the
+    // cursor on this page, not on whichever branch currently happens to be last.
+    pub(crate) fn pin_branch_colors(&mut self) {
+        let Some((root, topics)) = self.topics.split_first_mut() else {
+            return;
+        };
+        if root.depth != 0 {
+            return;
+        }
+        let mut next = root
+            .fields
+            .get("nextBranchOrder")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        for topic in topics.iter_mut().filter(|t| t.depth == 1) {
+            if let Some(order) = topic.fields.get("branchOrder").and_then(Value::as_u64) {
+                next = next.max(order.saturating_add(1));
+            } else {
+                topic.fields.insert("branchOrder".into(), json!(next));
+                next = next.wrapping_add(1);
+            }
+        }
+        if next != 0 && root.fields.get("nextBranchOrder").and_then(Value::as_u64) != Some(next) {
+            root.fields.insert("nextBranchOrder".into(), json!(next));
+        }
+    }
     pub fn insert(&mut self, at: usize, depth: usize, title: &str) -> usize {
         // New ideas on two devices must not both become `topic-2`.
         let id = getrandom::u64()
@@ -480,7 +506,21 @@ impl Document {
             .unwrap_or_else(|_| {
                 unique_id(&self.topics.iter().map(|t| t.id().into()).collect(), title)
             });
-        let fields = json!({"id":id}).as_object().unwrap().clone();
+        let mut fields = json!({"id":id}).as_object().unwrap().clone();
+        if depth == 1 && self.topics.first().is_some_and(|t| t.depth == 0) {
+            if !self.topics[0].fields.contains_key("nextBranchOrder") {
+                self.pin_branch_colors();
+            }
+            let root = &mut self.topics[0];
+            let next = root
+                .fields
+                .get("nextBranchOrder")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            fields.insert("branchOrder".into(), json!(next));
+            root.fields
+                .insert("nextBranchOrder".into(), json!(next.wrapping_add(1)));
+        }
         self.topics.insert(
             at,
             Topic {

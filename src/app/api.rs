@@ -61,7 +61,7 @@ impl<'a> Tree<'a> {
                 None => {
                     canvas::themed_color(doc, "accent").unwrap_or(Color32::from_rgb(83, 123, 104))
                 }
-                Some(0) => canvas::branch_color(palette, tree.children[0].len(), two_sides),
+                Some(0) => canvas::branch_color(palette, topic, tree.children[0].len(), two_sides),
                 Some(parent) => tree.colors[parent],
             };
             tree.colors.push(

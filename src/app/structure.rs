@@ -66,6 +66,9 @@ fn move_ranges(
         })
         .collect();
     d.topics.splice(at..at, moving);
+    if slot.depth == 1 {
+        d.pin_branch_colors();
+    }
     at
 }
 fn insert_parent(d: &mut Document, i: usize) {
@@ -113,6 +116,9 @@ fn promote(d: &mut Document, i: usize, visible_side: Option<f32>) {
         }
     }
     let t = d.topics.remove(i);
+    if depth == 1 {
+        d.pin_branch_colors();
+    }
     d.notes.retain(|n| n.id != t.id());
     d.links.retain(|l| l["from"] != t.id() && l["to"] != t.id());
 }

@@ -88,6 +88,98 @@ const PRESETS: [(&str, [u8; 4], [&str; 4]); 3] = [
     ),
 ];
 impl BigThoughts {
+    pub(super) fn topic_color_menu(&mut self, ui: &mut Ui, label: &str, key: &str) {
+        ui.menu_button(label, |ui| {
+            let doc = &self.work.doc;
+            let topic = &doc.topics[self.selected];
+            let node = self
+                .layout_cache
+                .as_ref()
+                .and_then(|(_, l)| l.nodes.iter().find(|n| n.i == self.selected));
+            let dark = self.dark_appearance();
+            let base = node.map_or_else(
+                || accent(dark),
+                |n| {
+                    if key == "fill" {
+                        canvas::node_fill(doc, n, dark)
+                    } else {
+                        n.color
+                    }
+                },
+            );
+            let mut color = canvas::style(doc, topic, key).map_or(base, |v| canvas::color(v, base));
+            let mut pick = None;
+            let palette: Vec<_> = doc
+                .style
+                .get("palette")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| canvas::parse_color(v.as_str()?))
+                .take(24)
+                .collect();
+            let colors = if palette.is_empty() {
+                canvas::PALETTE
+                    .iter()
+                    .filter_map(|s| canvas::parse_color(s))
+                    .collect()
+            } else {
+                palette
+            };
+            let size = if cfg!(target_os = "android") {
+                42.
+            } else {
+                30.
+            };
+            for row in colors.chunks(4) {
+                ui.horizontal(|ui| {
+                    for &c in row {
+                        let c = if key == "fill" {
+                            canvas::mix(c, if dark { Color32::BLACK } else { Color32::WHITE }, 0.38)
+                        } else {
+                            c
+                        };
+                        if ui
+                            .add(egui::Button::new("").min_size(Vec2::splat(size)).fill(c))
+                            .on_hover_text(canvas::hex(c))
+                            .clicked()
+                        {
+                            pick = Some(Some(c));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.color_edit_button_srgba(&mut color).changed() {
+                    pick = Some(Some(color));
+                }
+                ui.label("Custom");
+            });
+            if ui.button("Automatic").clicked() {
+                pick = Some(None);
+                ui.close();
+            }
+            if let Some(choice) = pick {
+                self.commit();
+                self.edit_selected(|t| {
+                    if let Some(style) = t
+                        .fields
+                        .entry("style")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                    {
+                        if let Some(c) = choice {
+                            style.insert(key.into(), json!(canvas::hex(c)));
+                        } else {
+                            style.remove(key);
+                        }
+                    }
+                });
+            }
+        });
+    }
     pub(super) fn geometry_menu(
         &mut self,
         ui: &mut Ui,
