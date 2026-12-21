@@ -465,14 +465,14 @@ impl BigThoughts {
                             self.drive.back();
                             self.drive.create = None;
                             self.drive.open = false;
-                            self.persist_tabs();
+                            self.refresh_tab_path();
                             std::thread::spawn(move || drop(w));
                         }
                         Ok(Output::Open(w) | Output::Saved(_, w)) => {
                             self.drive.create = None;
                             self.drive.back();
                             self.drive.open = false;
-                            if self.landing_slot(ctx).is_some() {
+                            if self.drive_slot(&w, ctx) {
                                 self.load_result(Ok(*w), ctx);
                             }
                         }

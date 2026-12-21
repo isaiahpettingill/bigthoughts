@@ -190,6 +190,10 @@ public final class MapActivity extends NativeActivity {
             staging = new File(dir);
             operation = op;
             if (op == 6) { new Thread(this::checkUpdate).start(); return; }
+            if (op == 10) {
+                new Thread(() -> transfer(Uri.parse(title))).start();
+                return;
+            }
             try {
                 boolean writing = op == 2 || op == 7;
                 Intent intent = new Intent(writing ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
@@ -295,23 +299,38 @@ public final class MapActivity extends NativeActivity {
         if (code != 6182 || staging == null) return;
         if (status != RESULT_OK || data == null || data.getData() == null) { finishTransfer("cancel"); return; }
         Uri uri = data.getData();
-        new Thread(() -> {
-            try {
-                String name = "";
-                if (operation == 2 || operation == 7) {
-                    try (InputStream in = new FileInputStream(new File(staging, operation == 2 ? "out.bigthoughts" : "export")); OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                        copy(in, out, Long.MAX_VALUE);
-                    }
-                } else {
-                    name = displayName(uri);
-                    File input = new File(staging, "input");
-                    if (!input.mkdir()) throw new IOException("Cannot stage document");
-                    try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(new File(input, name))) {
-                        copy(in, out, operation == 9 ? 65536L : (operation == 1 ? 272L : operation == 8 ? 16L : 128L) * 1024 * 1024);
-                    }
+        new Thread(() -> transfer(uri)).start();
+    }
+    private void transfer(Uri uri) {
+        try {
+            String name = "";
+            boolean openingMap = operation == 1 || operation == 10;
+            if (operation == 2 || operation == 7) {
+                try (InputStream in = new FileInputStream(new File(staging, operation == 2 ? "out.bigthoughts" : "export"));
+                     OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    copy(in, out, Long.MAX_VALUE);
                 }
-                finishTransfer("ok:" + name);
-            } catch (Exception e) { finishTransfer("error:" + e); }
-        }).start();
+            } else {
+                name = displayName(uri);
+                File input = new File(staging, "input");
+                if (!input.mkdir()) throw new IOException("Cannot stage document");
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(new File(input, name))) {
+                    copy(in, out, operation == 9 ? 65536L : (openingMap ? 272L : operation == 8 ? 16L : 128L) * 1024 * 1024);
+                }
+            }
+            if (openingMap || operation == 2) {
+                try {
+                    if (operation != 10) getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (operation == 2) name = displayName(uri);
+                    try (FileOutputStream f = new FileOutputStream(new File(staging, "uri"))) {
+                        f.write(uri.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Some providers grant access for this session only.
+                }
+            }
+            finishTransfer("ok:" + name);
+        } catch (Exception e) { finishTransfer("error:" + e); }
     }
 }

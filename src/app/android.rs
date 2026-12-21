@@ -123,6 +123,9 @@ impl BigThoughts {
         self.commit();
         self.request_file(7, ext, root);
     }
+    pub(super) fn reopen_document(&mut self, uri: &str) {
+        self.request_file(10, uri, None);
+    }
     fn request_file(&mut self, op: i32, ext: &str, root: Option<&[usize]>) {
         let start = || -> Result<TempDir, String> {
             let dir = crate::project::scratch().map_err(|e| e.to_string())?;
@@ -132,7 +135,9 @@ impl BigThoughts {
             if op == 7 {
                 crate::export::save(&self.work, &dir.path().join("export"), ext, root)?;
             }
-            let title = if let Some([root]) = root {
+            let title = if op == 10 {
+                ext.to_owned()
+            } else if let Some([root]) = root {
                 crate::picker::topic_name(&self.work.doc.topics[*root].title, ext)
             } else {
                 crate::picker::suggested_name(&self.work, ext)
@@ -178,15 +183,17 @@ impl BigThoughts {
         let (op, dir) = self.saf.request.take().unwrap();
         if let Some(name) = result.strip_prefix("ok:") {
             let file = dir.path().join("input").join(name);
+            let uri = || std::fs::read_to_string(dir.path().join("uri")).unwrap_or_default();
             match op {
-                1 => {
-                    self.execute(Action::Open(file), ctx);
+                1 | 10 => {
+                    self.open_document(ctx, file, uri(), name.into());
                     self.saf.opened.push(dir);
                 }
                 2 if self.work.drive.is_some() => {}
                 2 => {
                     self.work.dirty = false;
                     self.work.unsaved = false;
+                    self.document_source(uri(), name.into());
                     if let Some(action) = self.pending.take() {
                         self.action(action, ctx);
                     }

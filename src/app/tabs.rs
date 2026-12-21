@@ -2,6 +2,8 @@ use super::*;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const TAB_LIMIT: usize = 64;
+mod session;
+use session::Source;
 
 fn tab_row(
     ui: &mut Ui,
@@ -44,14 +46,14 @@ struct Parked {
 
 enum State {
     Landing,
-    Dormant(PathBuf),
-    Loading(Receiver<Result<Option<Workspace>, String>>),
+    Dormant,
+    Loading(PathBuf, Receiver<Result<Option<Workspace>, String>>),
     Ready(Box<Parked>),
     Active,
 }
 struct Tab {
     state: State,
-    source: Option<PathBuf>,
+    source: Option<Source>,
 }
 
 pub(super) struct Tabs {
@@ -60,6 +62,7 @@ pub(super) struct Tabs {
     pub drawer: bool,
     placeholder: Workspace,
     session: Option<PathBuf>,
+    restore: Option<usize>,
 }
 impl Tabs {
     pub(super) fn parked_cloud(&self) -> impl Iterator<Item = &Workspace> {
@@ -68,97 +71,34 @@ impl Tabs {
             _ => None,
         })
     }
-    pub fn new(placeholder: Workspace, primary: bool) -> Self {
-        let session = (primary && !cfg!(target_os = "android"))
-            .then(|| media::cache_dir().join("open-maps.json"));
-        let paths: Vec<Option<PathBuf>> = session
-            .as_deref()
-            .and_then(|path| media::read_file(path, 256 * 1024).ok())
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        let mut seen = HashSet::new();
-        let tabs = paths
-            .into_iter()
-            .filter(|p| {
-                p.as_ref().is_none_or(|p| {
-                    (p.is_absolute() || crate::workspace::drive_url(p)) && seen.insert(p.clone())
-                })
-            })
-            .take(TAB_LIMIT)
-            .map(|path| Tab {
-                state: path.clone().map_or(State::Landing, State::Dormant),
-                source: path,
-            })
-            .collect();
-        Self {
-            tabs,
-            active: None,
-            drawer: false,
-            placeholder,
-            session,
-        }
-    }
     pub fn editing(&self) -> bool {
         self.active
             .is_some_and(|i| matches!(self.tabs[i].state, State::Active))
     }
     fn loading(&self) -> bool {
         self.active
-            .is_some_and(|i| matches!(self.tabs[i].state, State::Loading(_)))
+            .is_some_and(|i| matches!(self.tabs[i].state, State::Loading(..)))
     }
     fn title(&self, i: usize, work: &Workspace) -> String {
         let (title, dirty) = match &self.tabs[i].state {
             State::Active => (work.label(), work.dirty),
             State::Ready(tab) => (tab.work.label(), tab.work.dirty),
-            State::Dormant(path) => (path_label(path), false),
-            State::Loading(_) => (
+            State::Dormant | State::Loading(..) => (
                 self.tabs[i]
                     .source
-                    .as_deref()
-                    .map(path_label)
+                    .as_ref()
+                    .map(Source::label)
                     .unwrap_or_else(|| "Opening…".into()),
                 false,
             ),
             State::Landing => ("New tab".into(), false),
         };
+        #[cfg(target_os = "android")]
+        let title = match &self.tabs[i].source {
+            Some(Source::Document { name, .. }) if !name.is_empty() => name.clone(),
+            _ => title,
+        };
         if dirty { format!("{title} •") } else { title }
-    }
-    fn paths(&self, work: &Workspace) -> Vec<Option<PathBuf>> {
-        let mut seen = HashSet::new();
-        self.tabs
-            .iter()
-            .filter_map(|tab| {
-                let path = match &tab.state {
-                    State::Active if !work.unsaved && work.drive.is_none() => {
-                        Some(work.reopen_path())
-                    }
-                    State::Ready(state) if !state.work.unsaved && state.work.drive.is_none() => {
-                        Some(state.work.reopen_path())
-                    }
-                    State::Dormant(path) => Some(path.as_path()),
-                    State::Loading(_) => tab.source.as_deref(),
-                    _ => None,
-                };
-                match path {
-                    None => Some(None),
-                    Some(path) => {
-                        let path = path.to_owned();
-                        ((path.is_absolute() || crate::workspace::drive_url(&path))
-                            && path.to_str().is_some()
-                            && seen.insert(path.clone()))
-                        .then_some(Some(path))
-                    }
-                }
-            })
-            .collect()
-    }
-    fn persist(&self, work: &Workspace) {
-        if let Some(path) = &self.session
-            && let Ok(data) = serde_json::to_string(&self.paths(work))
-        {
-            let _ = std::fs::create_dir_all(path.parent().unwrap())
-                .and_then(|_| document::save(path, &data));
-        }
     }
 }
 fn path_label(path: &Path) -> String {
@@ -213,15 +153,62 @@ impl BigThoughts {
             false
         }
     }
-    pub(super) fn refresh_tab_path(&mut self) {
-        if self.work.drive.is_some() {
+    pub(super) fn drive_slot(&mut self, work: &Workspace, ctx: &egui::Context) -> bool {
+        if let Some(b) = &work.drive
+            && let Some(i) = self.tabs.tabs.iter().position(|t| {
+                matches!(t.state, State::Dormant)
+                    && t.source
+                        .as_ref()
+                        .is_some_and(|s| s.matches_drive(&b.account, &b.file.id))
+            })
+        {
+            self.park_tab();
+            self.tabs.active = Some(i);
+            return true;
+        }
+        self.landing_slot(ctx).is_some()
+    }
+    #[cfg(target_os = "android")]
+    pub(super) fn document_source(&mut self, uri: String, name: String) {
+        if let Some(i) = self.tabs.active {
+            self.tabs.tabs[i].source = uri
+                .starts_with("content://")
+                .then_some(Source::Document { uri, name });
+            self.persist_tabs();
+        }
+    }
+    #[cfg(target_os = "android")]
+    pub(super) fn open_document(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        uri: String,
+        name: String,
+    ) {
+        let existing = self
+            .tabs
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.source,Some(Source::Document{uri:u,..}) if u==&uri));
+        if let Some(i) = existing
+            && !matches!(self.tabs.tabs[i].state, State::Dormant)
+        {
+            self.select_tab(i, ctx);
             return;
         }
-        if let Some(i) = self.tabs.active
-            && !self.work.unsaved
-        {
-            self.tabs.tabs[i].source =
-                Some(crate::workspace::document_path(self.work.reopen_path()));
+        if let Some(i) = existing.or_else(|| self.landing_slot(ctx)) {
+            if self.tabs.active != Some(i) {
+                self.park_tab();
+                self.tabs.active = Some(i);
+            }
+            self.begin_tab_open(i, path, ctx);
+            self.document_source(uri, name);
+        }
+    }
+    pub(super) fn refresh_tab_path(&mut self) {
+        if let Some(i) = self.tabs.active {
+            let tab = &mut self.tabs.tabs[i];
+            tab.source = Source::saved(&self.work, tab.source.as_ref());
         }
         self.persist_tabs();
     }
@@ -281,10 +268,13 @@ impl BigThoughts {
             .collect()
     }
     pub(super) fn select_tab(&mut self, i: usize, ctx: &egui::Context) {
-        if self.tabs.active == Some(i) || i >= self.tabs.tabs.len() {
+        if i >= self.tabs.tabs.len()
+            || (self.tabs.active == Some(i) && !matches!(self.tabs.tabs[i].state, State::Dormant))
+        {
             return;
         }
         self.park_tab();
+        self.tabs.restore = None;
         self.tabs.active = Some(i);
         let state = std::mem::replace(&mut self.tabs.tabs[i].state, State::Landing);
         match state {
@@ -300,12 +290,32 @@ impl BigThoughts {
                 self.tabs.tabs[i].state = State::Active;
                 self.reset_active_page(ctx);
             }
-            State::Dormant(path) => self.begin_tab_open(i, path, ctx),
+            State::Dormant => {
+                self.tabs.tabs[i].state = State::Dormant;
+                match self.tabs.tabs[i].source.clone().unwrap() {
+                    Source::Local(path) => self.begin_tab_open(i, path, ctx),
+                    Source::Drive { account, id, .. } => self.open_drive_recent(account, id, ctx),
+                    #[cfg(target_os = "android")]
+                    Source::Document { uri, .. } => self.reopen_document(&uri),
+                }
+            }
             other => self.tabs.tabs[i].state = other,
+        }
+        if self.tabs.tabs[i].source.is_some() {
+            self.persist_tabs();
         }
         ctx.request_repaint();
     }
     fn empty_tab(&mut self, ctx: &egui::Context) -> Option<usize> {
+        if let Some(i) = self
+            .tabs
+            .tabs
+            .iter()
+            .position(|t| matches!(t.state, State::Landing))
+        {
+            self.select_tab(i, ctx);
+            return Some(i);
+        }
         if self.tabs.tabs.len() >= TAB_LIMIT {
             self.notice = Some("Tab limit reached".into());
             return None;
@@ -347,7 +357,7 @@ impl BigThoughts {
             .tabs
             .tabs
             .iter()
-            .position(|t| t.source.as_ref() == Some(&full))
+            .position(|t| matches!(&t.source,Some(Source::Local(p)) if p==&full))
         {
             self.select_tab(i, ctx);
             return;
@@ -357,35 +367,39 @@ impl BigThoughts {
         }
     }
     fn begin_tab_open(&mut self, i: usize, path: PathBuf, ctx: &egui::Context) {
-        self.tabs.tabs[i].source = Some(path.clone());
+        if !cfg!(target_os = "android") {
+            self.tabs.tabs[i].source = Some(Source::Local(path.clone()));
+        }
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
-        self.tabs.tabs[i].state = State::Loading(rx);
+        self.tabs.tabs[i].state = State::Loading(path.clone(), rx);
         std::thread::spawn(move || {
             let _ = tx.send(Workspace::open_tab(&path));
             ctx.request_repaint();
         });
     }
     pub(super) fn poll_tabs(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.tabs.restore.take()
+            && self.tabs.active.is_none()
+        {
+            self.select_tab(i, ctx);
+        }
         for i in 0..self.tabs.tabs.len() {
-            let State::Loading(rx) = &self.tabs.tabs[i].state else {
+            let State::Loading(path, rx) = &self.tabs.tabs[i].state else {
                 continue;
             };
             let result = match rx.try_recv() {
                 Ok(Ok(Some(work))) => Ok(work),
                 Ok(Ok(None)) => {
-                    let path = self.tabs.tabs[i]
-                        .source
-                        .clone()
-                        .expect("loading tab has a source");
+                    let path = path.clone();
+                    self.tabs.tabs[i].state = if self.tabs.tabs[i].source.is_some() {
+                        State::Dormant
+                    } else {
+                        State::Landing
+                    };
                     if self.tabs.active == Some(i) {
-                        self.tabs.tabs[i].state = State::Landing;
-                        self.tabs.tabs[i].source = None;
                         self.tools.unlock = Some(path);
                         self.tool_open("Password", 0);
-                    } else {
-                        // Never open a password dialog over a different document.
-                        self.tabs.tabs[i].state = State::Dormant(path);
                     }
                     continue;
                 }
@@ -396,14 +410,14 @@ impl BigThoughts {
             self.tabs.tabs[i].state = State::Landing;
             if let Ok(work) = &result {
                 if crate::workspace::drive_url(work.reopen_path()) {
-                    self.tabs.tabs[i].source = Some(work.reopen_path().to_owned());
+                    self.tabs.tabs[i].source = Some(Source::Local(work.reopen_path().to_owned()));
                 }
-            } else {
-                self.tabs.tabs[i].source = None;
+            } else if self.tabs.tabs[i].source.is_some() {
+                self.tabs.tabs[i].state = State::Dormant;
             }
             #[cfg(not(target_os = "android"))]
             if result.is_ok()
-                && let Some(path) = &self.tabs.tabs[i].source
+                && let Some(Source::Local(path)) = &self.tabs.tabs[i].source
             {
                 self.recent.remember(path);
             }
@@ -457,6 +471,9 @@ impl BigThoughts {
         if let Some(i) = self.tabs.active {
             self.park_tab();
             self.tabs.tabs.remove(i);
+            self.tabs
+                .tabs
+                .retain(|t| !matches!(t.state, State::Landing));
             if !self.tabs.tabs.is_empty() {
                 self.select_tab(i.min(self.tabs.tabs.len() - 1), ctx);
             }
@@ -514,6 +531,9 @@ impl BigThoughts {
                             .texture(ui.ctx(), "x", ui.visuals().text_color())
                             .map(|t| t.id());
                         for i in 0..self.tabs.tabs.len() {
+                            if matches!(self.tabs.tabs[i].state, State::Landing) {
+                                continue;
+                            }
                             let title = self.tabs.title(i, &self.work);
                             let (tab, x) =
                                 tab_row(ui, width, &title, self.tabs.active == Some(i), icon);
@@ -527,8 +547,22 @@ impl BigThoughts {
                     });
             });
         if let Some(i) = close {
-            self.select_tab(i, ui.ctx());
-            self.action(Action::CloseTab, ui.ctx());
+            if self.tabs.active != Some(i)
+                && matches!(self.tabs.tabs[i].state, State::Dormant | State::Loading(..))
+            {
+                self.tabs.tabs.remove(i);
+                if let Some(active) = &mut self.tabs.active
+                    && *active > i
+                {
+                    *active -= 1;
+                }
+                self.persist_tabs();
+            } else {
+                if self.tabs.active != Some(i) {
+                    self.select_tab(i, ui.ctx());
+                }
+                self.action(Action::CloseTab, ui.ctx());
+            }
         } else if let Some(i) = choose {
             self.select_tab(i, ui.ctx());
             if cfg!(target_os = "android") {
