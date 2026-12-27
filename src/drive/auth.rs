@@ -124,7 +124,11 @@ impl Vault {
             .flatten()
             .map(|(id, v)| Account {
                 id: id.clone(),
-                email: v["email"].as_str().unwrap_or(id).to_owned(),
+                label: v["label"]
+                    .as_str()
+                    .or_else(|| v["email"].as_str())
+                    .unwrap_or(id)
+                    .to_owned(),
                 credentials: v.clone(),
                 #[cfg(target_os = "android")]
                 device: self.device.clone(),
@@ -162,6 +166,29 @@ impl Vault {
         }
         self.save()?;
         Ok(self)
+    }
+    pub fn connect_webdav(
+        mut self,
+        url: &str,
+        user: &str,
+        password: &str,
+    ) -> Result<(Self, String, Vec<Folder>, Vec<File>)> {
+        let server = webdav::Server::new(url, user, password)?;
+        // Validate credentials before storing them, and reuse the initial listing.
+        let (folders, files) = server.list("root", "")?;
+        let endpoint = server.endpoint();
+        let id = format!(
+            "dav:{}",
+            crate::media::digest(format!("{endpoint}\0{user}").as_bytes())
+        );
+        self.data["accounts"][&id] = json!({
+            "label":format!("{user} · {}",endpoint.trim_start_matches("https://").trim_end_matches('/')),
+            "webdav":endpoint,
+            "user":user,
+            "password":password
+        });
+        self.save()?;
+        Ok((self, id, folders, files))
     }
     pub fn forget(mut self, id: &str) -> Result<Self> {
         self.data["accounts"]
@@ -295,14 +322,34 @@ fn exchange(client: &Value, params: &[(&str, &str)]) -> Result<Value> {
 #[derive(Clone)]
 pub struct Account {
     pub id: String,
-    pub email: String,
+    pub label: String,
     credentials: Value,
     #[cfg(target_os = "android")]
     device: Device,
     access: Arc<Mutex<Option<(String, Instant)>>>,
 }
 impl Account {
+    pub(super) fn webdav(&self) -> Result<Option<webdav::Server>> {
+        if Provider::of(&self.id) != Provider::WebDav {
+            return Ok(None);
+        }
+        let v = &self.credentials;
+        webdav::Server::new(
+            v["webdav"].as_str().unwrap_or_default(),
+            v["user"].as_str().unwrap_or_default(),
+            v["password"].as_str().unwrap_or_default(),
+        )
+        .map(Some)
+    }
+    pub fn list_webdav(&self, parent: &str, search: &str) -> Result<(Vec<Folder>, Vec<File>)> {
+        self.webdav()?
+            .ok_or("Invalid WebDAV account")?
+            .list(parent, search)
+    }
     pub(super) fn token(&self) -> Result<String> {
+        if Provider::of(&self.id) != Provider::Google {
+            return Err("Not a Google Drive account".into());
+        }
         let mut cached = self.access.lock().map_err(|_| "Drive token unavailable")?;
         if let Some((token, until)) = &*cached
             && *until > Instant::now()

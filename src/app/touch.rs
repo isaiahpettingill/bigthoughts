@@ -477,7 +477,11 @@ impl BigThoughts {
                             }
                             if ui.button("Google Drive…").clicked() {
                                 ui.close();
-                                self.browse_drive(ctx);
+                                self.browse_cloud(ctx, crate::drive::Provider::Google);
+                            }
+                            if ui.button("WebDAV…").clicked() {
+                                ui.close();
+                                self.browse_cloud(ctx, crate::drive::Provider::WebDav);
                             }
                             if editing {
                                 if ui.button("Topic").clicked() {

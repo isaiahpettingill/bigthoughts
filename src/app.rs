@@ -2052,28 +2052,34 @@ impl BigThoughts {
             ui.close();
             self.save(true);
         }
-        ui.menu_button("Google Drive", |ui| {
-            if ui.button("Open…").clicked() {
-                ui.close();
-                self.browse_drive(&ctx);
-            }
-            if ui.button("New map…").clicked() {
-                ui.close();
-                self.create_drive_map(&ctx, true);
-            }
-            if self.tabs.editing()
-                && ui
-                    .button(if self.work.unsaved {
-                        "Save to Google Drive…"
-                    } else {
-                        "Save a copy to Google Drive…"
-                    })
-                    .clicked()
-            {
-                ui.close();
-                self.create_drive_map(&ctx, false);
-            }
-        });
+        for provider in [
+            crate::drive::Provider::Google,
+            crate::drive::Provider::WebDav,
+        ] {
+            ui.menu_button(provider.name(), |ui| {
+                if ui.button("Open…").clicked() {
+                    ui.close();
+                    self.browse_cloud(&ctx, provider);
+                }
+                if ui.button("New map…").clicked() {
+                    ui.close();
+                    self.create_drive_map(&ctx, true, provider);
+                }
+                let save = if self.work.unsaved {
+                    "Save"
+                } else {
+                    "Save a copy"
+                };
+                if self.tabs.editing()
+                    && ui
+                        .button(format!("{save} to {}…", provider.name()))
+                        .clicked()
+                {
+                    ui.close();
+                    self.create_drive_map(&ctx, false, provider);
+                }
+            });
+        }
         #[cfg(not(target_os = "android"))]
         self.autosave_menu(ui);
         ui.separator();
@@ -2434,9 +2440,13 @@ impl BigThoughts {
             } else if self.work.dirty {
                 "Pending"
             } else {
+                let (name, synced) = match crate::drive::Provider::of(&d.account) {
+                    crate::drive::Provider::Google => ("Drive", "Drive synced"),
+                    crate::drive::Provider::WebDav => ("WebDAV", "WebDAV synced"),
+                };
                 if let Some(tex) = self.icons.texture(ui.ctx(), "check", color) {
                     let image = egui::Image::from_texture((tex.id(), Vec2::splat(16.)));
-                    let text = egui::RichText::new(format!("{prefix}Drive"))
+                    let text = egui::RichText::new(format!("{prefix}{name}"))
                         .size(13.)
                         .color(color);
                     ui.add(
@@ -2444,10 +2454,10 @@ impl BigThoughts {
                             .sense(Sense::hover())
                             .frame_when_inactive(false),
                     )
-                    .on_hover_text("Drive synced");
+                    .on_hover_text(synced);
                     return;
                 }
-                "Drive synced"
+                synced
             }
         } else if self.work.dirty || self.work.unsaved {
             "Unsaved"

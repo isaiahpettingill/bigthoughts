@@ -1,6 +1,35 @@
-//! Native Drive transport. All calls that touch credentials, disk or HTTP run on workers.
+//! Google Drive and WebDAV transports. All calls that touch credentials, disk or HTTP run on workers.
 mod auth;
 mod device;
+mod webdav;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Provider {
+    #[default]
+    Google,
+    WebDav,
+}
+impl Provider {
+    pub fn of(account: &str) -> Self {
+        if account.starts_with("dav:") {
+            Self::WebDav
+        } else {
+            Self::Google
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google Drive",
+            Self::WebDav => "WebDAV",
+        }
+    }
+    pub fn root(self) -> &'static str {
+        match self {
+            Self::Google => "My Drive",
+            Self::WebDav => "WebDAV",
+        }
+    }
+}
 use crate::workspace::Workspace;
 pub use auth::{Account, Vault};
 use serde_json::{Value, json};
@@ -13,7 +42,7 @@ const FILES: &str = "https://www.googleapis.com/drive/v2/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v2/files";
 const FIELDS: &str = "id,title,etag,labels/trashed,modifiedDate";
 const LIMIT: u64 = 270 * 1024 * 1024;
-pub const CONFLICT: &str = "Google Drive changed elsewhere. Save a copy or reload the remote map.";
+pub const CONFLICT: &str = "The map changed elsewhere. Save a copy or reload the remote map.";
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -149,6 +178,11 @@ pub enum Change {
 }
 impl Account {
     pub fn folders(&self, parent: &str, page: &str) -> Result<(Vec<Folder>, String)> {
+        if let Some(server) = self.webdav()? {
+            return server
+                .list(parent, "")
+                .map(|(folders, _)| (folders, String::new()));
+        }
         if !File::valid_id(parent) {
             return Err("Invalid Drive folder".into());
         }
@@ -223,6 +257,9 @@ impl Account {
         )?)
     }
     pub fn open(&self, id: &str, password: String) -> Result<Workspace> {
+        if let Some(server) = self.webdav()? {
+            return server.open(self, id, password);
+        }
         if !File::valid_id(id) {
             return Err("Invalid Drive file ID".into());
         }
@@ -255,10 +292,18 @@ impl Account {
         if self.metadata(&file.id, token)?.etag != file.etag {
             return Err("Drive changed during download. Retry.".into());
         }
-        let mut w = if Workspace::protected(&path) {
-            Workspace::unlock(&path, password)?
+        self.open_download(&path, file, password)
+    }
+    fn open_download(
+        &self,
+        path: &std::path::Path,
+        file: File,
+        password: String,
+    ) -> Result<Workspace> {
+        let mut w = if Workspace::protected(path) {
+            Workspace::unlock(path, password)?
         } else {
-            Workspace::open(&path)?
+            Workspace::open(path)?
         };
         if w.unsaved {
             return Err("Expected a native BigThoughts archive".into());
@@ -278,6 +323,9 @@ impl Account {
         });
     }
     pub fn sync(&self, file: File, upload: Option<Workspace>, password: String) -> Result<Change> {
+        if let Some(server) = self.webdav()? {
+            return server.sync(self, file, upload, password);
+        }
         let token = self.token()?;
         let latest = self.metadata(&file.id, &token)?;
         if latest.etag != file.etag {
@@ -309,6 +357,9 @@ impl Account {
         Ok(Change::Uploaded(File::parse(&json_response(r)?)?))
     }
     pub fn create(&self, w: Workspace, name: String, parent: &str) -> Result<Workspace> {
+        if let Some(server) = self.webdav()? {
+            return server.create(self, w, name, parent);
+        }
         if !File::valid_id(parent) {
             return Err("Invalid Drive folder".into());
         }

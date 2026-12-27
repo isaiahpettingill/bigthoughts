@@ -388,6 +388,7 @@ dependencies = [
  "typst",
  "typst-svg",
  "ureq",
+ "url",
  "vello",
  "wayland-client",
  "wl-clipboard-rs",

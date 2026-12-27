@@ -586,7 +586,7 @@ impl BigThoughts {
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 let offset = (rect.height() * 0.30).min(180.);
                 ui.add_space(if cfg!(target_os = "android") {
-                    offset.min((rect.height() - 238.).max(0.))
+                    offset.min((rect.height() - 310.).max(0.))
                 } else {
                     offset
                 });
@@ -606,7 +606,10 @@ impl BigThoughts {
                 new = ui.add(button("New map")).clicked();
                 open = ui.add(button("Open map…")).clicked();
                 if ui.add(button("Google Drive…")).clicked() {
-                    self.browse_drive(ui.ctx());
+                    self.browse_cloud(ui.ctx(), crate::drive::Provider::Google);
+                }
+                if ui.add(button("WebDAV…")).clicked() {
+                    self.browse_cloud(ui.ctx(), crate::drive::Provider::WebDav);
                 }
                 if !self.recent.entries().is_empty() {
                     ui.add_space(12.);

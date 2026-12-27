@@ -71,7 +71,10 @@ public final class MapActivity extends NativeActivity {
         return result;
     }
     private void finishClient(String action, String id, String secret) {
-        clientResult = new org.json.JSONArray().put(action).put(id).put(secret)
+        finishClient(action, id, secret, "");
+    }
+    private void finishClient(String action, String id, String secret, String url) {
+        clientResult = new org.json.JSONArray().put(action).put(id).put(secret).put(url)
             .toString().getBytes(StandardCharsets.UTF_8);
     }
     private void showClient(org.json.JSONObject request) {
@@ -81,35 +84,44 @@ public final class MapActivity extends NativeActivity {
         int pad = Math.round(20 * getResources().getDisplayMetrics().density);
         fields.setPadding(pad, pad / 2, pad, 0);
         scroll.addView(fields);
+        boolean dav = request.optBoolean("webdav");
+        android.widget.EditText url = new android.widget.EditText(this);
         android.widget.EditText id = new android.widget.EditText(this);
         android.widget.EditText secret = new android.widget.EditText(this);
-        for (android.widget.EditText field : new android.widget.EditText[]{id, secret}) {
+        for (android.widget.EditText field : new android.widget.EditText[]{url, id, secret}) {
+            if (!dav && field == url) continue;
             field.setSingleLine(true);
             field.setSaveEnabled(false);
             field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
-            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (field == id
-                ? android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (field == secret
+                ? android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                : field == url ? android.text.InputType.TYPE_TEXT_VARIATION_URI
+                : android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
             field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                | (field == id ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
-                               : android.view.inputmethod.EditorInfo.IME_ACTION_DONE));
-            field.setHint(field == id ? "Client ID" : "Client secret");
+                | (field == secret ? android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                                   : android.view.inputmethod.EditorInfo.IME_ACTION_NEXT));
+            if (dav) field.setHint(field == url ? "WebDAV folder URL" : field == id ? "Username" : "Password or app password");
+            else field.setHint(field == id ? "Client ID" : "Client secret");
             fields.addView(field);
         }
         String saved = request.optString("saved");
         id.setText(request.optString("id"));
         secret.setText(request.optString("secret"));
-        if (!saved.isEmpty() && saved.equals(id.getText().toString())) secret.setHint("Client secret (saved)");
-        android.widget.TextView redirect = new android.widget.TextView(this);
-        redirect.setText("Redirect URI\nhttp://127.0.0.1:43782/");
-        redirect.setTextIsSelectable(true);
-        fields.addView(redirect);
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-            .setTitle("Google Drive OAuth client").setView(scroll)
-            .setNeutralButton("Import JSON…", (d, which) -> finishClient("import", id.getText().toString(), secret.getText().toString()))
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this);
+        if (dav) {
+            url.setText(request.optString("url"));
+        } else {
+            if (!saved.isEmpty() && saved.equals(id.getText().toString())) secret.setHint("Client secret (saved)");
+            android.widget.TextView redirect = new android.widget.TextView(this);
+            redirect.setText("Redirect URI\nhttp://127.0.0.1:43782/");
+            redirect.setTextIsSelectable(true);
+            fields.addView(redirect);
+            builder.setNeutralButton("Import JSON…", (d, which) -> finishClient("import", id.getText().toString(), secret.getText().toString()));
+        }
+        android.app.AlertDialog dialog = builder.setTitle(dav ? "WebDAV" : "Google Drive OAuth client").setView(scroll)
             .setNegativeButton("Cancel", (d, which) -> finishClient("cancel", "", ""))
-            .setPositiveButton("Save", null)
+            .setPositiveButton(dav ? "Connect" : "Save", null)
             .setOnCancelListener(d -> finishClient("cancel", "", "")).create();
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(d -> { if (clientDialog == d) clientDialog = null; });
@@ -119,11 +131,20 @@ public final class MapActivity extends NativeActivity {
         String error = request.optString("error");
         if (!error.isEmpty()) dialog.setMessage(error);
         clientDialog = dialog;
-        id.requestFocus();
-        id.selectAll();
+        android.widget.EditText first = dav ? url : id;
+        first.requestFocus();
+        first.selectAll();
         dialog.show();
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
             String client = id.getText().toString().trim();
+            if (dav) {
+                String endpoint = url.getText().toString().trim();
+                if (endpoint.isEmpty()) { url.setError("Enter the WebDAV folder URL"); url.requestFocus(); return; }
+                if (client.isEmpty()) { id.setError("Enter the username"); id.requestFocus(); return; }
+                finishClient("connect", client, secret.getText().toString(), endpoint);
+                dialog.dismiss();
+                return;
+            }
             String key = secret.getText().toString().trim();
             if (!client.endsWith(".apps.googleusercontent.com")) {
                 id.setError("Invalid Google client ID"); id.requestFocus(); return;

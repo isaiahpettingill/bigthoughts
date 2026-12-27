@@ -30,7 +30,9 @@ impl Entry {
     pub(super) fn button(&self, ui: &mut Ui) -> bool {
         let hint = match self {
             Self::Local(p) => p.to_string_lossy().into_owned(),
-            Self::Drive { name, .. } => format!("Google Drive · {name}"),
+            Self::Drive { name, account, .. } => {
+                format!("{} · {name}", crate::drive::Provider::of(account).name())
+            }
         };
         ui.add(egui::Button::new(label(self)).truncate())
             .on_hover_text(hint)
@@ -119,7 +121,9 @@ impl Recent {
 
 fn label(entry: &Entry) -> String {
     let path = match entry {
-        Entry::Drive { name, .. } => return format!("{name} · Google Drive"),
+        Entry::Drive { name, account, .. } => {
+            return format!("{name} · {}", crate::drive::Provider::of(account).name());
+        }
         Entry::Local(path) => path.as_path(),
     };
     let displayed = if path.ends_with(crate::project::RECORDS) {

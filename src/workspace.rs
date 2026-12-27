@@ -73,7 +73,7 @@ pub(crate) fn document_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-fn fingerprint(path: &Path) -> Result<[u8; 32]> {
+pub(crate) fn fingerprint(path: &Path) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut hash = Sha256::new();
@@ -356,7 +356,7 @@ impl Workspace {
     }
     pub fn save(&mut self) -> Result<()> {
         if self.drive.is_some() {
-            return Err("Use Google Drive sync for this document".into());
+            return Err("Use cloud sync for this document".into());
         }
         if self.unsaved {
             return Err("Choose a BigThoughts destination first".into());

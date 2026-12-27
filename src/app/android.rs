@@ -46,7 +46,7 @@ impl BigThoughts {
     pub(super) fn android_drive_client(
         &self,
         request: &str,
-    ) -> Result<Option<[String; 3]>, String> {
+    ) -> Result<Option<[String; 4]>, String> {
         let app = self.activity.as_ref().ok_or("No active Android window")?;
         // AndroidApp keeps the activity global reference and VM alive.
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
