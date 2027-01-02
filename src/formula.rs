@@ -707,6 +707,16 @@ J=
         );
     }
     #[test]
+    fn bayes_theorem_braces_inside_the_fraction_render() {
+        // `\overbrace` inside `\frac{…}` used to be read as the `\over`
+        // infix fraction, leaking literal "brace" letters into the numerator.
+        let tex = r"\underbrace{p(\theta\mid x)}_{\text{Posterior}} = \frac{\overbrace{p(x\mid\theta)}^{\text{Likelihood}}\overbrace{p(\theta)}^{\text{Prior}}}{\underbrace{p(x)}_{\text{Evidence}}}";
+        let gold = latex_rust::parse(tex).unwrap().gold();
+        assert_eq!(gold.matches("accent overbrace").count(), 2, "{gold}");
+        assert_eq!(gold.matches("accent underbrace").count(), 2, "{gold}");
+        assert!(formula(tex, false).is_some());
+    }
+    #[test]
     fn inline_and_code() {
         let b = typeset(r"Cost `a$b$` and $\frac{1}{2}$ plus $x^2$", 16., 200., None).unwrap();
         assert_eq!(b.runs.iter().filter(|r| r.math.is_some()).count(), 2);
