@@ -156,6 +156,10 @@ impl BigThoughts {
         sides: Option<(f32, f32)>,
     ) {
         let id = self.work.doc.topics[self.selected].id().to_owned();
+        let focus = self.focus_id();
+        let first_tier = ranges
+            .iter()
+            .any(|r| self.work.doc.topics[r.start].depth == 1);
         self.snapshot_selection();
         move_ranges(&mut self.work.doc, ranges, slot, sides);
         self.selected = self
@@ -165,16 +169,18 @@ impl BigThoughts {
             .iter()
             .position(|t| t.id() == id)
             .unwrap();
-        self.focus = 0;
+        self.retain_focus(focus);
+        self.balance_after_move(first_tier);
         self.link_from = None;
-        self.reveal = true;
     }
     pub(super) fn move_topic(&mut self, i: usize, slot: Slot, sides: Option<(f32, f32)>) {
+        let focus = self.focus_id();
+        let first_tier = self.work.doc.topics[i].depth == 1;
         self.snapshot();
         self.selected = move_to(&mut self.work.doc, i, slot, sides);
-        self.focus = 0;
+        self.retain_focus(focus);
+        self.balance_after_move(first_tier);
         self.link_from = None;
-        self.reveal = true;
     }
     pub(super) fn structure(&mut self, cmd: &str) {
         self.commit();
@@ -214,6 +220,7 @@ impl BigThoughts {
                 HashMap::new()
             };
         let active = d.topics[i].id().to_owned();
+        let focus = self.focus_id();
         if matches!(cmd, "Delete topic" | "Insert parent" | "Summary") {
             self.snapshot();
         } else {
@@ -237,7 +244,6 @@ impl BigThoughts {
                 for j in members.into_iter().rev() {
                     promote(d, j, sides.get(&j).copied());
                 }
-                self.focus = 0;
                 self.link_from = None;
             }
             "Boundary" => {
@@ -302,7 +308,11 @@ impl BigThoughts {
             }
             _ => {}
         }
-        self.reveal = true;
+        if cmd == "Delete topic" {
+            self.retain_focus(focus);
+        } else {
+            self.reveal = true;
+        }
     }
     pub(super) fn structure_menu(&mut self, ui: &mut Ui) {
         ui.menu_button("Structure", |ui| {

@@ -283,6 +283,7 @@ pub struct Node {
     pub parent: Option<usize>,
     pub rect: Rect,
     pub side: f32,
+    pub(crate) branch_span: f32,
     pub color: Color32,
     pub children: bool,
     pub preview: Option<String>,
@@ -380,11 +381,6 @@ impl Layout {
             None
         };
         let numbering = layouts::numbering(doc);
-        let balanced = doc
-            .style
-            .get("layout")
-            .and_then(|v| v["balanced"].as_bool())
-            .unwrap_or(true);
         let nested_side = |parent: f32, t: &Topic| {
             if t.fields.get("reverseSide") == Some(&serde_json::Value::Bool(true)) {
                 -parent
@@ -400,7 +396,6 @@ impl Layout {
         let mut graph_members = Vec::new();
         let mut stack: Vec<usize> = vec![];
         let mut hidden = None;
-        let mut which = 0;
         let mut branch_ordinal = 0;
         let arrangement = doc
             .style
@@ -452,16 +447,8 @@ impl Layout {
                     themed_color(doc, "accent").unwrap_or(Color32::from_rgb(83, 123, 104)),
                 ),
                 Some(0) => {
-                    let side = match t.string("side") {
-                        Some("left") => -1.,
-                        Some("right") => 1.,
-                        _ => {
-                            // Manual layouts never derive a side from the insertion or display order.
-                            if !balanced || which % 2 == 0 { 1. } else { -1. }
-                        }
-                    };
+                    let side = if t.string("side") == Some("left") { -1. } else { 1. };
                     let c = branch_color(palette, t, ordinal, color_tracks);
-                    which += 1;
                     (side, c)
                 }
                 Some(p) => {
@@ -543,6 +530,7 @@ impl Layout {
                 parent,
                 rect,
                 side,
+                branch_span: 0.,
                 color,
                 children: graph_parent.is_none() && (has || t.collection() || t.graph()),
                 preview,
@@ -590,14 +578,14 @@ impl Layout {
                 );
             }
         }
-        let mut loads = [0f32; 2];
-        let mut free = vec![];
-        // Measure visible subtrees first. Place locked branches before allocating free ones.
+        // Measuring a map never redistributes its branches. Keep the visible
+        // spans for the one-shot balance operation after a first-tier move.
         for &j in &children[0] {
             let t = &doc.topics[nodes[j].i];
             if matches!(t.string("kind"), Some("floating" | "callout" | "summary")) {
                 continue;
             }
+            nodes[j].branch_span = span[j];
             let pinned = t.fields.get("pinned").and_then(|v| v.as_bool()) == Some(true);
             if pinned {
                 if let Some(x) = t.fields.get("pos").and_then(|v| v[0].as_f64()) {
@@ -607,34 +595,6 @@ impl Layout {
                 nodes[j].side = -1.;
             } else if arrangement == "right" {
                 nodes[j].side = 1.;
-            } else if balanced && !t.fields.get("sideLocked").is_some_and(|v| v == true) {
-                free.push(j);
-                continue;
-            }
-            loads[usize::from(nodes[j].side > 0.)] += span[j];
-        }
-        let mut original = loads;
-        for &j in &free {
-            original[usize::from(nodes[j].side > 0.)] += span[j];
-        }
-        free.sort_by(|a, b| span[*b].total_cmp(&span[*a]));
-        let mut proposed = Vec::with_capacity(free.len());
-        for j in free {
-            let preferred = usize::from(nodes[j].side > 0.);
-            let other = 1 - preferred;
-            // Preserve the existing side whenever it costs no meaningful vertical space.
-            let side = if loads[preferred] > loads[other] + 1. {
-                other
-            } else {
-                preferred
-            };
-            proposed.push((j, side));
-            loads[side] += span[j];
-        }
-        // Don't shuffle equally good layouts or move a branch for a small label edit.
-        if (loads[0] - loads[1]).abs() + 12. < (original[0] - original[1]).abs() {
-            for (j, side) in proposed {
-                nodes[j].side = if side == 0 { -1. } else { 1. };
             }
         }
         // Share the connector-facing edge of each column. Its widest topic
@@ -741,7 +701,7 @@ impl Layout {
                     let manual_position = t.fields.get("pinned")
                         == Some(&serde_json::Value::Bool(true))
                         && !matches!(t.string("kind"), Some("floating" | "callout" | "summary"));
-                    if (i == 0 || !balanced && manual_position) && center.x != p.center().x {
+                    if (i == 0 || manual_position) && center.x != p.center().x {
                         n.side = (center.x - p.center().x).signum();
                     }
                     n.rect = Rect::from_center_size(center, n.rect.size());
@@ -750,8 +710,8 @@ impl Layout {
             }
         }
         layouts::arrange(doc, &mut nodes, &children);
-        if balanced && matches!(arrangement, "left" | "right") {
-            layouts::balance_one_side(doc, &mut nodes, &children[0], compact);
+        if matches!(arrangement, "left" | "right") {
+            layouts::pack_one_side(doc, &mut nodes, &children[0], compact);
         }
         layouts::separate_subtrees(doc, &mut nodes, &children);
         let (decorations, extra) = layouts::decorate(doc, &mut nodes);
@@ -787,6 +747,9 @@ impl Default for View {
 }
 impl View {
     pub fn frame(&mut self, r: Rect, b: Rect) {
+        // Consume the fit request. Edits that change the bounds must not
+        // continuously recompute the user's zoom and pan.
+        self.fit = false;
         let pad = if r.width() < 640. { 32. } else { 105. };
         self.zoom = ((r.width() - pad) / b.width())
             .min((r.height() - pad) / b.height())
@@ -795,6 +758,21 @@ impl View {
     }
     pub fn pos(&self, r: Rect, p: Pos2) -> Pos2 {
         r.center() + self.pan + p.to_vec2() * self.zoom
+    }
+    pub(crate) fn reveal_rect(&mut self, viewport: Rect, body: Rect) {
+        // Pan only as far as needed. For oversized nodes, either edge is
+        // a valid stopping point; never bounce between them on later frames.
+        let delta = |lo: f32, hi: f32| lo.min(hi).max(0.) + lo.max(hi).min(0.);
+        self.pan += vec2(
+            delta(
+                viewport.left() - body.left(),
+                viewport.right() - body.right(),
+            ),
+            delta(
+                viewport.top() - body.top(),
+                viewport.bottom() - body.bottom(),
+            ),
+        );
     }
     pub fn rect(&self, r: Rect, n: Rect) -> Rect {
         Rect::from_center_size(self.pos(r, n.center()), n.size() * self.zoom)
@@ -1504,11 +1482,16 @@ mod tests {
     }
 
     #[test]
-    fn balance_uses_visible_subtrees_not_branch_count() {
+    fn edits_do_not_rebalance_existing_branches() {
         let mut d = Document::new();
+        assert!(!d.auto_balance());
+        d.style
+            .insert("layout".into(), serde_json::json!({"balanced":true}));
         for k in 0..4 {
             let i = d.insert(d.topics.len(), 1, "Branch");
-            d.topics[i].fields.insert("side".into(), "left".into());
+            if k == 1 {
+                d.topics[i].fields.insert("side".into(), "left".into());
+            }
             if k == 0 {
                 for _ in 0..10 {
                     d.insert(d.topics.len(), 2, "Leaf");
@@ -1523,12 +1506,15 @@ mod tests {
                 .map(|n| n.side)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(sides(&d), vec![-1., 1., 1., 1.]);
+        let before = vec![1., -1., 1., 1.];
+        assert_eq!(sides(&d), before);
         d.topics[1].fields.insert("folded".into(), true.into());
-        assert_eq!(sides(&d), vec![-1., 1., -1., 1.]);
-        d.style
-            .insert("layout".into(), serde_json::json!({"balanced":false}));
-        assert_eq!(sides(&d), vec![-1.; 4]);
+        assert_eq!(sides(&d), before);
+        d.topics[1].fields.remove("folded");
+        d.insert(1, 1, "Inserted");
+        assert_eq!(&sides(&d)[1..], before);
+        d.topics.remove(1);
+        assert_eq!(sides(&d), before);
     }
     #[test]
     fn level_defaults_and_sides() {
@@ -1554,10 +1540,11 @@ mod tests {
                 title: format!("Site {i}"),
                 checked: None,
                 fields:
-                    serde_json::json!({"id":format!("n{i}"),"graphic":format!("map.media/{i}.png")})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
+                    serde_json::json!({"id":format!("n{i}"),"graphic":format!("map.media/{i}.png"),
+                        "side": if i % 200 == 0 { "left" } else { "right" }})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
             });
         }
         let start = std::time::Instant::now();
@@ -1593,6 +1580,10 @@ mod tests {
         let r = Rect::from_min_size(Pos2::ZERO, vec2(420., 720.));
         let mut v = View::default();
         v.frame(r, l.bounds);
+        assert!(!v.fit);
+        let camera = (v.pan, v.zoom);
+        v.reveal_rect(r, v.rect(r, l.nodes[1].rect));
+        assert_eq!((v.pan, v.zoom), camera);
         assert!(r.contains_rect(v.rect(r, l.bounds)));
         let p = pos2(200., 260.);
         let world = (p - r.center() - v.pan) / v.zoom;

@@ -343,7 +343,7 @@ impl BigThoughts {
     }
     pub(super) fn new_map(&mut self, ctx: &egui::Context) {
         if self.landing_slot(ctx).is_some() {
-            self.load_result(Workspace::fresh(Document::new()), ctx);
+            self.load_result(Workspace::fresh(themes::new_map()), ctx);
         }
     }
     pub(super) fn open_map_tab(&mut self, path: PathBuf, ctx: &egui::Context) {

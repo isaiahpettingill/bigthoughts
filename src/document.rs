@@ -135,6 +135,11 @@ fn fence_line(line: &str) -> Option<(char, usize, &str)> {
     (n >= 3).then(|| (ch, n, line[n..].trim()))
 }
 impl Document {
+    pub(crate) fn auto_balance(&self) -> bool {
+        self.style
+            .get("layout")
+            .is_some_and(|v| v["balanced"] == true)
+    }
     pub fn new() -> Self {
         let mut doc = Self::parse(
             "<!-- bigthoughts:1 -->\n\n# Central Idea <!-- node: {\"id\":\"central-idea\"} -->\n",

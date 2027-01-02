@@ -236,7 +236,11 @@ pub(super) fn arrange(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>
                         let y = if k == "topDown" {
                             1.
                         } else if first {
-                            if row % 2 == 0 { 1. } else { -1. }
+                            if row % 2 == 0 {
+                                1.
+                            } else {
+                                -1.
+                            }
                         } else {
                             vertical[i]
                         };
@@ -275,12 +279,8 @@ pub(super) fn arrange(doc: &Document, nodes: &mut [Node], children: &[Vec<usize>
     }
 }
 
-pub(super) fn balance_one_side(
-    doc: &Document,
-    nodes: &mut [Node],
-    branches: &[usize],
-    compact: bool,
-) {
+// One-sided maps keep document order and a fixed gap between visible subtrees.
+pub(super) fn pack_one_side(doc: &Document, nodes: &mut [Node], branches: &[usize], compact: bool) {
     let root = &doc.topics[nodes[0].i];
     let cfg = doc.style.get("layout");
     let mode = root

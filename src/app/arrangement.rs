@@ -7,10 +7,7 @@ fn direction(doc: &Document) -> &str {
         .unwrap_or("balanced")
 }
 fn automatic(doc: &Document) -> bool {
-    doc.style
-        .get("layout")
-        .and_then(|v| v["balanced"].as_bool())
-        .unwrap_or(true)
+    doc.auto_balance()
 }
 fn branch(doc: &Document, i: usize) -> Option<usize> {
     (1..=i)
@@ -28,9 +25,57 @@ fn freeze(doc: &mut Document, layout: &Layout) {
     for n in layout.nodes.iter().filter(|n| n.parent == Some(0)) {
         let t = &mut doc.topics[n.i];
         if !t.fields.get("sideLocked").is_some_and(|v| v == true)
-            && !matches!(t.string("kind"), Some("floating" | "callout"))
+            && !matches!(t.string("kind"), Some("floating" | "callout" | "summary"))
+            && t.string("side") != Some(side_name(n.side))
         {
             t.fields.insert("side".into(), json!(side_name(n.side)));
+        }
+    }
+}
+fn should_balance(doc: &Document, first_tier: bool) -> bool {
+    first_tier
+        && automatic(doc)
+        && direction(doc) == "balanced"
+        && doc.topics[0]
+            .string("layoutMode")
+            .or_else(|| doc.style.get("layout")?["mode"].as_str())
+            .unwrap_or("horizontal")
+            == "horizontal"
+}
+fn balance_branches(doc: &mut Document, layout: &Layout) {
+    let mut loads = [0f32; 2];
+    let mut original = loads;
+    let mut free = Vec::new();
+    for n in layout.nodes.iter().filter(|n| n.branch_span > 0.) {
+        let t = &doc.topics[n.i];
+        let side = usize::from(n.side > 0.);
+        original[side] += n.branch_span;
+        if ["pinned", "sideLocked"]
+            .iter()
+            .any(|k| t.fields.get(*k).is_some_and(|v| v == true))
+        {
+            loads[side] += n.branch_span;
+        } else {
+            free.push(n);
+        }
+    }
+    free.sort_by(|a, b| b.branch_span.total_cmp(&a.branch_span));
+    let mut changes = Vec::new();
+    for n in free {
+        let preferred = usize::from(n.side > 0.);
+        let other = 1 - preferred;
+        if loads[preferred] > loads[other] + 1. {
+            changes.push(n);
+            loads[other] += n.branch_span;
+        } else {
+            loads[preferred] += n.branch_span;
+        }
+    }
+    if (loads[0] - loads[1]).abs() + 12. < (original[0] - original[1]).abs() {
+        for n in changes {
+            doc.topics[n.i]
+                .fields
+                .insert("side".into(), json!(side_name(-n.side)));
         }
     }
 }
@@ -161,6 +206,12 @@ fn place_aligned(doc: &mut Document, layout: &Layout, i: usize, pos: Vec2) -> us
 }
 
 impl BigThoughts {
+    pub(super) fn balance_after_move(&mut self, first_tier: bool) {
+        if should_balance(&self.work.doc, first_tier) {
+            let layout = self.map_layout(0);
+            balance_branches(&mut self.work.doc, &layout);
+        }
+    }
     pub(super) fn has_branch(&self) -> bool {
         branch(&self.work.doc, self.selected).is_some()
     }
@@ -204,8 +255,9 @@ impl BigThoughts {
                 for j in branches {
                     assign(&mut self.work.doc, j, key);
                 }
+                self.balance_after_move(true);
                 self.focus = 0;
-                self.view.fit = true;
+                self.reveal = false;
             }
         }
     }
@@ -324,7 +376,9 @@ impl BigThoughts {
         let cfg = d.style.entry("layout").or_insert_with(|| json!({}));
         if cfg.is_object() {
             cfg["auto"] = json!(mode);
-            cfg["balanced"] = json!(mode != "manual");
+            if mode == "manual" {
+                cfg["balanced"] = json!(false);
+            }
         }
         self.view.fit = true;
     }
@@ -349,19 +403,13 @@ impl BigThoughts {
         let mut on = automatic(&self.work.doc);
         if ui.checkbox(&mut on, "Auto-balance").changed() {
             self.commit();
-            let layout =
-                (!on && direction(&self.work.doc) == "balanced").then(|| self.map_layout(0));
             self.set_map_style("layout", "balanced", json!(on));
-            if let Some(layout) = layout {
-                freeze(&mut self.work.doc, &layout);
-            }
-            self.view.fit = true;
         }
         self.align_levels(ui);
     }
     pub(super) fn new_branch_side(&mut self, previous: usize, at: usize) {
         let doc = &mut self.work.doc;
-        if automatic(doc) || doc.topics[at].depth != 1 {
+        if doc.topics[at].depth != 1 {
             return;
         }
         let previous = if previous >= at {
@@ -398,7 +446,6 @@ impl BigThoughts {
             && !matches!(t.string("kind"), Some("floating" | "callout" | "summary"))
         {
             self.selected = place_aligned(doc, layout, i, pos);
-            self.reveal = true;
             return;
         }
         let node = layout.nodes.iter().find(|n| n.i == i);
@@ -447,6 +494,28 @@ impl BigThoughts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_opted_in_first_tier_moves_balance_visible_spans() {
+        let mut d = Document::new();
+        assert!(!should_balance(&d, true));
+        d.style.insert("layout".into(), json!({"balanced":true}));
+        assert!(!should_balance(&d, false));
+        assert!(should_balance(&d, true));
+        d.insert(1, 1, "Tall");
+        for _ in 0..10 {
+            d.insert(d.topics.len(), 2, "Leaf");
+        }
+        for name in ["A", "B", "C"] {
+            d.insert(d.topics.len(), 1, name);
+        }
+        assign(&mut d, 1, "right");
+        let layout = Layout::build(&d, 0);
+        balance_branches(&mut d, &layout);
+        d.topics[1].fields.insert("folded".into(), true.into());
+        let after = Layout::build(&d, 0);
+        assert_eq!(after.nodes[1].side, 1.);
+        assert!(after.nodes[2..].iter().all(|n| n.side == -1.));
+    }
     #[test]
     fn aligned_drag_reorders_the_subtree_and_clears_free_positioning() {
         let mut d = Document::new();
@@ -564,7 +633,10 @@ mod tests {
     fn manual_branch_sides_survive_alignment_and_reopen() {
         let mut d = Document::new();
         for name in ["A", "B", "C", "D"] {
-            d.insert(d.topics.len(), 1, name);
+            let i = d.insert(d.topics.len(), 1, name);
+            if matches!(name, "B" | "D") {
+                d.topics[i].fields.insert("side".into(), "left".into());
+            }
             d.insert(d.topics.len(), 2, "Leaf");
         }
         let l = Layout::build(&d, 0);

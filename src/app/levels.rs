@@ -371,7 +371,7 @@ impl BigThoughts {
         self.commit();
         self.snapshot();
         self.focus = 0;
-        self.view.fit = true;
+        self.reveal = false;
         self.selected = 0;
         let topics = &mut self.work.doc.topics;
         for i in 0..topics.len() {

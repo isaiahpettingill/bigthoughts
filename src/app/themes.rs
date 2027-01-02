@@ -224,6 +224,16 @@ const THEMES: [(&str, [&str; 2], [Palette; 2]); 9] = [
     ),
 ];
 
+pub(super) fn new_map() -> Document {
+    let mut doc = Document::new();
+    let family = THEMES
+        .iter()
+        .position(|(_, ids, _)| ids[0] == "catppuccin-latte")
+        .expect("Catppuccin Latte theme");
+    install_theme(&mut doc, family, 0);
+    doc
+}
+
 fn install_theme(doc: &mut Document, family: usize, mode: usize) {
     let (_, ids, palettes) = &THEMES[family];
     let p = &palettes[mode];
@@ -412,7 +422,9 @@ mod tests {
 
     #[test]
     fn theme_variants_set_real_colors_without_overwriting_map_settings() {
-        let mut d = Document::new();
+        let mut d = new_map();
+        assert_eq!(d.style["canvas"]["theme"], "catppuccin-latte");
+        assert!(!canvas::dark_appearance(&d, true));
         d.style
             .insert("canvas".into(), json!({"pattern":"dots","wireframe":true}));
         d.style

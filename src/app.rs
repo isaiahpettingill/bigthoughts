@@ -641,7 +641,7 @@ impl BigThoughts {
         let new_map_window = startup.as_deref() == Some(Path::new("--new-map-window"));
         let new_window = new_map_window || startup.as_deref() == Some(Path::new("--new-window"));
         let recent = recent::Recent::load();
-        let work = Workspace::fresh(Document::new()).expect("working folder");
+        let work = Workspace::fresh(themes::new_map()).expect("working folder");
         #[cfg(not(target_os = "android"))]
         let api = {
             let (api, error) = preferences::LocalApi::load(&cc.egui_ctx, !new_window);
@@ -1074,6 +1074,7 @@ impl BigThoughts {
             return;
         }
         let folded = !d.topics[i].folded();
+        self.reveal = false;
         self.snapshot_selection();
         for j in branches {
             self.work.doc.topics[j]
@@ -3345,7 +3346,7 @@ impl BigThoughts {
         if self.view.fit {
             self.view.frame(r, layout.bounds);
         }
-        if self.reveal
+        if std::mem::take(&mut self.reveal)
             && let Some(node) = layout.nodes.iter().find(|n| {
                 n.i == self.selected
                     || (self.work.doc.topics[n.i].embedded()
@@ -3354,19 +3355,7 @@ impl BigThoughts {
         {
             self.reveal = node.i != self.selected;
             let body = self.view.rect(r, node.rect);
-            if self.draft.is_some() && self.view.zoom < 0.62 {
-                self.view.fit = false;
-                self.view.zoom = 0.85;
-                self.view.pan = -node.rect.center().to_vec2() * self.view.zoom;
-            } else if !r.shrink(12.).contains_rect(body) {
-                let inset = r.shrink(22.);
-                let delta = vec2(
-                    (inset.left() - body.left()).max(0.) + (inset.right() - body.right()).min(0.),
-                    (inset.top() - body.top()).max(0.) + (inset.bottom() - body.bottom()).min(0.),
-                );
-                self.view.pan += delta;
-                self.view.fit = false;
-            }
+            self.view.reveal_rect(r, body);
         }
         let now = ctx.input(|i| i.time);
         let touch = ctx.input(|i| {
@@ -4246,14 +4235,10 @@ impl BigThoughts {
             let pos = n.rect.center() - layout.nodes[parent].rect.center() + delta;
             self.commit();
             self.view.fit = false;
+            self.reveal = false;
             if let Some(zone) = &drop_zone {
                 if let Some(slot) = zone.slot {
-                    let manual = self
-                        .work
-                        .doc
-                        .style
-                        .get("layout")
-                        .is_some_and(|v| v["balanced"] == false);
+                    let manual = !self.work.doc.auto_balance();
                     let sides = zone.sides(&layout, d.current, manual);
                     if moving.is_empty() {
                         self.move_topic(d.index, slot, sides);
@@ -4262,6 +4247,10 @@ impl BigThoughts {
                     }
                 }
             } else {
+                let first_tier = self.work.doc.topics[d.index].depth == 1
+                    || moving
+                        .iter()
+                        .any(|r| self.work.doc.topics[r.start].depth == 1);
                 if moving.is_empty() {
                     self.snapshot();
                 } else {
@@ -4270,6 +4259,7 @@ impl BigThoughts {
                 if !self.move_group(&layout, d.index, delta, &moving) {
                     self.place_dragged(&layout, d.index, pos);
                 }
+                self.balance_after_move(first_tier);
             }
             ctx.request_discard("show updated node positions");
             ctx.request_repaint();

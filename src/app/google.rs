@@ -1216,7 +1216,7 @@ impl BigThoughts {
                 let work = if let Some(work) = work {
                     work
                 } else {
-                    let mut doc = Document::new();
+                    let mut doc = themes::new_map();
                     doc.topics[0].title = if crate::workspace::native(Path::new(&name)) {
                         Path::new(&name)
                             .file_stem()

@@ -416,18 +416,36 @@ impl BigThoughts {
             visible,
         );
     }
+    pub(super) fn focus_id(&self) -> Option<String> {
+        (self.focus != 0).then(|| self.work.doc.topics[self.focus].id().to_owned())
+    }
+    // Structural edits can change indices. Stay in the focused branch
+    // whenever it still contains the selection.
+    pub(super) fn retain_focus(&mut self, id: Option<String>) {
+        let doc = &self.work.doc;
+        self.focus = id
+            .and_then(|id| doc.topics.iter().position(|t| t.id() == id))
+            .filter(|&i| (i..doc.branch_end(i)).contains(&self.selected))
+            .unwrap_or(0);
+        self.reveal = false;
+    }
     pub(super) fn restructure(&mut self, cmd: &str) {
         let mut doc = self.work.doc.clone();
+        let first_tier = self
+            .selected_indices()
+            .iter()
+            .any(|&i| doc.topics[i].depth == 1);
         doc.pin_branch_colors();
         if let Some(i) = rearrange_selection(&mut doc, self.selected, &self.extra, cmd) {
             if cmd == "Outdent" {
                 doc.pin_branch_colors();
             }
+            let focus = self.focus_id();
             self.snapshot_selection();
             self.work.doc = doc;
             self.selected = i;
-            self.focus = 0;
-            self.reveal = true;
+            self.retain_focus(focus);
+            self.balance_after_move(first_tier);
         }
     }
     pub(super) fn remove_selected(&mut self) {
@@ -435,7 +453,12 @@ impl BigThoughts {
         if ranges.is_empty() {
             return;
         }
-        let keep = ranges[0].start - 1;
+        let focus = self.focus_id();
+        let keep = self
+            .layout_cache
+            .as_ref()
+            .and_then(|(_, layout)| layout.nodes.iter().rev().find(|n| n.i < ranges[0].start))
+            .map_or(ranges[0].start - 1, |n| n.i);
         self.snapshot();
         let d = &mut self.work.doc;
         let mut removed = HashSet::new();
@@ -451,8 +474,7 @@ impl BigThoughts {
                 .any(|&k| l[k].as_str().is_some_and(|s| removed.contains(s)))
         });
         self.selected = keep;
-        self.focus = 0;
-        self.reveal = true;
+        self.retain_focus(focus);
     }
     pub(super) fn copy_branches(&mut self, ctx: &egui::Context, cmd: &str) {
         let d = &self.work.doc;
